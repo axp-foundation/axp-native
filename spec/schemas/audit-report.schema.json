@@ -1,0 +1,640 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axp.dev/schemas/v1.0/audit-report.schema.json",
+  "title": "AXP Native 1.0 Audit Report",
+  "description": "Evidence bundle emitted by axp-assess and pure-AXP blind-agent self-audits.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "standard_version",
+    "protocol_version",
+    "assessed_at",
+    "app",
+    "app_surfaces",
+    "verification",
+    "conformance",
+    "platinum_invariants",
+    "dimensions",
+    "ui_ux_audit",
+    "media_artifact_audit",
+    "blind_agent_friction",
+    "tickets",
+    "capabilities",
+    "computed_verdict"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "standard_version": {
+      "const": "1.0.0"
+    },
+    "protocol_version": {
+      "const": "1.0.0"
+    },
+    "assessed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "valid_until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["org", "name", "version", "commit_sha", "repository", "platforms"],
+      "properties": {
+        "org": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "repository": {
+          "type": "string",
+          "format": "uri"
+        },
+        "platforms": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "app_surfaces": {
+      "$ref": "#/$defs/app_surfaces"
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["verified", "self_assessed"]
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["issuer", "workflow", "run_id", "commit_sha", "signature_digest"],
+          "properties": {
+            "issuer": {
+              "type": "string",
+              "format": "uri"
+            },
+            "workflow": {
+              "type": "string",
+              "minLength": 1
+            },
+            "run_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "commit_sha": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "signature_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "conformance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passed", "runner_version", "profiles_tested"],
+      "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "runner_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profiles_tested": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["axp.core", "axp.execution", "axp.state", "axp.artifact"]
+          }
+        }
+      }
+    },
+    "platinum_invariants": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "axp_conformance_pass",
+        "ci_conformance_wired",
+        "zero_external_harness",
+        "pure_axp_gui_ux_audit",
+        "no_inline_base64_media",
+        "no_noop_stubs",
+        "unified_state_coherence",
+        "blind_agent_self_audit_pass"
+      ],
+      "properties": {
+        "axp_conformance_pass": { "$ref": "#/$defs/invariant_result" },
+        "ci_conformance_wired": { "$ref": "#/$defs/invariant_result" },
+        "zero_external_harness": { "$ref": "#/$defs/invariant_result" },
+        "pure_axp_gui_ux_audit": { "$ref": "#/$defs/invariant_result" },
+        "no_inline_base64_media": { "$ref": "#/$defs/invariant_result" },
+        "no_noop_stubs": { "$ref": "#/$defs/invariant_result" },
+        "unified_state_coherence": { "$ref": "#/$defs/invariant_result" },
+        "blind_agent_self_audit_pass": { "$ref": "#/$defs/invariant_result" }
+      }
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"],
+      "properties": {
+        "D1": { "$ref": "#/$defs/dimension_result" },
+        "D2": { "$ref": "#/$defs/dimension_result" },
+        "D3": { "$ref": "#/$defs/dimension_result" },
+        "D4": { "$ref": "#/$defs/dimension_result" },
+        "D5": { "$ref": "#/$defs/dimension_result" },
+        "D6": { "$ref": "#/$defs/dimension_result" },
+        "D7": { "$ref": "#/$defs/dimension_result" },
+        "D8": { "$ref": "#/$defs/dimension_result" },
+        "D9": { "$ref": "#/$defs/dimension_result" },
+        "D10": { "$ref": "#/$defs/dimension_result" }
+      }
+    },
+    "ui_ux_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "ui_tree_measured",
+        "capture_redacted_before_crop",
+        "capture_via_artifact",
+        "stub_count",
+        "perception_checks_passed"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["pass", "fail", "not_applicable"]
+        },
+        "ui_tree_measured": {
+          "type": ["boolean", "null"]
+        },
+        "capture_redacted_before_crop": {
+          "type": ["boolean", "null"]
+        },
+        "capture_via_artifact": {
+          "type": ["boolean", "null"]
+        },
+        "stub_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "perception_checks_passed": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
+      }
+    },
+    "media_artifact_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "inline_base64_violations",
+        "byte_range_verified",
+        "digest_verified",
+        "stream_resume_verified"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["pass", "fail", "not_applicable"]
+        },
+        "inline_base64_violations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byte_range_verified": {
+          "type": ["boolean", "null"]
+        },
+        "digest_verified": {
+          "type": ["boolean", "null"]
+        },
+        "stream_resume_verified": {
+          "type": ["boolean", "null"]
+        }
+      }
+    },
+    "blind_agent_friction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scenarios_run",
+        "scenarios_passed",
+        "total_jobs",
+        "failed_jobs",
+        "retry_count",
+        "schema_errors",
+        "median_latency_ms",
+        "p95_latency_ms",
+        "tool_calls_by_capability"
+      ],
+      "properties": {
+        "scenarios_run": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scenarios_passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed_jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retry_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "schema_errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "median_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "p95_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "tool_calls_by_capability": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "benchmark_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_config": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "temperature": {
+              "type": "number",
+              "minimum": 0
+            },
+            "max_tokens": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "fixtures_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "token_budget": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "time_budget_s": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "tickets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/audit_ticket"
+      }
+    },
+    "capabilities": {
+      "$ref": "#/$defs/capabilities"
+    },
+    "computed_verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tier",
+        "total_score",
+        "platinum_eligible",
+        "disqualifiers"
+      ],
+      "properties": {
+        "tier": {
+          "type": "string",
+          "enum": ["compatible", "bronze", "silver", "gold", "platinum"]
+        },
+        "total_score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "platinum_eligible": {
+          "type": "boolean"
+        },
+        "disqualifiers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verification": {
+            "properties": {
+              "status": { "const": "verified" }
+            },
+            "required": ["status"]
+          }
+        },
+        "required": ["verification"]
+      },
+      "then": {
+        "required": ["valid_until"],
+        "properties": {
+          "verification": {
+            "required": ["status", "provenance"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "computed_verdict": {
+            "properties": {
+              "tier": { "const": "platinum" }
+            },
+            "required": ["tier"]
+          }
+        },
+        "required": ["computed_verdict"]
+      },
+      "then": {
+        "properties": {
+          "computed_verdict": {
+            "properties": {
+              "platinum_eligible": { "const": true }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "computed_verdict": {
+            "properties": {
+              "platinum_eligible": { "const": true }
+            },
+            "required": ["platinum_eligible"]
+          }
+        },
+        "required": ["computed_verdict"]
+      },
+      "then": {
+        "properties": {
+          "computed_verdict": {
+            "properties": {
+              "disqualifiers": { "maxItems": 0 },
+              "total_score": { "minimum": 90 }
+            }
+          },
+          "conformance": {
+            "properties": {
+              "passed": { "const": true }
+            }
+          },
+          "platinum_invariants": {
+            "properties": {
+              "axp_conformance_pass": { "properties": { "status": { "const": "pass" } } },
+              "ci_conformance_wired": { "properties": { "status": { "const": "pass" } } },
+              "zero_external_harness": { "properties": { "status": { "const": "pass" } } },
+              "pure_axp_gui_ux_audit": { "properties": { "status": { "enum": ["pass", "not_applicable"] } } },
+              "no_inline_base64_media": { "properties": { "status": { "const": "pass" } } },
+              "no_noop_stubs": { "properties": { "status": { "const": "pass" } } },
+              "unified_state_coherence": { "properties": { "status": { "const": "pass" } } },
+              "blind_agent_self_audit_pass": { "properties": { "status": { "const": "pass" } } }
+            }
+          },
+          "blind_agent_friction": {
+            "required": [
+              "benchmark_version",
+              "model_id",
+              "model_config",
+              "fixtures_digest",
+              "token_budget",
+              "time_budget_s"
+            ],
+            "properties": {
+              "scenarios_run": { "minimum": 3 },
+              "scenarios_passed": { "minimum": 3 },
+              "schema_errors": { "const": 0 }
+            }
+          },
+          "media_artifact_audit": {
+            "properties": {
+              "inline_base64_violations": { "const": 0 }
+            }
+          },
+          "ui_ux_audit": {
+            "properties": {
+              "stub_count": { "const": 0 }
+            }
+          },
+          "tickets": {
+            "not": {
+              "contains": {
+                "type": "object",
+                "required": ["severity"],
+                "properties": {
+                  "severity": { "const": "blocking" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "app_surfaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gui", "media", "streams", "mutations", "human_codriving"],
+      "properties": {
+        "gui": { "type": "boolean" },
+        "media": { "type": "boolean" },
+        "streams": { "type": "boolean" },
+        "mutations": { "type": "boolean" },
+        "human_codriving": { "type": "boolean" }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headless_operation",
+        "live_synchronization",
+        "self_describing",
+        "human_takeover",
+        "undo_and_recovery",
+        "artifact_management",
+        "long_running_jobs",
+        "os_sandboxed",
+        "durable_sessions"
+      ],
+      "properties": {
+        "headless_operation": { "type": "boolean" },
+        "live_synchronization": { "type": "boolean" },
+        "self_describing": { "type": "boolean" },
+        "human_takeover": { "type": "boolean" },
+        "undo_and_recovery": { "type": "boolean" },
+        "artifact_management": { "type": "boolean" },
+        "long_running_jobs": { "type": "boolean" },
+        "os_sandboxed": { "type": "boolean" },
+        "durable_sessions": { "type": "boolean" }
+      }
+    },
+    "invariant_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["pass", "fail", "not_applicable"]
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "check_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "layer", "points_possible", "points_awarded", "status"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "layer": {
+          "type": "string",
+          "enum": ["conformance", "probe", "self_audit"]
+        },
+        "points_possible": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "points_awarded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pass", "fail", "not_applicable"]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "dimension_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "checks"],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/check_result" }
+        }
+      }
+    },
+    "audit_ticket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "severity", "repro_step", "expected", "actual"],
+      "properties": {
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["blocking", "high", "medium", "low"]
+        },
+        "repro_step": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actual": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

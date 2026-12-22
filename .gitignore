@@ -1,0 +1,16 @@
+# Local agent research, scratchpads, and planning notes
+.agents/
+.claude/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Build artifacts (future tooling/site)
+target/
+node_modules/
+dist/
+build/

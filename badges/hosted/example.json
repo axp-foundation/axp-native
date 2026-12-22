@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "org": "example",
+  "app": "studio",
+  "version": "v1.2.3",
+  "tier": "gold",
+  "label": "AXP Native",
+  "message": "Gold",
+  "score": 84,
+  "assessedAt": "2026-12-22T00:00:00Z",
+  "reportUrl": "https://example.org/assessments/studio/v1.2.3",
+  "standard_version": "1.0.0",
+  "protocol_version": "1.0.0",
+  "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+  "verification_status": "verified",
+  "app_surfaces": {
+    "gui": true,
+    "media": true,
+    "streams": true,
+    "mutations": true,
+    "human_codriving": true
+  },
+  "capabilities": {
+    "headless_operation": true,
+    "live_synchronization": true,
+    "self_describing": true,
+    "human_takeover": true,
+    "undo_and_recovery": true,
+    "artifact_management": true,
+    "long_running_jobs": true,
+    "os_sandboxed": false,
+    "durable_sessions": true
+  },
+  "dimensions": {
+    "D1": 9,
+    "D2": 8,
+    "D3": 8,
+    "D4": 8,
+    "D5": 9,
+    "D6": 9,
+    "D7": 8,
+    "D8": 8,
+    "D9": 8,
+    "D10": 9
+  },
+  "invariants": {
+    "axp_conformance_pass": "pass",
+    "ci_conformance_wired": "pass",
+    "zero_external_harness": "pass",
+    "pure_axp_gui_ux_audit": "pass",
+    "no_inline_base64_media": "pass",
+    "no_noop_stubs": "pass",
+    "unified_state_coherence": "pass",
+    "blind_agent_self_audit_pass": "fail"
+  },
+  "valid_until": "2027-06-22T00:00:00Z",
+  "provenance": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "workflow": "axp-assess.yml",
+    "run_id": "123456789"
+  }
+}

@@ -1,0 +1,323 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axp.dev/schemas/v1.0/profile.schema.json",
+  "title": "AXP Native 1.0 Public App Profile",
+  "description": "Public axp.dev/apps/<org>/<app>.json profile consumed by directories, badge renderers (badges.axp.dev), and orchestrators.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "org",
+    "app",
+    "tagline",
+    "category",
+    "repository",
+    "license",
+    "platforms",
+    "app_version",
+    "commit_sha",
+    "app_surfaces",
+    "axp_protocol_version",
+    "standard_version",
+    "assessed_at",
+    "valid_until",
+    "verification_status",
+    "tier",
+    "label",
+    "score",
+    "invariants",
+    "dimensions",
+    "capabilities",
+    "self_audit",
+    "evidence_url",
+    "badges"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "org": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "app": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$"
+    },
+    "tagline": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "category": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "repository": {
+      "type": "string",
+      "format": "uri"
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1
+    },
+    "platforms": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "app_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "commit_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "app_surfaces": {
+      "$ref": "#/$defs/app_surfaces"
+    },
+    "axp_protocol_version": {
+      "const": "1.0.0"
+    },
+    "standard_version": {
+      "const": "1.0.0"
+    },
+    "assessed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "valid_until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "verification_status": {
+      "type": "string",
+      "enum": ["verified", "self_assessed", "stale", "revoked"]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issuer", "workflow", "run_id"],
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "format": "uri"
+        },
+        "workflow": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "tier": {
+      "type": "string",
+      "enum": ["compatible", "bronze", "silver", "gold", "platinum"]
+    },
+    "label": {
+      "type": "string",
+      "enum": [
+        "AXP Compatible",
+        "AXP Bronze",
+        "AXP Silver",
+        "AXP Native Gold",
+        "AXP Native Platinum"
+      ]
+    },
+    "score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "invariants": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "axp_conformance_pass",
+        "ci_conformance_wired",
+        "zero_external_harness",
+        "pure_axp_gui_ux_audit",
+        "no_inline_base64_media",
+        "no_noop_stubs",
+        "unified_state_coherence",
+        "blind_agent_self_audit_pass"
+      ],
+      "properties": {
+        "axp_conformance_pass": { "$ref": "#/$defs/invariant_status" },
+        "ci_conformance_wired": { "$ref": "#/$defs/invariant_status" },
+        "zero_external_harness": { "$ref": "#/$defs/invariant_status" },
+        "pure_axp_gui_ux_audit": { "$ref": "#/$defs/invariant_status" },
+        "no_inline_base64_media": { "$ref": "#/$defs/invariant_status" },
+        "no_noop_stubs": { "$ref": "#/$defs/invariant_status" },
+        "unified_state_coherence": { "$ref": "#/$defs/invariant_status" },
+        "blind_agent_self_audit_pass": { "$ref": "#/$defs/invariant_status" }
+      }
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"],
+      "properties": {
+        "D1": { "$ref": "#/$defs/dimension_score" },
+        "D2": { "$ref": "#/$defs/dimension_score" },
+        "D3": { "$ref": "#/$defs/dimension_score" },
+        "D4": { "$ref": "#/$defs/dimension_score" },
+        "D5": { "$ref": "#/$defs/dimension_score" },
+        "D6": { "$ref": "#/$defs/dimension_score" },
+        "D7": { "$ref": "#/$defs/dimension_score" },
+        "D8": { "$ref": "#/$defs/dimension_score" },
+        "D9": { "$ref": "#/$defs/dimension_score" },
+        "D10": { "$ref": "#/$defs/dimension_score" }
+      }
+    },
+    "capabilities": {
+      "$ref": "#/$defs/capabilities"
+    },
+    "self_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "zero_external_harness",
+        "pure_axp_ui_ux",
+        "pure_axp_media_artifacts",
+        "blind_agent_passed"
+      ],
+      "properties": {
+        "zero_external_harness": { "type": "boolean" },
+        "pure_axp_ui_ux": { "type": "boolean" },
+        "pure_axp_media_artifacts": { "type": "boolean" },
+        "blind_agent_passed": { "type": "boolean" }
+      }
+    },
+    "evidence_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "badges": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default", "score", "compact", "seal", "versioned"],
+      "properties": {
+        "default": { "type": "string", "format": "uri" },
+        "score": { "type": "string", "format": "uri" },
+        "compact": { "type": "string", "format": "uri" },
+        "seal": { "type": "string", "format": "uri" },
+        "versioned": { "type": "string", "format": "uri" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "tier": { "const": "compatible" } },
+        "required": ["tier"]
+      },
+      "then": {
+        "properties": { "label": { "const": "AXP Compatible" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "tier": { "const": "bronze" } },
+        "required": ["tier"]
+      },
+      "then": {
+        "properties": { "label": { "const": "AXP Bronze" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "tier": { "const": "silver" } },
+        "required": ["tier"]
+      },
+      "then": {
+        "properties": { "label": { "const": "AXP Silver" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "tier": { "const": "gold" } },
+        "required": ["tier"]
+      },
+      "then": {
+        "properties": { "label": { "const": "AXP Native Gold" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "tier": { "const": "platinum" } },
+        "required": ["tier"]
+      },
+      "then": {
+        "properties": { "label": { "const": "AXP Native Platinum" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "verification_status": { "const": "verified" } },
+        "required": ["verification_status"]
+      },
+      "then": {
+        "required": ["provenance"]
+      }
+    }
+  ],
+  "$defs": {
+    "invariant_status": {
+      "type": "string",
+      "enum": ["pass", "fail", "not_applicable"]
+    },
+    "app_surfaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gui", "media", "streams", "mutations", "human_codriving"],
+      "properties": {
+        "gui": { "type": "boolean" },
+        "media": { "type": "boolean" },
+        "streams": { "type": "boolean" },
+        "mutations": { "type": "boolean" },
+        "human_codriving": { "type": "boolean" }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headless_operation",
+        "live_synchronization",
+        "self_describing",
+        "human_takeover",
+        "undo_and_recovery",
+        "artifact_management",
+        "long_running_jobs",
+        "os_sandboxed",
+        "durable_sessions"
+      ],
+      "properties": {
+        "headless_operation": { "type": "boolean" },
+        "live_synchronization": { "type": "boolean" },
+        "self_describing": { "type": "boolean" },
+        "human_takeover": { "type": "boolean" },
+        "undo_and_recovery": { "type": "boolean" },
+        "artifact_management": { "type": "boolean" },
+        "long_running_jobs": { "type": "boolean" },
+        "os_sandboxed": { "type": "boolean" },
+        "durable_sessions": { "type": "boolean" }
+      }
+    },
+    "dimension_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
+    }
+  }
+}
