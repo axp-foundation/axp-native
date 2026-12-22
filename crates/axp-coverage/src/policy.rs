@@ -51,7 +51,10 @@ fn default_true() -> bool {
 fn default_exclude_paths() -> Vec<String> {
     vec![
         "tests/**".to_string(),
+        "**/tests/**".to_string(),
+        "**/*_tests.rs".to_string(),
         "benches/**".to_string(),
+        "**/benches/**".to_string(),
         "vendor/**".to_string(),
         "target/**".to_string(),
         "node_modules/**".to_string(),

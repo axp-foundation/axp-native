@@ -335,6 +335,7 @@ reason = "admin action"
                     incremental: false,
                     fail_on_policy_violation: true,
                     languages: vec!["rust".into()],
+                    detectors: vec![],
                 },
                 policy_path: None,
                 generated_at: "2026-12-22T00:00:00Z".into(),

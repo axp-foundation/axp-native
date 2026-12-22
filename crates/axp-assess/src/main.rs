@@ -301,6 +301,9 @@ fn run_coverage(
             report.metrics.state_coverage.observable_via_axp
         );
         println!("Policy violations: {}", s.policy_violations_count);
+        if !report.analyzer.detectors.is_empty() {
+            println!("Detectors:         {}", report.analyzer.detectors.join(", "));
+        }
         if let Some(d) = &report.diff {
             println!(
                 "Diff vs {}: +{} ops, -{} ops, +{} mappings, -{} mappings, delta {}",

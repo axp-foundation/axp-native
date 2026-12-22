@@ -1,4 +1,11 @@
 //! `code2graph`-backed parallel static analyzer for AXP Coverage 1.0.
+//!
+//! Independently discovers:
+//! - Action/command enums (`StudioAction`, `Command`, etc.)
+//! - HTTP route handlers (`code2graph::EntryPoint::HttpRoute`)
+//! - UI direct mutations & UI callbacks bypassing AXP (`state.write().<method>(...)`, `on_*`/`button_*`/`shortcut_*`)
+//! - AXP capability registrations, handler bindings, parameter-subset (partial) coverage, and `state://` URIs
+//! - Unresolved dynamic dispatch (`dyn Fn` / `dynamic_dispatch` / handler-table lookups)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -55,12 +62,49 @@ const ACTION_ENUM_NAMES: &[&str] = &[
     "EditorAction",
 ];
 
+/// Pure UI-ephemeral or standard collection methods on `state.write()` that are not domain operations.
+const IGNORED_STATE_METHODS: &[&str] = &[
+    "clone", "default", "drop", "len", "is_empty", "clear", "push", "pop", "insert", "remove",
+    "get", "get_mut", "iter", "iter_mut", "as_ref", "as_mut", "unwrap", "expect", "to_owned",
+    "to_string", "fmt", "eq", "ne", "borrow", "borrow_mut", "deref", "deref_mut",
+    "take", "replace", "swap", "ok_or_else", "contains", "all", "any",
+    "dispatch_action", "dispatch_human_action", "dispatch_action_as",
+];
+
 #[derive(Debug, Clone)]
 struct RawEntryPoint {
     enum_name: String,
     snake_name: String,
     location: SourceLocation,
     is_axp_action_enum: bool,
+}
+
+#[derive(Debug, Clone)]
+struct DomainFnInfo {
+    name: String,
+    location: SourceLocation,
+    param_count: usize,
+}
+
+#[derive(Debug, Clone)]
+struct AxpHandlerBinding {
+    cap_id: String,
+    target_handler: String,
+    exposed_param_count: Option<usize>,
+    has_schema: bool,
+}
+
+#[derive(Debug, Clone)]
+struct UiDirectCall {
+    target_handler: String,
+    location: SourceLocation,
+}
+
+#[derive(Debug, Clone)]
+struct DynamicDispatchSite {
+    id: String,
+    module: String,
+    location: SourceLocation,
 }
 
 #[derive(Default)]
@@ -72,6 +116,10 @@ struct FileScanResult {
     registered_caps: BTreeSet<String>,
     state_uris: BTreeSet<String>,
     ui_action_cap: Option<String>,
+    domain_fns: Vec<DomainFnInfo>,
+    axp_bindings: Vec<AxpHandlerBinding>,
+    ui_direct_calls: Vec<UiDirectCall>,
+    dynamic_sites: Vec<DynamicDispatchSite>,
 }
 
 /// Analyze a repository on disk using `code2graph` in parallel and produce a schema-valid [`CoverageReport`].
@@ -102,9 +150,26 @@ pub fn analyze_repository(
     let mut registered_caps: BTreeSet<String> = BTreeSet::new();
     let mut state_uris: BTreeSet<String> = BTreeSet::new();
     let mut ui_action_cap: Option<String> = None;
+    let mut domain_fns: BTreeMap<String, DomainFnInfo> = BTreeMap::new();
+    let mut axp_bindings: Vec<AxpHandlerBinding> = Vec::new();
+    let mut ui_direct_calls: Vec<UiDirectCall> = Vec::new();
+    let mut dynamic_sites: Vec<DynamicDispatchSite> = Vec::new();
 
-    // Skip source walking entirely in `manifest` mode.
+    let mut detectors: Vec<String> = Vec::new();
+
     if policy.coverage.mode != AnalysisMode::Manifest {
+        detectors.extend([
+            "action_enums".into(),
+            "cli_commands".into(),
+            "http_routes".into(),
+            "ui_direct_calls".into(),
+            "handler_bindings".into(),
+            "axp_annotations".into(),
+            "schema_branches".into(),
+            "state_uris".into(),
+            "dynamic_dispatch".into(),
+        ]);
+
         let scan_roots: Vec<PathBuf> = if policy.coverage.source.is_empty() {
             vec![root.to_path_buf()]
         } else {
@@ -196,85 +261,171 @@ pub fn analyze_repository(
             if ui_action_cap.is_none() && res.ui_action_cap.is_some() {
                 ui_action_cap = res.ui_action_cap;
             }
+            for dfn in res.domain_fns {
+                domain_fns.entry(dfn.name.clone()).or_insert(dfn);
+            }
+            axp_bindings.extend(res.axp_bindings);
+            ui_direct_calls.extend(res.ui_direct_calls);
+            dynamic_sites.extend(res.dynamic_sites);
         }
     }
 
     let ui_cap_name = ui_action_cap.unwrap_or_else(|| format!("{app_name}.ui.action"));
+
+    // Index AXP bindings by target domain handler name for handler-boundary equivalence & partial detection.
+    let mut handler_to_axp: BTreeMap<String, Vec<AxpHandlerBinding>> = BTreeMap::new();
+    for b in axp_bindings {
+        handler_to_axp
+            .entry(b.target_handler.clone())
+            .or_default()
+            .push(b);
+    }
+
     let mut ops_map: BTreeMap<String, DiscoveredOperation> = BTreeMap::new();
 
+    // 1. Enum-based entry points (`StudioAction`, `Command`, etc.).
     for entry in raw_entries {
         let (module, op_id) = derive_op_id(&entry.enum_name, &entry.snake_name, &entry.location.file);
 
-        let (axp_caps, has_schema, confidence) = if entry.is_axp_action_enum {
-            let in_schema = schema_branches.contains(&entry.snake_name);
-            let cap_id = format!("{ui_cap_name}:{}", entry.snake_name);
-            if in_schema {
-                (vec![cap_id], true, EvidenceConfidence::Confirmed)
+        let (axp_caps, has_schema, is_partial, confidence, domain_handlers) =
+            if entry.is_axp_action_enum {
+                let in_schema = schema_branches.contains(&entry.snake_name);
+                let cap_id = format!("{ui_cap_name}:{}", entry.snake_name);
+                if in_schema {
+                    (vec![cap_id], true, false, EvidenceConfidence::Confirmed, Vec::new())
+                } else {
+                    (vec![cap_id], false, false, EvidenceConfidence::StructurallyConfirmed, Vec::new())
+                }
+            } else if let Some(bindings) = handler_to_axp.get(&entry.snake_name) {
+                let caps: Vec<String> = bindings.iter().map(|b| b.cap_id.clone()).collect();
+                let has_sch = bindings.iter().any(|b| b.has_schema);
+                let partial = is_binding_partial(&entry.snake_name, bindings, &domain_fns);
+                let handlers = domain_fns
+                    .get(&entry.snake_name)
+                    .map(|d| vec![d.location.clone()])
+                    .unwrap_or_default();
+                (caps, has_sch, partial, EvidenceConfidence::Confirmed, handlers)
+            } else if let Some((cap, has_sch)) = match_capability(
+                &entry.snake_name,
+                &registered_caps,
+                &schema_branches,
+                &ui_cap_name,
+            ) {
+                (vec![cap], has_sch, false, EvidenceConfidence::StructurallyConfirmed, Vec::new())
             } else {
-                (vec![cap_id], false, EvidenceConfidence::StructurallyConfirmed)
-            }
-        } else if let Some((cap, has_sch)) =
-            match_capability(&entry.snake_name, &registered_caps, &schema_branches, &ui_cap_name)
-        {
-            (vec![cap], has_sch, EvidenceConfidence::StructurallyConfirmed)
-        } else {
-            (Vec::new(), false, EvidenceConfidence::Candidate)
-        };
+                (Vec::new(), false, false, EvidenceConfidence::Candidate, Vec::new())
+            };
 
-        ops_map
-            .entry(op_id.clone())
-            .and_modify(|existing| {
-                if !existing.app_entry_points.contains(&entry.location) {
-                    existing.app_entry_points.push(entry.location.clone());
-                }
-                for c in &axp_caps {
-                    if !existing.axp_capabilities.contains(c) {
-                        existing.axp_capabilities.push(c.clone());
-                    }
-                }
-                existing.has_schema |= has_schema;
-                if confidence_rank(confidence) > confidence_rank(existing.confidence) {
-                    existing.confidence = confidence;
-                }
-            })
-            .or_insert_with(|| DiscoveredOperation {
-                id: op_id,
-                module,
-                app_entry_points: vec![entry.location],
-                domain_handlers: Vec::new(),
-                axp_capabilities: axp_caps,
-                has_schema,
-                is_partial: false,
-                confidence,
-                manifest_policy: None,
-            });
+        upsert_op(
+            &mut ops_map,
+            op_id,
+            module,
+            entry.location,
+            domain_handlers,
+            axp_caps,
+            has_schema,
+            is_partial,
+            confidence,
+        );
     }
 
+    // 2. Independent UI direct calls (deduplicated by domain handler!).
+    for call in ui_direct_calls {
+        let handler = &call.target_handler;
+        let domain_loc = domain_fns.get(handler).map(|d| d.location.clone());
+
+        if let Some(bindings) = handler_to_axp.get(handler) {
+            // Handler is already exposed via an AXP capability / StudioAction dispatch.
+            // Deduplicate: attach UI entry point without inflating the denominator if an op already owns it,
+            // or create one handler-keyed covered/partial operation.
+            let caps: Vec<String> = bindings.iter().map(|b| b.cap_id.clone()).collect();
+            let has_sch = bindings.iter().any(|b| b.has_schema);
+            let partial = is_binding_partial(handler, bindings, &domain_fns);
+
+            // If an existing operation already carries one of these exact capabilities, merge into it!
+            if let Some(existing) = ops_map
+                .values_mut()
+                .find(|op| op.axp_capabilities.iter().any(|c| caps.contains(c)))
+            {
+                if !existing.app_entry_points.contains(&call.location) {
+                    existing.app_entry_points.push(call.location);
+                }
+                if let Some(dloc) = domain_loc
+                    && !existing.domain_handlers.contains(&dloc)
+                {
+                    existing.domain_handlers.push(dloc);
+                }
+                existing.is_partial |= partial;
+                continue;
+            }
+
+            let (module, op_id) = derive_op_id("UiDirect", handler, &call.location.file);
+            upsert_op(
+                &mut ops_map,
+                op_id,
+                module,
+                call.location,
+                domain_loc.into_iter().collect(),
+                caps,
+                has_sch,
+                partial,
+                EvidenceConfidence::Confirmed,
+            );
+        } else {
+            // Genuine UI bypass: UI directly calls a domain handler with NO AXP mapping!
+            // Deduplicate multiple buttons/shortcuts calling the same handler into a single operation.
+            let op_id = format!("ui.{handler}");
+            upsert_op(
+                &mut ops_map,
+                op_id,
+                "ui".to_string(),
+                call.location,
+                domain_loc.into_iter().collect(),
+                Vec::new(),
+                false,
+                false,
+                EvidenceConfidence::Candidate,
+            );
+        }
+    }
+
+    // 3. Explicit `#[axp_operation("...")]` annotations and HTTP routes.
     for (op_id, loc) in annotated_ops {
         let module = op_id.split('.').next().unwrap_or("app").to_string();
+        upsert_op(
+            &mut ops_map,
+            op_id,
+            module,
+            loc,
+            Vec::new(),
+            Vec::new(),
+            false,
+            false,
+            EvidenceConfidence::Candidate,
+        );
+    }
+
+    // 4. Unresolved dynamic dispatch sites -> Unknown.
+    for dyn_site in dynamic_sites {
         ops_map
-            .entry(op_id.clone())
-            .and_modify(|existing| {
-                if !existing.app_entry_points.contains(&loc) {
-                    existing.app_entry_points.push(loc.clone());
-                }
-            })
+            .entry(dyn_site.id.clone())
             .or_insert_with(|| DiscoveredOperation {
-                id: op_id,
-                module,
-                app_entry_points: vec![loc],
+                id: dyn_site.id,
+                module: dyn_site.module,
+                app_entry_points: vec![dyn_site.location],
                 domain_handlers: Vec::new(),
                 axp_capabilities: Vec::new(),
                 has_schema: false,
                 is_partial: false,
-                confidence: EvidenceConfidence::Candidate,
+                confidence: EvidenceConfidence::UnresolvedDynamic,
                 manifest_policy: None,
             });
     }
 
-    // Load external manifest_path if configured, then merge inline manifest if present.
+    // 5. External `manifest_path` + inline `manifest` operations.
     let mut manifests: Vec<(String, ManifestSection)> = Vec::new();
     if let Some(mp) = &policy.coverage.manifest_path {
+        detectors.push("manifest_file".into());
         let resolved = resolve_manifest_path(root, options.policy_path.as_deref(), mp);
         let raw = fs::read_to_string(&resolved).map_err(|source| AnalyzeError::Io {
             path: resolved.clone(),
@@ -288,6 +439,7 @@ pub fn analyze_repository(
         manifests.push((mp.clone(), parsed));
     }
     if let Some(inline) = &policy.manifest {
+        detectors.push("inline_manifest".into());
         let src = options
             .policy_path
             .clone()
@@ -350,6 +502,7 @@ pub fn analyze_repository(
             incremental: false,
             fail_on_policy_violation: policy.coverage.fail_on_policy_violation,
             languages: languages_seen.into_iter().collect(),
+            detectors,
         },
         policy_path: options.policy_path.clone(),
         generated_at: utc_now_rfc3339(),
@@ -415,6 +568,70 @@ pub fn analyze_repository_with_diff(
     Ok(current)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn upsert_op(
+    ops_map: &mut BTreeMap<String, DiscoveredOperation>,
+    op_id: String,
+    module: String,
+    entry_loc: SourceLocation,
+    domain_handlers: Vec<SourceLocation>,
+    axp_caps: Vec<String>,
+    has_schema: bool,
+    is_partial: bool,
+    confidence: EvidenceConfidence,
+) {
+    ops_map
+        .entry(op_id.clone())
+        .and_modify(|existing| {
+            if !existing.app_entry_points.contains(&entry_loc) {
+                existing.app_entry_points.push(entry_loc.clone());
+            }
+            for h in &domain_handlers {
+                if !existing.domain_handlers.contains(h) {
+                    existing.domain_handlers.push(h.clone());
+                }
+            }
+            for c in &axp_caps {
+                if !existing.axp_capabilities.contains(c) {
+                    existing.axp_capabilities.push(c.clone());
+                }
+            }
+            existing.has_schema |= has_schema;
+            existing.is_partial |= is_partial;
+            if confidence_rank(confidence) > confidence_rank(existing.confidence) {
+                existing.confidence = confidence;
+            }
+        })
+        .or_insert_with(|| DiscoveredOperation {
+            id: op_id,
+            module,
+            app_entry_points: vec![entry_loc],
+            domain_handlers,
+            axp_capabilities: axp_caps,
+            has_schema,
+            is_partial,
+            confidence,
+            manifest_policy: None,
+        });
+}
+
+fn is_binding_partial(
+    handler: &str,
+    bindings: &[AxpHandlerBinding],
+    domain_fns: &BTreeMap<String, DomainFnInfo>,
+) -> bool {
+    let Some(dfn) = domain_fns.get(handler) else {
+        return false;
+    };
+    if dfn.param_count < 2 {
+        return false;
+    }
+    bindings.iter().all(|b| {
+        b.exposed_param_count
+            .is_some_and(|exp| exp < dfn.param_count)
+    })
+}
+
 fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScanResult> {
     let src = fs::read_to_string(path).ok()?;
     let lang = Language::from_path(rel)?;
@@ -426,6 +643,12 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
     };
 
     let is_axp_path = rel.contains("axp") || rel.contains("capability");
+    let is_ui_path = rel.contains("components/")
+        || rel.contains("/ui/")
+        || rel.starts_with("ui/")
+        || rel.contains("/views/")
+        || rel.contains("/panels/")
+        || rel.ends_with("ui.rs");
 
     let action_enums: Vec<(&str, usize, usize)> = facts
         .symbols
@@ -451,6 +674,72 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
                 }
             }
         }
+
+        if matches!(sym.kind, SymbolKind::Function | SymbolKind::Method) {
+            let param_count = count_non_self_params(&sym.signature);
+            let loc = SourceLocation {
+                symbol: sym.name.clone(),
+                file: rel.to_string(),
+                line: sym.line,
+            };
+            res.domain_fns.push(DomainFnInfo {
+                name: sym.name.clone(),
+                location: loc.clone(),
+                param_count,
+            });
+
+            let body = src.get(sym.span.start..sym.span.end).unwrap_or("");
+
+            // Detect AXP handler wrapper functions (`#[axp_capability("...")]` or `fn axp_<name>(...)`)
+            // and bind them to the domain functions they call.
+            if let Some(cap_id) = detect_axp_wrapper_cap(&src, sym.span.start, &sym.name, is_axp_path) {
+                let called = extract_called_identifiers(body);
+                for callee in called {
+                    if callee != sym.name && !IGNORED_STATE_METHODS.contains(&callee.as_str()) {
+                        res.axp_bindings.push(AxpHandlerBinding {
+                            cap_id: cap_id.clone(),
+                            target_handler: callee,
+                            exposed_param_count: Some(param_count),
+                            has_schema: true,
+                        });
+                    }
+                }
+            }
+
+            // Detect UI callback functions (`on_*`, `button_*`, `shortcut_*`, `menu_*`, `toolbar_*`)
+            // inside UI files directly calling domain handlers without going through AXP dispatch.
+            if is_ui_path
+                && is_ui_callback_fn(&sym.name)
+                && !body.contains("dispatch_action")
+                && !body.contains("dispatch_human_action")
+                && !body.contains("StudioAction::")
+            {
+                for callee in extract_called_identifiers(body) {
+                    if callee != sym.name && !IGNORED_STATE_METHODS.contains(&callee.as_str()) {
+                        res.ui_direct_calls.push(UiDirectCall {
+                            target_handler: callee,
+                            location: loc.clone(),
+                        });
+                    }
+                }
+            }
+
+            // Detect unresolved dynamic dispatch inside dispatch/handler functions.
+            if (sym.name.contains("dispatch") || sym.name.contains("invoke"))
+                && (body.contains("dyn Fn")
+                    || body.contains("Box<dyn")
+                    || body.contains("dynamic_handlers")
+                    || body.contains("handler_table.get("))
+            {
+                let module = module_from_path(rel);
+                res.dynamic_sites.push(DynamicDispatchSite {
+                    id: format!("{module}.{}", pascal_to_snake(&sym.name)),
+                    module,
+                    location: loc,
+                });
+            }
+        }
+
         for ep in &sym.entry_points {
             if let EntryPoint::HttpRoute(marker) = ep {
                 let module = module_from_path(rel);
@@ -467,6 +756,17 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
         }
     }
 
+    // Scan `StudioAction::Variant => { ... self.<handler>(...) }` dispatch arms so we know
+    // which domain methods are already covered by `StudioAction`!
+    if src.contains("StudioAction::") {
+        scan_studio_action_dispatch_bindings(&src, &mut res.axp_bindings);
+    }
+
+    // Scan UI files for direct `state.write().<method>(...)` calls bypassing `StudioAction`.
+    if is_ui_path {
+        scan_ui_state_write_calls(&src, rel, &mut res.ui_direct_calls);
+    }
+
     scan_axp_annotations(&src, rel, &mut res.annotated_ops);
     if is_axp_path {
         scan_schema_branches(&src, &mut res.schema_branches);
@@ -474,6 +774,156 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
     }
     scan_state_uris(&src, &mut res.state_uris);
     Some(res)
+}
+
+fn is_ui_callback_fn(name: &str) -> bool {
+    name.starts_with("on_")
+        || name.starts_with("button_")
+        || name.starts_with("shortcut_")
+        || name.starts_with("menu_")
+        || name.starts_with("toolbar_")
+}
+
+fn detect_axp_wrapper_cap(
+    src: &str,
+    sym_start: usize,
+    fn_name: &str,
+    is_axp_path: bool,
+) -> Option<String> {
+    let prefix_start = sym_start.saturating_sub(200);
+    let header = src.get(prefix_start..sym_start).unwrap_or("");
+    let needle = "axp_capability(\"";
+    if let Some(pos) = header.rfind(needle) {
+        let after = &header[pos + needle.len()..];
+        if let Some(end) = after.find('"') {
+            let cap = after[..end].trim();
+            if !cap.is_empty() {
+                return Some(cap.to_string());
+            }
+        }
+    }
+    if is_axp_path && let Some(rest) = fn_name.strip_prefix("axp_") {
+        return Some(format!("axp.{rest}"));
+    }
+    None
+}
+
+fn count_non_self_params(signature: &str) -> usize {
+    let Some(open) = signature.find('(') else {
+        return 0;
+    };
+    let Some(close) = signature[open + 1..].find(')') else {
+        return 0;
+    };
+    let inner = signature[open + 1..open + 1 + close].trim();
+    if inner.is_empty() {
+        return 0;
+    }
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !matches!(*p, "self" | "&self" | "&mut self" | "mut self"))
+        .count()
+}
+
+fn extract_called_identifiers(body: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'(' && i > 0 {
+            let mut end = i;
+            while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+            {
+                start -= 1;
+            }
+            if start < end {
+                let ident = &body[start..end];
+                if ident.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !matches!(
+                        ident,
+                        "if" | "for" | "while" | "match" | "return" | "let" | "fn" | "move"
+                            | "some" | "ok" | "err" | "format" | "println" | "eprintln" | "vec"
+                            | "json" | "assert" | "assert_eq"
+                    )
+                {
+                    out.insert(ident.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn scan_studio_action_dispatch_bindings(src: &str, out: &mut Vec<AxpHandlerBinding>) {
+    let mut current_action: Option<String> = None;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if let Some(pos) = trimmed.find("StudioAction::") {
+            let after = &trimmed[pos + "StudioAction::".len()..];
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let variant = &after[..end];
+            if !variant.is_empty() && trimmed.contains("=>") {
+                current_action = Some(pascal_to_snake(variant));
+            }
+        }
+        if let Some(action) = &current_action
+            && let Some(pos) = trimmed.find("self.")
+        {
+            let after = &trimmed[pos + "self.".len()..];
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let method = &after[..end];
+            if !method.is_empty()
+                && after[end..].starts_with('(')
+                && !IGNORED_STATE_METHODS.contains(&method)
+            {
+                out.push(AxpHandlerBinding {
+                    cap_id: format!("ui.action:{action}"),
+                    target_handler: method.to_string(),
+                    exposed_param_count: None,
+                    has_schema: true,
+                });
+            }
+        }
+    }
+}
+
+fn scan_ui_state_write_calls(src: &str, rel: &str, out: &mut Vec<UiDirectCall>) {
+    let needle = "state.write().";
+    for (idx, line) in src.lines().enumerate() {
+        let mut rest = line;
+        while let Some(pos) = rest.find(needle) {
+            rest = &rest[pos + needle.len()..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            let method = &rest[..end];
+            // Only method calls (`state.write().foo(...)`), not simple UI field assignments (`state.write().toast = ...`).
+            if !method.is_empty()
+                && rest[end..].starts_with('(')
+                && !IGNORED_STATE_METHODS.contains(&method)
+            {
+                out.push(UiDirectCall {
+                    target_handler: method.to_string(),
+                    location: SourceLocation {
+                        symbol: format!("state.write().{method}"),
+                        file: rel.to_string(),
+                        line: (idx + 1) as u32,
+                    },
+                });
+            }
+            rest = &rest[end..];
+        }
+    }
 }
 
 fn confidence_rank(c: EvidenceConfidence) -> u8 {

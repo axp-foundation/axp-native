@@ -135,6 +135,8 @@ pub struct AnalyzerInfo {
     pub incremental: bool,
     pub fail_on_policy_violation: bool,
     pub languages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detectors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
