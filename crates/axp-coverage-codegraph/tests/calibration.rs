@@ -376,3 +376,135 @@ pub fn dispatch_plugin(name: &str, handler_table: &std::collections::HashMap<Str
     assert_eq!(dyn_op.status, OperationStatus::Unknown);
     assert!(rep.summary.analysis_confidence_pct.unwrap() < 100.0);
 }
+
+/// Case 11: Content-based AXP file (`dev_server.rs`) + custom `<app>://` state URIs + Tauri commands
+/// (including multi-byte UTF-8 doc comments and no attribute bleed across functions).
+#[test]
+fn calib_11_tauri_and_dev_server_and_utf8_headers() {
+    let repo = TempRepo::new("c11");
+    repo.write(
+        "src/dev_server.rs",
+        r#"
+use axp_server::CapabilitySpec;
+const STATE_URI_STATUS: &str = "demo://status";
+const STATE_URI_TRACE: &str = "demo://trace";
+// demo://commented_out_should_not_count
+const CAPS: &[&str] = &["demo.provider_save", "demo.doctor"];
+"#,
+    );
+    repo.write(
+        "src/tauri_app.rs",
+        r#"
+#[tauri::command]
+/// Save provider — with multi-byte UTF-8 em-dash and long doc comment padding:
+/// ----------------------------------------------------------------------------
+/// ----------------------------------------------------------------------------
+pub async fn provider_save() {}
+
+pub fn plain_helper_after_tauri() {}
+
+#[tauri::command]
+pub async fn export_logs() {}
+"#,
+    );
+    let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
+    assert_eq!(rep.metrics.state_coverage.observable_via_axp, 2);
+    let save = rep.operations.iter().find(|o| o.id == "tauri.provider_save").unwrap();
+    assert_eq!(save.status, OperationStatus::Covered);
+    let export = rep.operations.iter().find(|o| o.id == "tauri.export_logs").unwrap();
+    assert_eq!(export.status, OperationStatus::Uncovered);
+    assert!(
+        !rep.operations.iter().any(|o| o.id.contains("plain_helper_after_tauri")),
+        "#[tauri::command] must not bleed into following plain function"
+    );
+}
+
+/// Case 12: Multi-line JS UI `onclick` hooks discovered without duplicating `this.hooks.` as `hooks.`.
+#[test]
+fn calib_12_multiline_js_ui_hooks() {
+    let repo = TempRepo::new("c12");
+    repo.write(
+        "src/editor/panels/inspector.js",
+        r#"
+const btn1 = { onclick: () => this.hooks.openExport() };
+const btn2 = {
+  onclick: () => {
+    this.hooks.pathBoolean(a, b);
+  }
+};
+"#,
+    );
+    let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
+    let exp = rep.operations.iter().find(|o| o.id == "ui.open_export").unwrap();
+    assert_eq!(exp.status, OperationStatus::Uncovered);
+    assert_eq!(exp.app_entry_points.len(), 1);
+    let pb = rep.operations.iter().find(|o| o.id == "ui.path_boolean").unwrap();
+    assert_eq!(pb.status, OperationStatus::Uncovered);
+}
+
+/// Case 13: `StudioAction` match-arm bindings reset cleanly on arm exit and do not leak to later methods.
+#[test]
+fn calib_13_studio_action_arm_scoping_does_not_leak() {
+    let repo = TempRepo::new("c13");
+    repo.write(
+        "src/axp/controller.rs",
+        r#"
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum StudioAction {
+    WorkspaceSet,
+}
+"#,
+    );
+    repo.write(
+        "src/dispatch.rs",
+        r#"
+impl StudioState {
+    pub fn dispatch(&mut self, action: &StudioAction) {
+        match action {
+            StudioAction::WorkspaceSet => {
+                self.set_workspace();
+            }
+        }
+    }
+    pub fn unrelated_helper(&mut self) {
+        self.add_cam_tool();
+    }
+}
+"#,
+    );
+    repo.write(
+        "src/components/panel.rs",
+        r#"
+pub fn render() {
+    state.write().set_workspace();
+    state.write().add_cam_tool();
+}
+"#,
+    );
+    let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
+    let cam = rep.operations.iter().find(|o| o.id == "ui.add_cam_tool").unwrap();
+    assert_eq!(cam.status, OperationStatus::Uncovered);
+}
+
+/// Case 14: Domain-segment CLI match (`cli.cam` -> `demo.cam.generate`) is marked Partial, not full Covered.
+#[test]
+fn calib_14_cli_group_segment_match_is_partial() {
+    let repo = TempRepo::new("c14");
+    repo.write(
+        "src/cli.rs",
+        r#"
+pub enum Command {
+    Cam,
+}
+"#,
+    );
+    repo.write(
+        "src/axp/provider.rs",
+        r#"
+const CAPS: &[&str] = &["demo.cam.generate"];
+"#,
+    );
+    let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
+    let cam = rep.operations.iter().find(|o| o.id == "cli.cam").unwrap();
+    assert_eq!(cam.status, OperationStatus::Partial);
+}

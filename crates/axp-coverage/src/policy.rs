@@ -53,6 +53,7 @@ fn default_exclude_paths() -> Vec<String> {
         "tests/**".to_string(),
         "**/tests/**".to_string(),
         "**/*_tests.rs".to_string(),
+        "**/*_test.rs".to_string(),
         "benches/**".to_string(),
         "**/benches/**".to_string(),
         "vendor/**".to_string(),
@@ -214,11 +215,18 @@ impl ExposurePolicy {
     /// Check whether a relative `/`-separated path is excluded by `coverage.exclude_paths`.
     #[must_use]
     pub fn is_path_excluded(&self, rel_path: &str) -> bool {
-        let norm = rel_path.replace('\\', "/");
-        self.coverage
-            .exclude_paths
-            .iter()
-            .any(|pat| glob_match_segments(pat, &norm, '/'))
+        if rel_path.contains('\\') {
+            let norm = rel_path.replace('\\', "/");
+            self.coverage
+                .exclude_paths
+                .iter()
+                .any(|pat| glob_match_segments(pat, &norm, '/'))
+        } else {
+            self.coverage
+                .exclude_paths
+                .iter()
+                .any(|pat| glob_match_segments(pat, rel_path, '/'))
+        }
     }
 }
 

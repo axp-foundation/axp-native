@@ -67,7 +67,7 @@ const IGNORED_STATE_METHODS: &[&str] = &[
     "clone", "default", "drop", "len", "is_empty", "clear", "push", "pop", "insert", "remove",
     "get", "get_mut", "iter", "iter_mut", "as_ref", "as_mut", "unwrap", "expect", "to_owned",
     "to_string", "fmt", "eq", "ne", "borrow", "borrow_mut", "deref", "deref_mut",
-    "take", "replace", "swap", "ok_or_else", "contains", "all", "any",
+    "take", "replace", "swap", "ok_or_else", "contains", "all", "any", "new",
     "dispatch_action", "dispatch_human_action", "dispatch_action_as",
 ];
 
@@ -116,6 +116,7 @@ struct FileScanResult {
     registered_caps: BTreeSet<String>,
     state_uris: BTreeSet<String>,
     ui_action_cap: Option<String>,
+    has_studio_action_tagged_schema: bool,
     domain_fns: Vec<DomainFnInfo>,
     axp_bindings: Vec<AxpHandlerBinding>,
     ui_direct_calls: Vec<UiDirectCall>,
@@ -150,6 +151,7 @@ pub fn analyze_repository(
     let mut registered_caps: BTreeSet<String> = BTreeSet::new();
     let mut state_uris: BTreeSet<String> = BTreeSet::new();
     let mut ui_action_cap: Option<String> = None;
+    let mut has_studio_action_tagged_schema = false;
     let mut domain_fns: BTreeMap<String, DomainFnInfo> = BTreeMap::new();
     let mut axp_bindings: Vec<AxpHandlerBinding> = Vec::new();
     let mut ui_direct_calls: Vec<UiDirectCall> = Vec::new();
@@ -162,7 +164,9 @@ pub fn analyze_repository(
             "action_enums".into(),
             "cli_commands".into(),
             "http_routes".into(),
+            "tauri_commands".into(),
             "ui_direct_calls".into(),
+            "js_ui_hooks".into(),
             "handler_bindings".into(),
             "axp_annotations".into(),
             "schema_branches".into(),
@@ -182,13 +186,17 @@ pub fn analyze_repository(
                 .collect()
         };
 
-        let excluded_dir_prefixes: Vec<String> = policy
+        let excluded_dir_prefixes: Vec<(String, String)> = policy
             .coverage
             .exclude_paths
             .iter()
             .filter_map(|p| p.strip_suffix("/**"))
             .filter(|p| !p.contains('*') && !p.contains('?'))
-            .map(|p| p.trim_end_matches('/').to_string())
+            .map(|p| {
+                let clean = p.trim_end_matches('/').to_string();
+                let with_slash = format!("{clean}/");
+                (clean, with_slash)
+            })
             .collect();
 
         let mut candidate_files: Vec<(PathBuf, String)> = Vec::new();
@@ -212,7 +220,7 @@ pub fn analyze_repository(
                             .replace('\\', "/");
                         if excluded_dir_prefixes
                             .iter()
-                            .any(|pref| rel == *pref || rel.starts_with(&format!("{pref}/")))
+                            .any(|(clean, with_slash)| rel == *clean || rel.starts_with(with_slash))
                         {
                             return false;
                         }
@@ -230,23 +238,28 @@ pub fn analyze_repository(
                     .unwrap_or(path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let Some(lang) = Language::from_path(&rel) else {
-                    continue;
-                };
-                if !matches!(lang, Language::Rust | Language::TypeScript | Language::Python) {
-                    continue;
-                }
                 if policy.is_path_excluded(&rel) {
                     continue;
+                }
+                let is_js_ui = (rel.ends_with(".js") || rel.ends_with(".jsx"))
+                    && is_ui_file_path(&rel);
+                if !is_js_ui {
+                    let Some(lang) = Language::from_path(&rel) else {
+                        continue;
+                    };
+                    if !matches!(lang, Language::Rust | Language::TypeScript | Language::Python) {
+                        continue;
+                    }
                 }
                 candidate_files.push((path.to_path_buf(), rel));
             }
         }
 
+        candidate_files.sort_by(|a, b| a.1.cmp(&b.1));
         let cap_prefix = format!("\"{app_name}.");
         let per_file: Vec<FileScanResult> = candidate_files
             .par_iter()
-            .filter_map(|(path, rel)| scan_single_file(path, rel, &cap_prefix))
+            .filter_map(|(path, rel)| scan_single_file(path, rel, &app_name, &cap_prefix))
             .collect();
 
         for res in per_file {
@@ -258,9 +271,12 @@ pub fn analyze_repository(
             schema_branches.extend(res.schema_branches);
             registered_caps.extend(res.registered_caps);
             state_uris.extend(res.state_uris);
-            if ui_action_cap.is_none() && res.ui_action_cap.is_some() {
-                ui_action_cap = res.ui_action_cap;
+            if let Some(cap) = res.ui_action_cap
+                && ui_action_cap.as_ref().is_none_or(|cur| cap < *cur)
+            {
+                ui_action_cap = Some(cap);
             }
+            has_studio_action_tagged_schema |= res.has_studio_action_tagged_schema;
             for dfn in res.domain_fns {
                 domain_fns.entry(dfn.name.clone()).or_insert(dfn);
             }
@@ -272,9 +288,13 @@ pub fn analyze_repository(
 
     let ui_cap_name = ui_action_cap.unwrap_or_else(|| format!("{app_name}.ui.action"));
 
-    // Index AXP bindings by target domain handler name for handler-boundary equivalence & partial detection.
+    // Resolve placeholder `ui.action:<variant>` bindings to the discovered `ui_cap_name`
+    // and index by target domain handler name for O(1) lookup.
     let mut handler_to_axp: BTreeMap<String, Vec<AxpHandlerBinding>> = BTreeMap::new();
-    for b in axp_bindings {
+    for mut b in axp_bindings {
+        if let Some(action) = b.cap_id.strip_prefix("ui.action:") {
+            b.cap_id = format!("{ui_cap_name}:{action}");
+        }
         handler_to_axp
             .entry(b.target_handler.clone())
             .or_default()
@@ -282,6 +302,7 @@ pub fn analyze_repository(
     }
 
     let mut ops_map: BTreeMap<String, DiscoveredOperation> = BTreeMap::new();
+    let mut cap_to_op: BTreeMap<String, String> = BTreeMap::new();
 
     // 1. Enum-based entry points (`StudioAction`, `Command`, etc.).
     for entry in raw_entries {
@@ -289,7 +310,8 @@ pub fn analyze_repository(
 
         let (axp_caps, has_schema, is_partial, confidence, domain_handlers) =
             if entry.is_axp_action_enum {
-                let in_schema = schema_branches.contains(&entry.snake_name);
+                let in_schema =
+                    schema_branches.contains(&entry.snake_name) || has_studio_action_tagged_schema;
                 let cap_id = format!("{ui_cap_name}:{}", entry.snake_name);
                 if in_schema {
                     (vec![cap_id], true, false, EvidenceConfidence::Confirmed, Vec::new())
@@ -305,19 +327,20 @@ pub fn analyze_repository(
                     .map(|d| vec![d.location.clone()])
                     .unwrap_or_default();
                 (caps, has_sch, partial, EvidenceConfidence::Confirmed, handlers)
-            } else if let Some((cap, has_sch)) = match_capability(
+            } else if let Some((cap, has_sch, partial)) = match_capability(
                 &entry.snake_name,
                 &registered_caps,
                 &schema_branches,
                 &ui_cap_name,
             ) {
-                (vec![cap], has_sch, false, EvidenceConfidence::StructurallyConfirmed, Vec::new())
+                (vec![cap], has_sch, partial, EvidenceConfidence::StructurallyConfirmed, Vec::new())
             } else {
                 (Vec::new(), false, false, EvidenceConfidence::Candidate, Vec::new())
             };
 
         upsert_op(
             &mut ops_map,
+            &mut cap_to_op,
             op_id,
             module,
             entry.location,
@@ -329,23 +352,18 @@ pub fn analyze_repository(
         );
     }
 
-    // 2. Independent UI direct calls (deduplicated by domain handler!).
+    // 2. Independent UI direct calls (deduplicated by domain handler in O(1)!).
     for call in ui_direct_calls {
         let handler = &call.target_handler;
         let domain_loc = domain_fns.get(handler).map(|d| d.location.clone());
 
         if let Some(bindings) = handler_to_axp.get(handler) {
-            // Handler is already exposed via an AXP capability / StudioAction dispatch.
-            // Deduplicate: attach UI entry point without inflating the denominator if an op already owns it,
-            // or create one handler-keyed covered/partial operation.
             let caps: Vec<String> = bindings.iter().map(|b| b.cap_id.clone()).collect();
             let has_sch = bindings.iter().any(|b| b.has_schema);
             let partial = is_binding_partial(handler, bindings, &domain_fns);
 
-            // If an existing operation already carries one of these exact capabilities, merge into it!
-            if let Some(existing) = ops_map
-                .values_mut()
-                .find(|op| op.axp_capabilities.iter().any(|c| caps.contains(c)))
+            if let Some(existing_id) = caps.iter().find_map(|c| cap_to_op.get(c)).cloned()
+                && let Some(existing) = ops_map.get_mut(&existing_id)
             {
                 if !existing.app_entry_points.contains(&call.location) {
                     existing.app_entry_points.push(call.location);
@@ -362,6 +380,7 @@ pub fn analyze_repository(
             let (module, op_id) = derive_op_id("UiDirect", handler, &call.location.file);
             upsert_op(
                 &mut ops_map,
+                &mut cap_to_op,
                 op_id,
                 module,
                 call.location,
@@ -371,14 +390,39 @@ pub fn analyze_repository(
                 partial,
                 EvidenceConfidence::Confirmed,
             );
-        } else {
-            // Genuine UI bypass: UI directly calls a domain handler with NO AXP mapping!
-            // Deduplicate multiple buttons/shortcuts calling the same handler into a single operation.
-            let op_id = format!("ui.{handler}");
+        } else if let Some((cap, has_sch, partial)) =
+            match_capability(handler, &registered_caps, &schema_branches, &ui_cap_name)
+        {
+            let module = if call.location.symbol.starts_with("#[tauri::command]") {
+                "tauri"
+            } else {
+                "ui"
+            };
+            let op_id = format!("{module}.{handler}");
             upsert_op(
                 &mut ops_map,
+                &mut cap_to_op,
                 op_id,
-                "ui".to_string(),
+                module.to_string(),
+                call.location,
+                domain_loc.into_iter().collect(),
+                vec![cap],
+                has_sch,
+                partial,
+                EvidenceConfidence::StructurallyConfirmed,
+            );
+        } else {
+            let module = if call.location.symbol.starts_with("#[tauri::command]") {
+                "tauri"
+            } else {
+                "ui"
+            };
+            let op_id = format!("{module}.{handler}");
+            upsert_op(
+                &mut ops_map,
+                &mut cap_to_op,
+                op_id,
+                module.to_string(),
                 call.location,
                 domain_loc.into_iter().collect(),
                 Vec::new(),
@@ -394,6 +438,7 @@ pub fn analyze_repository(
         let module = op_id.split('.').next().unwrap_or("app").to_string();
         upsert_op(
             &mut ops_map,
+            &mut cap_to_op,
             op_id,
             module,
             loc,
@@ -518,12 +563,34 @@ pub fn analyze_repository(
 
 /// Analyze `root` and attach a [`axp_coverage::DiffSummary`] computed against `base_ref`
 /// using a temporary detached `git worktree` (always cleaned up on return).
+struct WorktreeGuard {
+    root: PathBuf,
+    tmp_dir: PathBuf,
+}
+
+impl Drop for WorktreeGuard {
+    fn drop(&mut self) {
+        let _ = ProcessCommand::new("git")
+            .args(["worktree", "remove", "--force"])
+            .arg(&self.tmp_dir)
+            .current_dir(&self.root)
+            .output();
+        let _ = fs::remove_dir_all(&self.tmp_dir);
+    }
+}
+
 pub fn analyze_repository_with_diff(
     root: &Path,
     base_ref: &str,
     policy: &ExposurePolicy,
     options: &AnalyzeOptions,
 ) -> Result<CoverageReport, AnalyzeError> {
+    if base_ref.is_empty() || base_ref.starts_with('-') {
+        return Err(AnalyzeError::GitDiff {
+            git_ref: base_ref.to_string(),
+            message: "base_ref must be a non-empty Git ref not starting with `-`".into(),
+        });
+    }
     let mut current = analyze_repository(root, policy, options)?;
 
     let ts = SystemTime::now()
@@ -533,7 +600,7 @@ pub fn analyze_repository_with_diff(
     let tmp_dir = std::env::temp_dir().join(format!("axp-cov-diff-{}-{ts}", std::process::id()));
 
     let out = ProcessCommand::new("git")
-        .args(["worktree", "add", "--detach", "--quiet"])
+        .args(["worktree", "add", "--detach", "--quiet", "--"])
         .arg(&tmp_dir)
         .arg(base_ref)
         .current_dir(root)
@@ -550,20 +617,16 @@ pub fn analyze_repository_with_diff(
         });
     }
 
+    let _guard = WorktreeGuard {
+        root: root.to_path_buf(),
+        tmp_dir: tmp_dir.clone(),
+    };
+
     let mut base_opts = options.clone();
     if base_opts.app.is_none() {
         base_opts.app = Some(current.app.name.clone());
     }
-    let base_res = analyze_repository(&tmp_dir, policy, &base_opts);
-
-    let _ = ProcessCommand::new("git")
-        .args(["worktree", "remove", "--force"])
-        .arg(&tmp_dir)
-        .current_dir(root)
-        .output();
-    let _ = fs::remove_dir_all(&tmp_dir);
-
-    let base = base_res?;
+    let base = analyze_repository(&tmp_dir, policy, &base_opts)?;
     current.diff = Some(compute_diff(base_ref, &base, &current));
     Ok(current)
 }
@@ -571,6 +634,7 @@ pub fn analyze_repository_with_diff(
 #[allow(clippy::too_many_arguments)]
 fn upsert_op(
     ops_map: &mut BTreeMap<String, DiscoveredOperation>,
+    cap_to_op: &mut BTreeMap<String, String>,
     op_id: String,
     module: String,
     entry_loc: SourceLocation,
@@ -580,6 +644,9 @@ fn upsert_op(
     is_partial: bool,
     confidence: EvidenceConfidence,
 ) {
+    for c in &axp_caps {
+        cap_to_op.entry(c.clone()).or_insert_with(|| op_id.clone());
+    }
     ops_map
         .entry(op_id.clone())
         .and_modify(|existing| {
@@ -632,8 +699,34 @@ fn is_binding_partial(
     })
 }
 
-fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScanResult> {
+fn is_ui_file_path(rel: &str) -> bool {
+    rel.contains("components/")
+        || rel.contains("/ui/")
+        || rel.starts_with("ui/")
+        || rel.contains("/views/")
+        || rel.contains("/panels/")
+        || rel.contains("/editor/")
+        || rel.ends_with("ui.rs")
+}
+
+fn scan_single_file(
+    path: &Path,
+    rel: &str,
+    app_name: &str,
+    cap_prefix: &str,
+) -> Option<FileScanResult> {
     let src = fs::read_to_string(path).ok()?;
+
+    // Handle plain JS/JSX UI panel files (not parsed by Rust/TS/Python tree-sitter features).
+    if (rel.ends_with(".js") || rel.ends_with(".jsx")) && is_ui_file_path(rel) {
+        let mut res = FileScanResult {
+            language: Some("javascript"),
+            ..Default::default()
+        };
+        scan_js_ui_hooks(&src, rel, &mut res.ui_direct_calls);
+        return Some(res);
+    }
+
     let lang = Language::from_path(rel)?;
     let facts = extract_path(rel, &src).ok()?;
 
@@ -642,13 +735,15 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
         ..Default::default()
     };
 
-    let is_axp_path = rel.contains("axp") || rel.contains("capability");
-    let is_ui_path = rel.contains("components/")
-        || rel.contains("/ui/")
-        || rel.starts_with("ui/")
-        || rel.contains("/views/")
-        || rel.contains("/panels/")
-        || rel.ends_with("ui.rs");
+    // Content-based AXP detection so files like `dev_server.rs` are never skipped.
+    let is_axp_file = rel.contains("axp")
+        || rel.contains("capability")
+        || src.contains("axp_server")
+        || src.contains("axp_core")
+        || src.contains("CapabilitySpec")
+        || src.contains("axp.index")
+        || (src.contains("input_schema") && src.contains(cap_prefix));
+    let is_ui_path = is_ui_file_path(rel);
 
     let action_enums: Vec<(&str, usize, usize)> = facts
         .symbols
@@ -656,6 +751,23 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
         .filter(|s| s.kind == SymbolKind::Enum && ACTION_ENUM_NAMES.contains(&s.name.as_str()))
         .map(|s| (s.name.as_str(), s.span.start, s.span.end))
         .collect();
+
+    let lines: Vec<&str> = src.lines().collect();
+
+    // Check if `enum StudioAction` is directly decorated with `#[serde(tag = "action"...)]`.
+    for &(ename, _, _) in &action_enums {
+        if ename == "StudioAction"
+            && let Some(esym) = facts
+                .symbols
+                .iter()
+                .find(|s| s.kind == SymbolKind::Enum && s.name == "StudioAction")
+            && leading_item_attributes(&lines, esym.line)
+                .iter()
+                .any(|a| a.contains("serde(") && a.contains("tag = \"action\""))
+        {
+            res.has_studio_action_tagged_schema = true;
+        }
+    }
 
     for sym in &facts.symbols {
         if sym.kind == SymbolKind::Variant {
@@ -669,7 +781,8 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
                             file: rel.to_string(),
                             line: sym.line,
                         },
-                        is_axp_action_enum: ename == "StudioAction" || is_axp_path,
+                        // Only `StudioAction` is an AXP action union; never promote unrelated `Command` enums.
+                        is_axp_action_enum: ename == "StudioAction",
                     });
                 }
             }
@@ -690,9 +803,8 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
 
             let body = src.get(sym.span.start..sym.span.end).unwrap_or("");
 
-            // Detect AXP handler wrapper functions (`#[axp_capability("...")]` or `fn axp_<name>(...)`)
-            // and bind them to the domain functions they call.
-            if let Some(cap_id) = detect_axp_wrapper_cap(&src, sym.span.start, &sym.name, is_axp_path) {
+            // Detect AXP handler wrapper functions via explicit `#[axp_capability("...")]` attribute.
+            if let Some(cap_id) = detect_axp_wrapper_cap(&lines, sym.line) {
                 let called = extract_called_identifiers(body);
                 for callee in called {
                     if callee != sym.name && !IGNORED_STATE_METHODS.contains(&callee.as_str()) {
@@ -704,6 +816,18 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
                         });
                     }
                 }
+            }
+
+            // Detect Tauri desktop backend commands (`#[tauri::command]`).
+            if is_tauri_command(&lines, sym.line) {
+                res.ui_direct_calls.push(UiDirectCall {
+                    target_handler: sym.name.clone(),
+                    location: SourceLocation {
+                        symbol: format!("#[tauri::command] {}", sym.name),
+                        file: rel.to_string(),
+                        line: sym.line,
+                    },
+                });
             }
 
             // Detect UI callback functions (`on_*`, `button_*`, `shortcut_*`, `menu_*`, `toolbar_*`)
@@ -762,18 +886,115 @@ fn scan_single_file(path: &Path, rel: &str, cap_prefix: &str) -> Option<FileScan
         scan_studio_action_dispatch_bindings(&src, &mut res.axp_bindings);
     }
 
-    // Scan UI files for direct `state.write().<method>(...)` calls bypassing `StudioAction`.
+    // Scan UI files for direct `state.write().<method>(...)` calls or TS/JS UI hooks bypassing AXP.
     if is_ui_path {
         scan_ui_state_write_calls(&src, rel, &mut res.ui_direct_calls);
+        if lang == Language::TypeScript {
+            scan_js_ui_hooks(&src, rel, &mut res.ui_direct_calls);
+        }
     }
 
     scan_axp_annotations(&src, rel, &mut res.annotated_ops);
-    if is_axp_path {
+    if is_axp_file {
         scan_schema_branches(&src, &mut res.schema_branches);
         scan_capability_names(&src, cap_prefix, &mut res.registered_caps, &mut res.ui_action_cap);
+        scan_state_uris(&src, app_name, &mut res.state_uris);
     }
-    scan_state_uris(&src, &mut res.state_uris);
     Some(res)
+}
+
+/// Walk upward line-by-line from a 1-based item line, collecting contiguous `#[...]` attributes
+/// (skipping `///` doc comments and stopping immediately at code, braces, semicolons, or blank lines).
+/// Completely immune to UTF-8 slicing bugs, long doc comments, and attribute bleed from prior items.
+fn leading_item_attributes<'a>(lines: &[&'a str], item_line_1based: u32) -> Vec<&'a str> {
+    let mut attrs = Vec::new();
+    let mut idx = item_line_1based.saturating_sub(2) as isize;
+    while idx >= 0 {
+        let trimmed = lines.get(idx as usize).copied().unwrap_or("").trim();
+        if trimmed.starts_with("#[") {
+            attrs.push(trimmed);
+            idx -= 1;
+        } else if trimmed.starts_with("///") || trimmed.starts_with("//!") {
+            idx -= 1;
+        } else {
+            break;
+        }
+    }
+    attrs
+}
+
+fn is_tauri_command(lines: &[&str], item_line: u32) -> bool {
+    leading_item_attributes(lines, item_line)
+        .iter()
+        .any(|a| a.starts_with("#[tauri::command"))
+}
+
+fn scan_js_ui_hooks(src: &str, rel: &str, out: &mut Vec<UiDirectCall>) {
+    // Support both single-line and multi-line `onclick`/`onClick` handlers via brace-depth tracking.
+    let needles = ["this.hooks.", "this.handlers.", "hooks."];
+    let mut in_handler = false;
+    let mut brace_depth: i32 = 0;
+
+    for (idx, line) in src.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let starts_handler = line.contains("onclick") || line.contains("onClick");
+        if starts_handler {
+            in_handler = true;
+            brace_depth = 0;
+        }
+        if !in_handler {
+            continue;
+        }
+
+        let mut seen_on_line: BTreeSet<String> = BTreeSet::new();
+        for needle in needles {
+            let mut rest = line;
+            while let Some(pos) = rest.find(needle) {
+                // Skip `hooks.` match when preceded by `this.` (already handled by `this.hooks.`).
+                if needle == "hooks." && rest[..pos].ends_with("this.") {
+                    rest = &rest[pos + needle.len()..];
+                    continue;
+                }
+                rest = &rest[pos + needle.len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                let raw_name = &rest[..end];
+                let after = &rest[end..];
+                if !raw_name.is_empty() && (after.starts_with('(') || after.starts_with("?.(")) {
+                    let snake = pascal_to_snake(raw_name);
+                    if !IGNORED_STATE_METHODS.contains(&snake.as_str())
+                        && seen_on_line.insert(snake.clone())
+                    {
+                        out.push(UiDirectCall {
+                            target_handler: snake,
+                            location: SourceLocation {
+                                symbol: format!("{needle}{raw_name}"),
+                                file: rel.to_string(),
+                                line: (idx + 1) as u32,
+                            },
+                        });
+                    }
+                }
+                rest = &rest[end..];
+            }
+        }
+
+        for b in line.bytes() {
+            if b == b'{' {
+                brace_depth += 1;
+            } else if b == b'}' {
+                brace_depth -= 1;
+            }
+        }
+        if brace_depth <= 0 && (!starts_handler || !line.contains('{')) {
+            in_handler = false;
+            brace_depth = 0;
+        }
+    }
 }
 
 fn is_ui_callback_fn(name: &str) -> bool {
@@ -784,26 +1005,18 @@ fn is_ui_callback_fn(name: &str) -> bool {
         || name.starts_with("toolbar_")
 }
 
-fn detect_axp_wrapper_cap(
-    src: &str,
-    sym_start: usize,
-    fn_name: &str,
-    is_axp_path: bool,
-) -> Option<String> {
-    let prefix_start = sym_start.saturating_sub(200);
-    let header = src.get(prefix_start..sym_start).unwrap_or("");
+fn detect_axp_wrapper_cap(lines: &[&str], item_line: u32) -> Option<String> {
     let needle = "axp_capability(\"";
-    if let Some(pos) = header.rfind(needle) {
-        let after = &header[pos + needle.len()..];
-        if let Some(end) = after.find('"') {
-            let cap = after[..end].trim();
-            if !cap.is_empty() {
-                return Some(cap.to_string());
+    for attr in leading_item_attributes(lines, item_line) {
+        if let Some(pos) = attr.find(needle) {
+            let after = &attr[pos + needle.len()..];
+            if let Some(end) = after.find('"') {
+                let cap = after[..end].trim();
+                if !cap.is_empty() {
+                    return Some(cap.to_string());
+                }
             }
         }
-    }
-    if is_axp_path && let Some(rest) = fn_name.strip_prefix("axp_") {
-        return Some(format!("axp.{rest}"));
     }
     None
 }
@@ -861,37 +1074,71 @@ fn extract_called_identifiers(body: &str) -> BTreeSet<String> {
 }
 
 fn scan_studio_action_dispatch_bindings(src: &str, out: &mut Vec<AxpHandlerBinding>) {
+    // Scope bindings strictly to the brace depth of each `StudioAction::Variant => { ... }` arm.
     let mut current_action: Option<String> = None;
+    let mut arm_brace_depth: i32 = 0;
+    let mut arm_opened_brace = false;
+
     for line in src.lines() {
         let trimmed = line.trim();
-        if let Some(pos) = trimmed.find("StudioAction::") {
-            let after = &trimmed[pos + "StudioAction::".len()..];
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let code = trimmed.split("//").next().unwrap_or(trimmed);
+
+        if let Some(pos) = code.find("StudioAction::")
+            && code.contains("=>")
+        {
+            let after = &code[pos + "StudioAction::".len()..];
             let end = after
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .unwrap_or(after.len());
             let variant = &after[..end];
-            if !variant.is_empty() && trimmed.contains("=>") {
+            if !variant.is_empty() {
                 current_action = Some(pascal_to_snake(variant));
+                arm_brace_depth = 0;
+                arm_opened_brace = false;
             }
         }
-        if let Some(action) = &current_action
-            && let Some(pos) = trimmed.find("self.")
-        {
-            let after = &trimmed[pos + "self.".len()..];
-            let end = after
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(after.len());
-            let method = &after[..end];
-            if !method.is_empty()
-                && after[end..].starts_with('(')
-                && !IGNORED_STATE_METHODS.contains(&method)
+
+        if let Some(action) = current_action.clone() {
+            let mut rest = code;
+            while let Some(pos) = rest.find("self.") {
+                rest = &rest[pos + "self.".len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                let method = &rest[..end];
+                if !method.is_empty()
+                    && rest[end..].starts_with('(')
+                    && !IGNORED_STATE_METHODS.contains(&method)
+                {
+                    out.push(AxpHandlerBinding {
+                        cap_id: format!("ui.action:{action}"),
+                        target_handler: method.to_string(),
+                        exposed_param_count: None,
+                        has_schema: true,
+                    });
+                }
+                rest = &rest[end..];
+            }
+
+            // Track braces on the right-hand side of `=>` so `current_action` resets cleanly on arm exit.
+            let rhs = code.split_once("=>").map_or(code, |(_, r)| r);
+            for b in rhs.bytes() {
+                if b == b'{' {
+                    arm_brace_depth += 1;
+                    arm_opened_brace = true;
+                } else if b == b'}' {
+                    arm_brace_depth -= 1;
+                }
+            }
+            if (arm_opened_brace && arm_brace_depth <= 0)
+                || (!arm_opened_brace && rhs.trim_end().ends_with(','))
             {
-                out.push(AxpHandlerBinding {
-                    cap_id: format!("ui.action:{action}"),
-                    target_handler: method.to_string(),
-                    exposed_param_count: None,
-                    has_schema: true,
-                });
+                current_action = None;
+                arm_brace_depth = 0;
+                arm_opened_brace = false;
             }
         }
     }
@@ -1006,12 +1253,12 @@ fn derive_op_id(enum_name: &str, snake: &str, rel_path: &str) -> (String, String
 }
 
 fn module_from_path(rel_path: &str) -> String {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() >= 2 && parts[0] == "crates" {
-        return parts[1]
-            .split('-')
-            .last()
-            .unwrap_or(parts[1])
+    let mut parts = rel_path.split('/');
+    if let (Some("crates"), Some(crate_dir)) = (parts.next(), parts.next()) {
+        return crate_dir
+            .rsplit('-')
+            .next()
+            .unwrap_or(crate_dir)
             .to_lowercase();
     }
     Path::new(rel_path)
@@ -1057,13 +1304,14 @@ fn scan_capability_names(
         rest = &rest[pos + 1..];
         if let Some(end) = rest.find('"') {
             let cap = &rest[..end];
-            let segs: Vec<&str> = cap.split('.').collect();
-            if segs.len() >= 2
-                && segs.len() <= 4
-                && segs
-                    .iter()
-                    .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
-            {
+            let mut seg_count = 0usize;
+            let valid = cap.split('.').all(|s| {
+                seg_count += 1;
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            });
+            if valid && (2..=4).contains(&seg_count) {
                 if cap.ends_with(".ui.action") {
                     *ui_action_cap = Some(cap.to_string());
                 }
@@ -1076,19 +1324,33 @@ fn scan_capability_names(
     }
 }
 
-fn scan_state_uris(src: &str, out: &mut BTreeSet<String>) {
-    let needle = "state://";
-    let mut rest = src;
-    while let Some(pos) = rest.find(needle) {
-        rest = &rest[pos..];
-        let end = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '-' | '_')))
-            .unwrap_or(rest.len());
-        let uri = &rest[..end];
-        if uri.len() > needle.len() && uri.contains('/') && !uri.ends_with('/') {
-            out.insert(uri.to_string());
+fn scan_state_uris(src: &str, app_name: &str, out: &mut BTreeSet<String>) {
+    let app_scheme = format!("\"{app_name}://");
+    let quoted_schemes = ["\"state://", "\"browser://", app_scheme.as_str()];
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
         }
-        rest = &rest[end..];
+        let code = trimmed;
+        for needle in quoted_schemes {
+            let mut rest = code;
+            while let Some(pos) = rest.find(needle) {
+                rest = &rest[pos + 1..]; // skip opening quote
+                if let Some(end) = rest.find('"') {
+                    let uri = &rest[..end];
+                    if uri.len() > needle.len() - 1
+                        && !uri.ends_with('/')
+                        && !uri.contains(char::is_whitespace)
+                    {
+                        out.insert(uri.to_string());
+                    }
+                    rest = &rest[end + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -1114,18 +1376,25 @@ fn scan_axp_annotations(src: &str, rel_path: &str, out: &mut Vec<(String, Source
     }
 }
 
+/// Returns `(capability_id, has_schema, is_partial)`.
+/// Domain-segment matches (`cli.cam` -> `calibr.cam.generate_toolpath`) mark `is_partial = true`
+/// so a parent CLI group is never overstated as 100% covered by a single child capability.
 fn match_capability(
     snake: &str,
     registered_caps: &BTreeSet<String>,
     schema_branches: &BTreeSet<String>,
     ui_cap_name: &str,
-) -> Option<(String, bool)> {
+) -> Option<(String, bool, bool)> {
     let dot_suffix = format!(".{snake}");
     if let Some(cap) = registered_caps.iter().find(|c| c.ends_with(&dot_suffix)) {
-        return Some((cap.clone(), true));
+        return Some((cap.clone(), true, false));
+    }
+    let dot_segment = format!(".{snake}.");
+    if let Some(cap) = registered_caps.iter().find(|c| c.contains(&dot_segment)) {
+        return Some((cap.clone(), true, true));
     }
     if schema_branches.contains(snake) {
-        return Some((format!("{ui_cap_name}:{snake}"), true));
+        return Some((format!("{ui_cap_name}:{snake}"), true, false));
     }
     None
 }
