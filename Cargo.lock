@@ -241,9 +241,9 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "code2graph"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db5fa8e20dd9d62077be688b43e91c8b26d8526c8bd11a7960f8fc449875fd7f"
+checksum = "1481b4b6f2f4ba4ed0930133440ecc400e5e238ff0067575e82904bd646e3e02"
 dependencies = [
  "rustc-hash",
  "thiserror",
