@@ -1,0 +1,1109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axp.dev/schemas/coverage/coverage-report.schema.json",
+  "title": "AXP Coverage 1.0 Report",
+  "description": "Coverage report emitted by AXP coverage analyzers conforming to AXP Coverage 1.0.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "standard_version",
+    "generated_at",
+    "app",
+    "analyzer",
+    "summary",
+    "metrics",
+    "modules",
+    "operations",
+    "policy_violations",
+    "passed"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "standard_version": {
+      "const": "1.0.0"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["org", "name", "commit_sha", "dirty"],
+      "properties": {
+        "org": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit_sha": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "analyzer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "mode", "incremental", "languages", "fail_on_policy_violation"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["auto", "manifest", "hybrid"]
+        },
+        "incremental": {
+          "type": "boolean"
+        },
+        "languages": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "fail_on_policy_violation": {
+          "type": "boolean"
+        }
+      }
+    },
+    "policy_path": {
+      "type": ["string", "null"]
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "counts",
+        "raw_denominator",
+        "intended_denominator",
+        "raw_coverage_pct",
+        "intended_coverage_pct",
+        "analysis_confidence_pct",
+        "declared_only_count",
+        "policy_violations_count"
+      ],
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/status_counts"
+        },
+        "raw_denominator": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "intended_denominator": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "raw_coverage_pct": {
+          "$ref": "#/$defs/nullable_pct"
+        },
+        "intended_coverage_pct": {
+          "$ref": "#/$defs/nullable_pct"
+        },
+        "analysis_confidence_pct": {
+          "$ref": "#/$defs/nullable_pct"
+        },
+        "declared_only_count": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "policy_violations_count": {
+          "$ref": "#/$defs/non_negative_int"
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_coverage",
+        "state_coverage"
+      ],
+      "properties": {
+        "implementation_coverage": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reachable_symbols", "total_symbols", "pct"],
+              "properties": {
+                "reachable_symbols": {
+                  "$ref": "#/$defs/non_negative_int"
+                },
+                "total_symbols": {
+                  "$ref": "#/$defs/non_negative_int"
+                },
+                "pct": {
+                  "$ref": "#/$defs/nullable_pct"
+                }
+              }
+            }
+          ]
+        },
+        "schema_coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["with_schema", "total_exposed", "pct"],
+          "properties": {
+            "with_schema": {
+              "$ref": "#/$defs/non_negative_int"
+            },
+            "total_exposed": {
+              "$ref": "#/$defs/non_negative_int"
+            },
+            "pct": {
+              "$ref": "#/$defs/nullable_pct"
+            }
+          }
+        },
+        "state_coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["observable_via_axp", "total_discovered", "pct"],
+          "properties": {
+            "observable_via_axp": {
+              "$ref": "#/$defs/non_negative_int"
+            },
+            "total_discovered": {
+              "$ref": "#/$defs/non_negative_int"
+            },
+            "pct": {
+              "$ref": "#/$defs/nullable_pct"
+            }
+          }
+        }
+      }
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "counts",
+          "raw_coverage_pct",
+          "intended_coverage_pct",
+          "analysis_confidence_pct"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "counts": {
+            "$ref": "#/$defs/status_counts"
+          },
+          "raw_coverage_pct": {
+            "$ref": "#/$defs/nullable_pct"
+          },
+          "intended_coverage_pct": {
+            "$ref": "#/$defs/nullable_pct"
+          },
+          "analysis_confidence_pct": {
+            "$ref": "#/$defs/nullable_pct"
+          }
+        }
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/operation_entry"
+      }
+    },
+    "policy_violations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operation_id",
+          "axp_capabilities",
+          "policy_match",
+          "reason"
+        ],
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "axp_capabilities": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "policy_match": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "base_ref",
+        "added_operations",
+        "removed_operations",
+        "added_mappings",
+        "removed_mappings",
+        "new_uncovered",
+        "removed_operation_ids",
+        "raw_coverage_delta_pct",
+        "intended_coverage_delta_pct"
+      ],
+      "properties": {
+        "base_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "added_operations": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "removed_operations": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "added_mappings": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "removed_mappings": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "new_uncovered": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "removed_operation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "raw_coverage_delta_pct": {
+          "type": ["number", "null"]
+        },
+        "intended_coverage_delta_pct": {
+          "type": ["number", "null"]
+        }
+      }
+    },
+    "passed": {
+      "type": "boolean"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "analyzer": {
+            "properties": {
+              "fail_on_policy_violation": {
+                "const": true
+              }
+            },
+            "required": ["fail_on_policy_violation"]
+          },
+          "summary": {
+            "properties": {
+              "policy_violations_count": {
+                "minimum": 1
+              }
+            },
+            "required": ["policy_violations_count"]
+          }
+        },
+        "required": ["analyzer", "summary"]
+      },
+      "then": {
+        "properties": {
+          "passed": {
+            "const": false
+          }
+        },
+        "required": ["passed"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "policy_violations_count": {
+                "const": 0
+              }
+            },
+            "required": ["policy_violations_count"]
+          }
+        },
+        "required": ["summary"]
+      },
+      "then": {
+        "properties": {
+          "policy_violations": {
+            "maxItems": 0
+          },
+          "summary": {
+            "properties": {
+              "counts": {
+                "properties": {
+                  "policy_violation": {
+                    "const": 0
+                  }
+                },
+                "required": ["policy_violation"]
+              }
+            },
+            "required": ["counts"]
+          }
+        },
+        "required": ["policy_violations", "summary"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "policy_violations_count": {
+                "minimum": 1
+              }
+            },
+            "required": ["policy_violations_count"]
+          }
+        },
+        "required": ["summary"]
+      },
+      "then": {
+        "properties": {
+          "policy_violations": {
+            "minItems": 1
+          },
+          "summary": {
+            "properties": {
+              "counts": {
+                "properties": {
+                  "policy_violation": {
+                    "minimum": 1
+                  }
+                },
+                "required": ["policy_violation"]
+              }
+            },
+            "required": ["counts"]
+          }
+        },
+        "required": ["policy_violations", "summary"]
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "summary": {
+                "properties": {
+                  "counts": {
+                    "properties": {
+                      "policy_violation": {
+                        "minimum": 1
+                      }
+                    },
+                    "required": ["policy_violation"]
+                  }
+                },
+                "required": ["counts"]
+              }
+            },
+            "required": ["summary"]
+          },
+          {
+            "properties": {
+              "policy_violations": {
+                "minItems": 1
+              }
+            },
+            "required": ["policy_violations"]
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "policy_violations_count": {
+                "minimum": 1
+              }
+            },
+            "required": ["policy_violations_count"]
+          }
+        },
+        "required": ["summary"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "raw_denominator": {
+                "const": 0
+              }
+            },
+            "required": ["raw_denominator"]
+          }
+        },
+        "required": ["summary"]
+      },
+      "then": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "raw_coverage_pct": {
+                "type": "null"
+              },
+              "analysis_confidence_pct": {
+                "type": "null"
+              }
+            },
+            "required": ["raw_coverage_pct", "analysis_confidence_pct"]
+          }
+        },
+        "required": ["summary"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "raw_denominator": {
+                "minimum": 1
+              }
+            },
+            "required": ["raw_denominator"]
+          }
+        },
+        "required": ["summary"]
+      },
+      "then": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "raw_coverage_pct": {
+                "type": "number"
+              },
+              "analysis_confidence_pct": {
+                "type": "number"
+              }
+            },
+            "required": ["raw_coverage_pct", "analysis_confidence_pct"]
+          }
+        },
+        "required": ["summary"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "intended_denominator": {
+                "const": 0
+              }
+            },
+            "required": ["intended_denominator"]
+          }
+        },
+        "required": ["summary"]
+      },
+      "then": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "intended_coverage_pct": {
+                "type": "null"
+              }
+            },
+            "required": ["intended_coverage_pct"]
+          }
+        },
+        "required": ["summary"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "intended_denominator": {
+                "minimum": 1
+              }
+            },
+            "required": ["intended_denominator"]
+          }
+        },
+        "required": ["summary"]
+      },
+      "then": {
+        "properties": {
+          "summary": {
+            "properties": {
+              "intended_coverage_pct": {
+                "type": "number"
+              }
+            },
+            "required": ["intended_coverage_pct"]
+          }
+        },
+        "required": ["summary"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "schema_coverage": {
+                "properties": {
+                  "total_exposed": {
+                    "const": 0
+                  }
+                },
+                "required": ["total_exposed"]
+              }
+            },
+            "required": ["schema_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "schema_coverage": {
+                "properties": {
+                  "pct": {
+                    "type": "null"
+                  }
+                },
+                "required": ["pct"]
+              }
+            },
+            "required": ["schema_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "schema_coverage": {
+                "properties": {
+                  "total_exposed": {
+                    "minimum": 1
+                  }
+                },
+                "required": ["total_exposed"]
+              }
+            },
+            "required": ["schema_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "schema_coverage": {
+                "properties": {
+                  "pct": {
+                    "type": "number"
+                  }
+                },
+                "required": ["pct"]
+              }
+            },
+            "required": ["schema_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "state_coverage": {
+                "properties": {
+                  "total_discovered": {
+                    "const": 0
+                  }
+                },
+                "required": ["total_discovered"]
+              }
+            },
+            "required": ["state_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "state_coverage": {
+                "properties": {
+                  "pct": {
+                    "type": "null"
+                  }
+                },
+                "required": ["pct"]
+              }
+            },
+            "required": ["state_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "state_coverage": {
+                "properties": {
+                  "total_discovered": {
+                    "minimum": 1
+                  }
+                },
+                "required": ["total_discovered"]
+              }
+            },
+            "required": ["state_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "state_coverage": {
+                "properties": {
+                  "pct": {
+                    "type": "number"
+                  }
+                },
+                "required": ["pct"]
+              }
+            },
+            "required": ["state_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "implementation_coverage": {
+                "type": "object",
+                "properties": {
+                  "total_symbols": {
+                    "const": 0
+                  }
+                },
+                "required": ["total_symbols"]
+              }
+            },
+            "required": ["implementation_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "implementation_coverage": {
+                "properties": {
+                  "pct": {
+                    "type": "null"
+                  }
+                },
+                "required": ["pct"]
+              }
+            },
+            "required": ["implementation_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "implementation_coverage": {
+                "type": "object",
+                "properties": {
+                  "total_symbols": {
+                    "minimum": 1
+                  }
+                },
+                "required": ["total_symbols"]
+              }
+            },
+            "required": ["implementation_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "implementation_coverage": {
+                "properties": {
+                  "pct": {
+                    "type": "number"
+                  }
+                },
+                "required": ["pct"]
+              }
+            },
+            "required": ["implementation_coverage"]
+          }
+        },
+        "required": ["metrics"]
+      }
+    }
+  ],
+  "$defs": {
+    "non_negative_int": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "nullable_pct": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        }
+      ]
+    },
+    "status_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "covered",
+        "restricted",
+        "partial",
+        "uncovered",
+        "human_only",
+        "unknown",
+        "policy_violation",
+        "internal"
+      ],
+      "properties": {
+        "covered": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "restricted": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "partial": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "uncovered": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "human_only": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "unknown": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "policy_violation": {
+          "$ref": "#/$defs/non_negative_int"
+        },
+        "internal": {
+          "$ref": "#/$defs/non_negative_int"
+        }
+      }
+    },
+    "source_location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["symbol", "file", "line"],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "operation_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "module",
+        "status",
+        "confidence",
+        "policy",
+        "app_entry_points",
+        "domain_handlers",
+        "axp_capabilities"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "module": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "covered",
+            "restricted",
+            "partial",
+            "uncovered",
+            "human_only",
+            "unknown",
+            "policy_violation",
+            "internal"
+          ]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "confirmed",
+            "structurally_confirmed",
+            "declared",
+            "candidate",
+            "unknown",
+            "unresolved_dynamic"
+          ]
+        },
+        "policy": {
+          "type": "string",
+          "enum": [
+            "expose",
+            "restricted",
+            "human_only",
+            "internal",
+            "default"
+          ]
+        },
+        "app_entry_points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source_location"
+          }
+        },
+        "domain_handlers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source_location"
+          }
+        },
+        "axp_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reason": {
+          "type": ["string", "null"]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": ["covered", "restricted"]
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "confidence": {
+                "enum": ["confirmed", "structurally_confirmed"]
+              },
+              "axp_capabilities": {
+                "minItems": 1
+              },
+              "policy": {
+                "not": {
+                  "enum": ["human_only", "internal"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "partial"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "axp_capabilities": {
+                "minItems": 1
+              },
+              "policy": {
+                "not": {
+                  "enum": ["human_only", "internal"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "uncovered"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "axp_capabilities": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "human_only"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "policy": {
+                "const": "human_only"
+              },
+              "axp_capabilities": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "internal"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "policy": {
+                "const": "internal"
+              },
+              "axp_capabilities": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "policy_violation"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "axp_capabilities": {
+                "minItems": 1
+              },
+              "policy": {
+                "enum": ["human_only", "internal"]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

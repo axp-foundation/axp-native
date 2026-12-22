@@ -40,6 +40,9 @@ An app earns the highest tier whose minimum score, area floors, and required rul
 - [`spec/v1.0/rubric.json`](./spec/v1.0/rubric.json): Machine-readable 10-area scorecard, limits, and Platinum rules
 - [`spec/schemas/audit-report.schema.json`](./spec/schemas/audit-report.schema.json): JSON schema for AXP self-audit reports
 - [`spec/schemas/profile.schema.json`](./spec/schemas/profile.schema.json): JSON schema for public app profiles
+- [`spec/coverage/COVERAGE.md`](./spec/coverage/COVERAGE.md): Optional AXP Coverage 1.0 specification (independent of certification)
+- [`spec/coverage/coverage-report.schema.json`](./spec/coverage/coverage-report.schema.json): JSON schema for AXP Coverage reports
+- [`spec/coverage/exposure-policy.schema.json`](./spec/coverage/exposure-policy.schema.json): JSON schema for `axp-coverage.toml` exposure policies
 - [`badges/README.md`](./badges/README.md): All 20 static SVGs (`lustre`, `compact` light/dark, `seals`) and hosted badge contract
 - [`badges/hosted/README.md`](./badges/hosted/README.md): Hosted endpoint contract v1 (`badges.axp.dev`), reference resolver, and offline tests
 
