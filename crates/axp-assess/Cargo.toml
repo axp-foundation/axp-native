@@ -1,0 +1,24 @@
+[package]
+name = "axp-assess"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "AXP Native 1.0 assessment and optional AXP Coverage 1.0 CLI."
+
+[features]
+default = ["coverage"]
+coverage = ["dep:axp-coverage", "dep:axp-coverage-codegraph"]
+
+[dependencies]
+clap.workspace = true
+jsonschema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+axp-coverage = { workspace = true, optional = true }
+axp-coverage-codegraph = { workspace = true, optional = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "axp-coverage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core AXP Coverage 1.0 data model, exact math, exposure policy, and report engine."
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true
