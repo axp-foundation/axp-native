@@ -38,20 +38,25 @@ export function resolve(req, record) {
   if (!Object.hasOwn(tiers,tier) || (score === null ? tier !== 'compatible' :
       !Number.isInteger(score) || score < 0 || score > 100)) fail(503)
   const [label,message,color] = tiers[tier]
+  const selfAssessed = record.verification_status === 'self_assessed'
   const file = 'axp-'+tier+'.svg'
   switch (req.kind) {
-    case 'lustre': return 'lustre/'+file
-    case 'seal': return 'seals/'+file
-    case 'compact': return 'compact/'+req.theme+'/'+file
+    case 'lustre': return selfAssessed ? {file:'lustre/'+file,selfAssessed:true,overlayLabel:'SELF-ASSESSED'} : 'lustre/'+file
+    case 'seal': return selfAssessed ? {file:'seals/'+file,selfAssessed:true,overlayLabel:'SELF-ASSESSED'} : 'seals/'+file
+    case 'compact': return selfAssessed ? {file:'compact/'+req.theme+'/'+file,selfAssessed:true,overlayLabel:'SELF-ASSESSED'} : 'compact/'+req.theme+'/'+file
     case 'score':
       if (score === null) fail(404)
-      return {label,message:score+'/100',theme:req.theme,tier}
-    case 'shields': return {schemaVersion:1,label,message,color,style:'flat'}
+      return selfAssessed
+        ? {label,message:score+'/100',theme:req.theme,tier,selfAssessed:true,overlayLabel:'SELF-ASSESSED'}
+        : {label,message:score+'/100',theme:req.theme,tier}
+    case 'shields': return selfAssessed
+      ? {schemaVersion:1,label,message:message+' (Self-Assessed)',color,style:'flat'}
+      : {schemaVersion:1,label,message,color,style:'flat'}
     case 'json': {
       const {org,app,version,assessedAt,reportUrl} = record
       const out = {schemaVersion:1,org,app,version,tier,label,message,score,assessedAt,reportUrl}
       for (const k of ['standard_version','protocol_version','commit_sha','verification_status',
-        'app_surfaces','capabilities','dimensions','invariants','valid_until','provenance']) {
+        'app_surfaces','capabilities','dimensions','invariants','valid_until','provenance','enforced_by']) {
         if (record[k] !== undefined) out[k] = record[k]
       }
       return out

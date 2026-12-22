@@ -60,7 +60,7 @@
         },
         "commit_sha": {
           "type": "string",
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
         },
         "repository": {
           "type": "string",
@@ -108,7 +108,7 @@
             },
             "commit_sha": {
               "type": "string",
-              "pattern": "^[0-9a-f]{40}$"
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
             },
             "signature_digest": {
               "type": "string",
@@ -244,6 +244,23 @@
         },
         "stream_resume_verified": {
           "type": ["boolean", "null"]
+        },
+        "stream_checkpoint_verified": {
+          "type": ["boolean", "null"]
+        }
+      }
+    },
+    "security_sandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enforced_by"],
+      "properties": {
+        "granted_tier": {
+          "type": ["string", "null"]
+        },
+        "enforced_by": {
+          "type": "string",
+          "enum": ["os", "process", "app", "none"]
         }
       }
     },
@@ -361,7 +378,7 @@
       "properties": {
         "tier": {
           "type": "string",
-          "enum": ["compatible", "bronze", "silver", "gold", "platinum"]
+          "enum": ["none", "compatible", "bronze", "silver", "gold", "platinum"]
         },
         "total_score": {
           "type": "integer",
@@ -406,6 +423,52 @@
     {
       "if": {
         "properties": {
+          "app_surfaces": {
+            "properties": { "gui": { "const": true } },
+            "required": ["gui"]
+          },
+          "computed_verdict": {
+            "properties": { "platinum_eligible": { "const": true } },
+            "required": ["platinum_eligible"]
+          }
+        },
+        "required": ["app_surfaces", "computed_verdict"]
+      },
+      "then": {
+        "properties": {
+          "platinum_invariants": {
+            "properties": {
+              "pure_axp_gui_ux_audit": {
+                "properties": { "status": { "const": "pass" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "properties": { "os_sandboxed": { "const": true } },
+            "required": ["os_sandboxed"]
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "required": ["security_sandbox"],
+        "properties": {
+          "security_sandbox": {
+            "properties": { "enforced_by": { "const": "os" } },
+            "required": ["enforced_by"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
           "computed_verdict": {
             "properties": {
               "tier": { "const": "platinum" }
@@ -443,6 +506,20 @@
             "properties": {
               "disqualifiers": { "maxItems": 0 },
               "total_score": { "minimum": 90 }
+            }
+          },
+          "dimensions": {
+            "properties": {
+              "D1": { "properties": { "score": { "minimum": 8 } } },
+              "D2": { "properties": { "score": { "minimum": 8 } } },
+              "D3": { "properties": { "score": { "minimum": 8 } } },
+              "D4": { "properties": { "score": { "minimum": 8 } } },
+              "D5": { "properties": { "score": { "minimum": 8 } } },
+              "D6": { "properties": { "score": { "minimum": 8 } } },
+              "D7": { "properties": { "score": { "minimum": 8 } } },
+              "D8": { "properties": { "score": { "minimum": 8 } } },
+              "D9": { "properties": { "score": { "minimum": 9 } } },
+              "D10": { "properties": { "score": { "minimum": 8 } } }
             }
           },
           "conformance": {

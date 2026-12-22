@@ -3,7 +3,7 @@
 Built for humans. Ready for agents.
 
 - **Wire protocol version:** AXP `1.0.0` (stable `1.0` profiles: `axp.core`, `axp.execution`, `axp.state`, `axp.artifact`)
-- **Standard version:** `v1.0`
+- **Standard version:** `1.0.0`
 - **Machine files:** [`rubric.json`](./rubric.json), [`../schemas/audit-report.schema.json`](../schemas/audit-report.schema.json), [`../schemas/profile.schema.json`](../schemas/profile.schema.json)
 
 In this document, `must` marks a required rule. `can` marks an allowed option.
@@ -193,13 +193,13 @@ Each area scores `0` to `10` points (`100` points total), scaled across applicab
 | --- | --- | --- |
 | `D1` | **Discoverability** | Clean RFC 0000 L0 `DiscoveryDocument` (and `0600` local manifest), authenticated `session.open` profiles, compact `axp.index`, and `axp.describe` / `axp.describe_batch`. |
 | `D2` | **Semantic Capabilities** | Clear domain capabilities with strict JSON Schemas, `CapabilityAnnotations`, `idempotency_key`, `dry_run`, `expected_revision`, and zero fake stubs (`HI-6`). |
-| `D3` | **State Awareness** | Fast lazy `state://` URIs (`state.list`, `state.read`, `state.read_batch`), rising revisions, `/state/subscribe` with `from_seq` and `replay_gap`, and real UI tree when `gui: true` (`HI-4`). |
+| `D3` | **State Awareness** | Fast lazy `state://` URIs (`state.list`, `state.read`, `state.read_batch`), rising revisions, `/state/subscribe` with `from_seq` and `replay_gap`, window scoping for multi-window apps, and real UI tree when `gui: true` (`HI-4`). |
 | `D4` | **Self-Learning and Self-Describing** | Actionable schemas, RFC 0010 error codes with `field_path` and recovery hints, and built-in diagnostics so a new agent succeeds without external docs. |
 | `D5` | **Execution and Long-Running Jobs** | Closed AXP `1.0.0` `job_status` lifecycle, resumable `/job/attach` (`from_offset` / `Last-Event-ID`), `job.cancel` to `killed`, `wait_ms`, and fast control calls. |
 | `D6` | **Verification and Perception** | Pure-AXP verification with zero outside harnesses (`HI-3`): measured UI tree, masked capture, perception metrics (when `gui: true`), `axp.artifact` media (`HI-5`), and independent checker pass. |
 | `D7` | **Recovery, Undo, and Durability** | Atomic writes, `expected_revision` conflict guards, `undo_token` or undo/redo rollback, crash-safe state sync (`HI-7`), and `lifecycle.durable` / `reattachable` sessions when declared. |
 | `D8` | **Human Collaboration and Presence** | Standard `state://host/presence`, actor attribution, human-first conflict yield when `human_codriving: true`, and `awaiting_approval` + `job.respond` staging for risky actions. |
-| `D9` | **Security and Confinement** | Loopback or `0600` UDS default, bearer token + `Host`/`Origin` checks, strict `fs`/`artifact.read` grants, `session.delegate` narrowing, honest `enforced_by`, mask-before-crop, and OS sandboxing where untrusted code runs. |
+| `D9` | **Security and Confinement** | Loopback or `0600` UDS default, bearer token + `Host`/`Origin` checks, strict `fs`/`artifact.read` grants, `session.delegate` narrowing, honest `enforced_by`, mask-before-crop, origin/trust tags on untrusted external content, and OS sandboxing where untrusted code runs. |
 | `D10` | **Efficiency and Ergonomics** | Passes Platinum friction budgets (`schema_errors == 0`, low retries/failures), small state diffs, `axp.artifact` offloading (`HI-5`), and enforced operational limits. |
 
 ### 7.2 Tier Ladder

@@ -17,10 +17,9 @@
     "app_version",
     "commit_sha",
     "app_surfaces",
-    "axp_protocol_version",
+    "protocol_version",
     "standard_version",
     "assessed_at",
-    "valid_until",
     "verification_status",
     "tier",
     "label",
@@ -77,12 +76,12 @@
     },
     "commit_sha": {
       "type": "string",
-      "pattern": "^[0-9a-f]{40}$"
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
     },
     "app_surfaces": {
       "$ref": "#/$defs/app_surfaces"
     },
-    "axp_protocol_version": {
+    "protocol_version": {
       "const": "1.0.0"
     },
     "standard_version": {
@@ -93,17 +92,21 @@
       "format": "date-time"
     },
     "valid_until": {
-      "type": "string",
+      "type": ["string", "null"],
       "format": "date-time"
     },
     "verification_status": {
       "type": "string",
       "enum": ["verified", "self_assessed", "stale", "revoked"]
     },
+    "enforced_by": {
+      "type": "string",
+      "enum": ["os", "process", "app", "none"]
+    },
     "provenance": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["issuer", "workflow", "run_id"],
+      "required": ["issuer", "workflow", "run_id", "commit_sha", "signature_digest"],
       "properties": {
         "issuer": {
           "type": "string",
@@ -116,6 +119,14 @@
         "run_id": {
           "type": "string",
           "minLength": 1
+        },
+        "commit_sha": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "signature_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
         }
       }
     },
@@ -267,7 +278,10 @@
         "required": ["verification_status"]
       },
       "then": {
-        "required": ["provenance"]
+        "required": ["provenance", "valid_until"],
+        "properties": {
+          "valid_until": { "type": "string", "format": "date-time" }
+        }
       }
     }
   ],

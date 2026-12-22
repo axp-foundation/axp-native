@@ -38,4 +38,8 @@ for (const [suffix,status,r] of [
 for (const status of ['expired','revoked','superseded'])
   for(const url of ['.svg','/v1.2.3.svg','/compact.svg','/seal.svg','/score.svg','.json','.json?format=shields'])
     assert.throws(()=>get(url,{...active,status}),{status:410})
-console.log('PASS — 20 assets, labels, routes, themes, version pins, JSON, scores and failure cases')
+const selfRec = {...active,verification_status:'self_assessed'}
+assert.deepEqual(get('.svg',selfRec),{file:'lustre/axp-gold.svg',selfAssessed:true,overlayLabel:'SELF-ASSESSED'})
+assert.deepEqual(get('/score.svg?theme=light',selfRec),{label:'AXP Native',message:'84/100',theme:'light',tier:'gold',selfAssessed:true,overlayLabel:'SELF-ASSESSED'})
+assert.equal(get('.json?format=shields',selfRec).message,'Gold (Self-Assessed)')
+console.log('PASS — 20 assets, labels, routes, themes, version pins, JSON, scores, self-assessed and failure cases')

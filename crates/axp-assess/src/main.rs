@@ -67,11 +67,37 @@ enum Commands {
         /// Capability grants to request in `session.open` (repeatable, e.g., `--grant tool:calibr.doc.eval`).
         #[arg(long = "grant")]
         grants: Vec<String>,
+        /// Optional path to `LocalEndpointManifest` file for 0700/0600 permission verification.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Optional path to 2-session Blind Agent + Independent Checker trace JSON (`SelfAuditTrace`).
+        #[arg(long)]
+        self_audit: Option<PathBuf>,
         /// Emit schema-valid JSON audit report to stdout.
         #[arg(long)]
         json: bool,
         /// Write schema-valid JSON audit report to a file.
         #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Export a schema-valid public `profile.json` from an `audit-report.json`.
+    Profile {
+        /// Input `audit-report.json` path.
+        audit_report: PathBuf,
+        /// Short app tagline (1..=160 chars).
+        #[arg(long, default_value = "AXP Native application")]
+        tagline: String,
+        /// Directory category.
+        #[arg(long, default_value = "developer-tools")]
+        category: String,
+        /// SPDX license identifier.
+        #[arg(long, default_value = "Apache-2.0")]
+        license: String,
+        /// Public evidence report URL.
+        #[arg(long, default_value = "https://axp.dev/evidence/example")]
+        evidence_url: String,
+        /// Output file path (stdout if omitted).
+        #[arg(short, long)]
         output: Option<PathBuf>,
     },
     /// Print the embedded AXP Native 1.0 Platinum rubric summary.
@@ -96,6 +122,9 @@ enum Commands {
         /// Target repository directory (default: current directory).
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Override app/capability prefix (e.g., `--app browser` for `axp-browser`).
+        #[arg(long, global = true)]
+        app: Option<String>,
         /// Filter output to a single module.
         #[arg(long)]
         module: Option<String>,
@@ -164,6 +193,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             conformance_passed,
             ci_wired,
             grants,
+            manifest,
+            self_audit,
             json,
             output,
         } => run_test(
@@ -180,10 +211,20 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 conformance_passed,
                 ci_wired,
                 grants,
+                manifest_path: manifest,
+                self_audit_path: self_audit,
             },
             json,
             output.as_deref(),
         ),
+        Commands::Profile {
+            audit_report,
+            tagline,
+            category,
+            license,
+            evidence_url,
+            output,
+        } => run_profile(&audit_report, &tagline, &category, &license, &evidence_url, output.as_deref()),
         Commands::Rubric { json } => {
             if json {
                 println!("{RUBRIC_JSON}");
@@ -214,6 +255,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Commands::Coverage {
             action,
             path,
+            app,
             module,
             policy,
             diff,
@@ -226,10 +268,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 path: exp_path,
             }) = action
             {
-                return run_coverage_explain(&exp_path, policy.as_deref(), &operation_id);
+                return run_coverage_explain(&exp_path, app.as_deref(), policy.as_deref(), &operation_id);
             }
             run_coverage(
                 &path,
+                app.as_deref(),
                 policy.as_deref(),
                 module.as_deref(),
                 diff.as_deref(),
@@ -301,6 +344,35 @@ fn run_test(
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_profile(
+    audit_report_path: &Path,
+    tagline: &str,
+    category: &str,
+    license: &str,
+    evidence_url: &str,
+    output: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let raw = fs::read_to_string(audit_report_path)
+        .map_err(|e| format!("read {}: {e}", audit_report_path.display()))?;
+    let report: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("parse {}: {e}", audit_report_path.display()))?;
+    let profile = probes::build_profile_from_audit_report(
+        &report,
+        tagline,
+        category,
+        license,
+        evidence_url,
+    )?;
+    let serialized =
+        serde_json::to_string_pretty(&profile).map_err(|e| format!("serialize profile: {e}"))?;
+    if let Some(out) = output {
+        fs::write(out, &serialized).map_err(|e| format!("write {}: {e}", out.display()))?;
+    } else {
+        println!("{serialized}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let instance: Value = match kind {
@@ -323,10 +395,41 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
     let validator = jsonschema::draft202012::new(&schema_val)
         .map_err(|e| format!("compile schema: {e}"))?;
 
-    let errors: Vec<String> = validator
+    let mut errors: Vec<String> = validator
         .iter_errors(&instance)
         .map(|e| format!("{}: {}", e.instance_path, e))
         .collect();
+
+    if matches!(kind, SchemaKind::AuditReport)
+        && instance["computed_verdict"]["platinum_eligible"] == Value::Bool(true)
+    {
+        let f = &instance["blind_agent_friction"];
+        let sr = f["scenarios_run"].as_u64().unwrap_or(0);
+        let sp = f["scenarios_passed"].as_u64().unwrap_or(0);
+        let tj = f["total_jobs"].as_u64().unwrap_or(0);
+        let fj = f["failed_jobs"].as_u64().unwrap_or(0);
+        let rc = f["retry_count"].as_u64().unwrap_or(0);
+        if sp != sr {
+            errors.push(format!(
+                "/blind_agent_friction: scenarios_passed ({sp}) must equal scenarios_run ({sr}) for Platinum"
+            ));
+        }
+        if tj == 0 {
+            errors.push("/blind_agent_friction: total_jobs must be > 0 for Platinum".to_string());
+        } else {
+            if (fj as f64 / tj as f64) > 0.02 {
+                errors.push(format!(
+                    "/blind_agent_friction: failed_jobs/total_jobs ({fj}/{tj}) exceeds 0.02 Platinum budget"
+                ));
+            }
+            if (rc as f64 / tj as f64) > 0.10 {
+                errors.push(format!(
+                    "/blind_agent_friction: retry_count/total_jobs ({rc}/{tj}) exceeds 0.10 Platinum budget"
+                ));
+            }
+        }
+    }
+
     if errors.is_empty() {
         println!("VALID: {}", path.display());
         Ok(ExitCode::SUCCESS)
@@ -358,8 +461,10 @@ fn load_policy(root: &Path, explicit: Option<&Path>) -> Result<(axp_coverage::Ex
 }
 
 #[cfg(feature = "coverage")]
+#[allow(clippy::too_many_arguments)]
 fn run_coverage(
     root: &Path,
+    app_override: Option<&str>,
     policy_path: Option<&Path>,
     module_filter: Option<&str>,
     diff_ref: Option<&str>,
@@ -372,6 +477,7 @@ fn run_coverage(
     }
     let (policy, resolved_policy) = load_policy(root, policy_path)?;
     let opts = axp_coverage_codegraph::AnalyzeOptions {
+        app: app_override.map(ToString::to_string),
         policy_path: resolved_policy,
         include_internal,
         ..Default::default()
@@ -477,11 +583,13 @@ fn run_coverage(
 #[cfg(feature = "coverage")]
 fn run_coverage_explain(
     root: &Path,
+    app_override: Option<&str>,
     policy_path: Option<&Path>,
     operation_id: &str,
 ) -> Result<ExitCode, String> {
     let (policy, resolved_policy) = load_policy(root, policy_path)?;
     let opts = axp_coverage_codegraph::AnalyzeOptions {
+        app: app_override.map(ToString::to_string),
         policy_path: resolved_policy,
         include_internal: true,
         ..Default::default()
