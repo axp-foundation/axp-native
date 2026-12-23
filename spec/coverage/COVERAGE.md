@@ -110,18 +110,19 @@ AXP Coverage supports three discovery sources:
 2. **Source annotations:** Optional zero-runtime annotations (for example, `#[axp_operation("cad.feature.extrude")]`) for hard-to-trace handlers.
 3. **Language-neutral manifest:** Optional JSON manifest (inline or via `coverage.manifest_path`) using the `manifest` object shape in [`exposure-policy.schema.json`](./exposure-policy.schema.json).
 
-### 6.1 Exposure Policy (`axp-coverage.toml`)
+### 6.1 Unified Project Config & Compact Exposure Policy (`axp.toml`)
 
-Owners can add an optional `axp-coverage.toml` conforming to [`exposure-policy.schema.json`](./exposure-policy.schema.json):
+Owners can add an optional `axp.toml` at repository root whose `[coverage]` section conforms to [`exposure-policy.schema.json`](./exposure-policy.schema.json):
 
 - `coverage.mode`: `auto`, `manifest`, or `hybrid`. Mode `manifest` requires `manifest` or `coverage.manifest_path`.
+- `coverage.default_policy`: optional default policy (`expose` or `restricted`) for unmatched operations.
 - `coverage.source` and `coverage.exclude_paths`: source roots and `/` path globs (`tests/**`, `target/**`, `vendor/**`).
 - `coverage.fail_on_policy_violation`: defaults to `true`.
-- `coverage.expected_inventory`: optional path to a single `.toml` inventory file or directory of `*.toml` files listing expected operations. Absent operations are emitted with status `missing`.
+- `coverage.expected_inventory`: optional path to a single `.toml` inventory file or directory of `*.toml` files using compact `expose = [...]` and `[restricted]`/`[human_only]`/`[internal]` tables. Absent operations are emitted with status `missing`.
 - `coverage.fail_on_regression`: defaults to `false`. When `true` in `--diff` mode, sets `passed = false` if coverage delta is negative, `removed_mappings > 0`, or `new_uncovered` is non-empty.
-- `operations[]`: dot-separated `match` pattern, `policy` (`expose`, `restricted`, `human_only`, `internal`), and `reason` (required for `restricted`, `human_only`, and `internal`).
-- **Glob grammar:** `.` separates segments in `match`. `/` separates segments in `exclude_paths`. `*` matches one segment. `**` crosses segments.
-- **Rule precedence:** Explicit `operations[]` rules override `manifest.operations[].exposure`. Rank matches by `(is_exact, non_wildcard_segments, literal_chars)`. Ties go to the last matching rule.
+- Compact rule tables inside `[coverage]`: `expose = ["pattern", ...]` and `[coverage.restricted]` / `[coverage.human_only]` / `[coverage.internal]` mapping `"pattern" = "non-empty reason"`.
+- **Glob grammar:** `.` separates segments in operation patterns. `/` separates segments in `exclude_paths`. `*` matches one segment. `**` crosses segments.
+- **Rule precedence:** Explicit `[coverage]` rules override `manifest.operations[].exposure` and `coverage.default_policy`. Rank matches by `(is_exact, non_wildcard_segments, literal_chars, policy_priority)` where stricter policies (`internal` > `human_only` > `restricted` > `expose`) win ties.
 
 ## 7. CLI Workflow and Incremental Cache
 
@@ -134,7 +135,7 @@ axp-assess coverage explain cam.fixture.edit
 axp-assess coverage --diff main
 ```
 
-- **Cache invalidation:** Recompute affected nodes when file hashes, `axp-coverage.toml`, build flags, macro/type imports, file names, or analyzer version change.
+- **Cache invalidation:** Recompute affected nodes when file hashes, `axp.toml`, build flags, macro/type imports, file names, or analyzer version change.
 - **Large repos:** Reports can omit `internal` items from `operations[]` unless `--include-internal` is set, while keeping `summary.counts.internal` exact.
 - **Local runs:** `app.commit_sha` accepts 40-char SHA-1, 64-char SHA-256, or `null` with `app.dirty: true` for uncommitted worktrees.
 

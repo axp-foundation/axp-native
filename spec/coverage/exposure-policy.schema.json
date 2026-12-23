@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://axp.dev/schemas/coverage/exposure-policy.schema.json",
-  "title": "AXP Coverage 1.0 Exposure Policy",
-  "description": "Exposure policy configuration (axp-coverage.toml parsed to JSON) for AXP Coverage 1.0.",
+  "title": "AXP Coverage 1.0 Compact Exposure Policy",
+  "description": "Compact [coverage] exposure policy configuration (from axp.toml parsed to JSON) for AXP Coverage 1.0.",
   "type": "object",
   "additionalProperties": false,
   "required": ["coverage"],
@@ -16,42 +16,38 @@
           "type": "string",
           "enum": ["auto", "manifest", "hybrid"]
         },
+        "default_policy": {
+          "type": "string",
+          "enum": ["expose", "restricted"]
+        },
         "source": {
           "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
+          "items": { "type": "string", "minLength": 1 }
         },
         "exclude_paths": {
           "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
+          "items": { "type": "string", "minLength": 1 }
         },
-        "fail_on_policy_violation": {
-          "type": "boolean",
-          "default": true
+        "fail_on_policy_violation": { "type": "boolean" },
+        "manifest_path": { "type": "string", "minLength": 1 },
+        "expected_inventory": { "type": "string", "minLength": 1 },
+        "fail_on_regression": { "type": "boolean" },
+        "expose": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
         },
-        "manifest_path": {
-          "type": "string",
-          "minLength": 1
+        "restricted": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
         },
-        "expected_inventory": {
-          "type": "string",
-          "minLength": 1
+        "human_only": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
         },
-        "fail_on_regression": {
-          "type": "boolean",
-          "default": false
+        "internal": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
         }
-      }
-    },
-    "operations": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/operation_rule"
       }
     },
     "manifest": {
@@ -61,9 +57,7 @@
       "properties": {
         "operations": {
           "type": "array",
-          "items": {
-            "$ref": "#/$defs/manifest_operation"
-          }
+          "items": { "$ref": "#/$defs/manifest_operation" }
         }
       }
     }
@@ -73,28 +67,18 @@
       "if": {
         "properties": {
           "coverage": {
-            "properties": {
-              "mode": {
-                "const": "manifest"
-              }
-            },
+            "properties": { "mode": { "const": "manifest" } },
             "required": ["mode"]
           }
-        },
-        "required": ["coverage"]
+        }
       },
       "then": {
         "anyOf": [
-          {
-            "required": ["manifest"]
-          },
+          { "required": ["manifest"] },
           {
             "properties": {
-              "coverage": {
-                "required": ["manifest_path"]
-              }
-            },
-            "required": ["coverage"]
+              "coverage": { "required": ["manifest_path"] }
+            }
           }
         ]
       }
@@ -105,95 +89,29 @@
       "type": "string",
       "enum": ["expose", "restricted", "human_only", "internal"]
     },
-    "operation_rule": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["match", "policy"],
-      "properties": {
-        "match": {
-          "type": "string",
-          "minLength": 1
-        },
-        "policy": {
-          "$ref": "#/$defs/exposure_value"
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "policy": {
-                "enum": ["human_only", "restricted", "internal"]
-              }
-            },
-            "required": ["policy"]
-          },
-          "then": {
-            "required": ["reason"],
-            "properties": {
-              "reason": {
-                "type": "string",
-                "minLength": 1
-              }
-            }
-          }
-        }
-      ]
-    },
     "manifest_operation": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "module", "handler", "axp", "exposure"],
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "module": {
-          "type": "string",
-          "minLength": 1
-        },
-        "handler": {
-          "type": "string",
-          "minLength": 1
-        },
+        "id": { "type": "string", "minLength": 1 },
+        "module": { "type": "string", "minLength": 1 },
+        "handler": { "type": "string", "minLength": 1 },
         "axp": {
           "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
+          "items": { "type": "string", "minLength": 1 }
         },
-        "exposure": {
-          "$ref": "#/$defs/exposure_value"
-        },
-        "reason": {
-          "type": "string",
-          "minLength": 1
-        }
+        "exposure": { "$ref": "#/$defs/exposure_value" },
+        "reason": { "type": "string", "minLength": 1 }
       },
       "allOf": [
         {
           "if": {
             "properties": {
-              "exposure": {
-                "enum": ["human_only", "restricted", "internal"]
-              }
-            },
-            "required": ["exposure"]
-          },
-          "then": {
-            "required": ["reason"],
-            "properties": {
-              "reason": {
-                "type": "string",
-                "minLength": 1
-              }
+              "exposure": { "enum": ["restricted", "human_only", "internal"] }
             }
-          }
+          },
+          "then": { "required": ["reason"] }
         }
       ]
     }

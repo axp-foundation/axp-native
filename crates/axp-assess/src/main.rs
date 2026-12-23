@@ -7,6 +7,7 @@ use std::process::ExitCode;
 mod calibrate;
 #[cfg(test)]
 mod closure_tests;
+mod config;
 mod conformance;
 mod evidence;
 mod external_evidence;
@@ -66,21 +67,24 @@ enum Commands {
         /// Open resource-free AXP sessions (`"resources": []`).
         #[arg(long)]
         no_resources: bool,
-        /// Organization slug for the emitted audit report.
-        #[arg(long, default_value = "axp-foundation")]
-        org: String,
-        /// Application name for the emitted audit report.
-        #[arg(long, default_value = "app")]
-        app: String,
-        /// Application version string.
-        #[arg(long, default_value = "0.1.0")]
-        version: String,
+        /// Optional path to unified `axp.toml` (auto-discovered from `--repo` or cwd).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Organization slug for the emitted audit report (overrides `axp.toml` `[app].org`).
+        #[arg(long)]
+        org: Option<String>,
+        /// Application name for the emitted audit report (overrides `axp.toml` `[app].name`).
+        #[arg(long)]
+        app: Option<String>,
+        /// Application version string (overrides `axp.toml` `[app].version`).
+        #[arg(long)]
+        version: Option<String>,
         /// Assessed Git commit SHA (40 hex chars).
         #[arg(long, default_value = "0000000000000000000000000000000000000000")]
         commit_sha: String,
-        /// Source repository URL.
-        #[arg(long, default_value = "https://github.com/axp-foundation/axp-native")]
-        repository: String,
+        /// Source repository URL (overrides `axp.toml` `[app].repository`).
+        #[arg(long)]
+        repository: Option<String>,
         /// HTTP request timeout in seconds.
         #[arg(long, default_value_t = 15)]
         timeout: u64,
@@ -105,6 +109,12 @@ enum Commands {
         /// Optional path to a pinned `axp-conformance` binary to execute directly for `HI-1`.
         #[arg(long)]
         conformance_bin: Option<PathBuf>,
+        /// Safe side-effect-free capability for `axp-conformance --tool` (overrides `axp.toml` `[conformance].tool`).
+        #[arg(long)]
+        conformance_tool: Option<String>,
+        /// JSON params for `--conformance-tool` (overrides `axp.toml` `[conformance].tool_params`).
+        #[arg(long)]
+        conformance_tool_params: Option<String>,
         /// Extra arguments forwarded to `--conformance-bin` (repeatable, e.g. `--conformance-arg=--no-tools`).
         #[arg(long = "conformance-arg")]
         conformance_args: Vec<String>,
@@ -261,8 +271,11 @@ enum Commands {
     RunCounterfactual {
         /// Base URL of the running AXP 1.0 server.
         endpoint: String,
-        /// Path to the `CounterfactualChallengePlan` JSON file.
-        plan: PathBuf,
+        /// Path to the `CounterfactualChallengePlan` JSON file (defaults to `axp.toml` `[assessment].counterfactual_plan`).
+        plan: Option<PathBuf>,
+        /// Optional path to unified `axp.toml`.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Optional bootstrap bearer token.
         #[arg(long)]
         token: Option<String>,
@@ -310,9 +323,12 @@ enum Commands {
     },
     /// Run a disposable supervised crash-restart durability probe over AXP 1.0 (Section G).
     ProbeRestart {
-        /// Path to `RestartProbeSpec` JSON.
+        /// Path to `RestartProbeSpec` JSON (defaults to `axp.toml` `[assessment].restart_spec`).
         #[arg(long)]
-        spec: PathBuf,
+        spec: Option<PathBuf>,
+        /// Optional path to unified `axp.toml`.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Optional output path for `RestartProbeOutcome` JSON.
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -357,7 +373,7 @@ enum Commands {
         /// Filter output to a single module.
         #[arg(long)]
         module: Option<String>,
-        /// Optional path to `axp-coverage.toml`.
+        /// Optional path to `axp.toml` (auto-discovered at `<path>/axp.toml`).
         #[arg(long, global = true)]
         policy: Option<PathBuf>,
         /// Compare coverage against a Git ref (e.g., `main` or `HEAD~1`).
@@ -415,6 +431,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             workspace,
             resources,
             no_resources,
+            config,
             org,
             app,
             version,
@@ -428,6 +445,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             self_audit,
             repo,
             conformance_bin,
+            conformance_tool,
+            conformance_tool_params,
             conformance_args,
             conformance_evidence,
             ci_evidence,
@@ -443,28 +462,111 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             json,
             output,
         } => {
-            let res_spec =
-                probes::SessionResourceSpec::from_cli(&resources, no_resources, &workspace)?;
+            let loaded_cfg = config::AxpConfig::discover(config.as_deref(), repo.as_deref())?;
+            let eff_org = org
+                .or_else(|| loaded_cfg.as_ref().and_then(|c| c.config.app.org.clone()))
+                .unwrap_or_else(|| "axp-foundation".to_string());
+            let eff_app = app
+                .or_else(|| loaded_cfg.as_ref().and_then(|c| c.config.app.name.clone()))
+                .unwrap_or_else(|| "app".to_string());
+            let eff_version = version
+                .or_else(|| {
+                    loaded_cfg
+                        .as_ref()
+                        .and_then(|c| c.config.app.version.clone())
+                })
+                .unwrap_or_else(|| "0.1.0".to_string());
+            let eff_repository = repository
+                .or_else(|| {
+                    loaded_cfg
+                        .as_ref()
+                        .and_then(|c| c.config.app.repository.clone())
+                })
+                .unwrap_or_else(|| "https://github.com/axp-foundation/axp-native".to_string());
+
+            let eff_resources = if !resources.is_empty() || no_resources {
+                resources
+            } else {
+                loaded_cfg
+                    .as_ref()
+                    .map(|c| c.config.assessment.resources.clone())
+                    .unwrap_or_default()
+            };
+            let eff_no_resources = if !eff_resources.is_empty() || no_resources {
+                no_resources
+            } else {
+                loaded_cfg
+                    .as_ref()
+                    .is_some_and(|c| c.config.assessment.no_resources)
+            };
+            let eff_grants = if !grants.is_empty() {
+                grants
+            } else {
+                loaded_cfg
+                    .as_ref()
+                    .map(|c| c.config.assessment.grants.clone())
+                    .unwrap_or_default()
+            };
+            let eff_fixture_plan = fixture_plan.or_else(|| {
+                loaded_cfg.as_ref().and_then(|c| {
+                    c.config
+                        .assessment
+                        .fixture_plan
+                        .as_deref()
+                        .map(|p| c.resolve_path(p))
+                })
+            });
+
+            // Build conformance args: explicit CLI flags override axp.toml [conformance].
+            let mut eff_conformance_args = Vec::new();
+            let cli_overrides_tool = conformance_tool.is_some()
+                || conformance_args
+                    .iter()
+                    .any(|a| a == "--no-tools" || a == "--tool");
+            if !cli_overrides_tool && let Some(ref c) = loaded_cfg {
+                eff_conformance_args.extend(c.config.conformance.to_cli_args()?);
+            }
+            if let Some(tool) = conformance_tool {
+                if tool.trim().is_empty() {
+                    return Err("--conformance-tool cannot be empty".into());
+                }
+                eff_conformance_args.push("--tool".to_string());
+                eff_conformance_args.push(tool);
+            }
+            if let Some(params) = conformance_tool_params {
+                // Validate JSON syntax before passing to axp-conformance
+                let _: Value = serde_json::from_str(&params)
+                    .map_err(|e| format!("invalid --conformance-tool-params JSON: {e}"))?;
+                eff_conformance_args.push("--tool-params".to_string());
+                eff_conformance_args.push(params);
+            }
+            eff_conformance_args.extend(conformance_args);
+
+            let res_spec = probes::SessionResourceSpec::from_cli(
+                &eff_resources,
+                eff_no_resources,
+                &workspace,
+            )?;
             run_test(
                 probes::TestOptions {
                     endpoint,
                     token,
                     workspace,
                     resources: res_spec,
-                    org,
-                    app,
-                    version,
+                    org: eff_org,
+                    app: eff_app,
+                    version: eff_version,
                     commit_sha,
-                    repository,
+                    repository: eff_repository,
                     timeout_secs: timeout,
                     conformance_passed,
                     ci_wired,
-                    grants,
+                    grants: eff_grants,
                     manifest_path: manifest,
                     self_audit_path: self_audit,
                     repo_path: repo,
                     conformance_bin,
-                    conformance_args,
+                    conformance_args: eff_conformance_args,
                     conformance_evidence_path: conformance_evidence,
                     ci_evidence_path: ci_evidence,
                     scenario_evidence_path: scenario_evidence,
@@ -473,7 +575,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     expected_fixture_digest,
                     expected_run_id,
                     trust_policy_path: trust_policy,
-                    fixture_plan_path: fixture_plan,
+                    fixture_plan_path: eff_fixture_plan,
                     recovery_evidence_path: recovery_evidence,
                     external_evidence_path: external_evidence,
                 },
@@ -618,6 +720,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Commands::RunCounterfactual {
             endpoint,
             plan,
+            config,
             token,
             workspace,
             resources,
@@ -630,6 +733,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             key_id,
             output,
         } => {
+            let loaded_cfg = config::AxpConfig::discover(config.as_deref(), None)?;
+            let plan = plan
+                .or_else(|| {
+                    loaded_cfg.as_ref().and_then(|c| {
+                        c.config
+                            .assessment
+                            .counterfactual_plan
+                            .as_deref()
+                            .map(|p| c.resolve_path(p))
+                    })
+                })
+                .ok_or_else(|| {
+                    "missing counterfactual plan path (pass `<PLAN>` or set `[assessment].counterfactual_plan` in `axp.toml`)"
+                        .to_string()
+                })?;
             let raw = fs::read_to_string(&plan)
                 .map_err(|e| format!("read counterfactual plan {}: {e}", plan.display()))?;
             let parsed: scenarios::CounterfactualChallengePlan = serde_json::from_str(&raw)
@@ -697,7 +815,26 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::ProbeRestart { spec, output } => {
+        Commands::ProbeRestart {
+            spec,
+            config,
+            output,
+        } => {
+            let loaded_cfg = config::AxpConfig::discover(config.as_deref(), None)?;
+            let spec = spec
+                .or_else(|| {
+                    loaded_cfg.as_ref().and_then(|c| {
+                        c.config
+                            .assessment
+                            .restart_spec
+                            .as_deref()
+                            .map(|p| c.resolve_path(p))
+                    })
+                })
+                .ok_or_else(|| {
+                    "missing restart spec path (pass `--spec <PATH>` or set `[assessment].restart_spec` in `axp.toml`)"
+                        .to_string()
+                })?;
             let raw = fs::read_to_string(&spec)
                 .map_err(|e| format!("read restart spec {}: {e}", spec.display()))?;
             let parsed: supervisor::RestartProbeSpec = serde_json::from_str(&raw)
@@ -1452,16 +1589,10 @@ fn load_policy(
     root: &Path,
     explicit: Option<&Path>,
 ) -> Result<(axp_coverage::ExposurePolicy, Option<String>), String> {
-    let candidate = explicit.map(PathBuf::from).or_else(|| {
-        let p = root.join("axp-coverage.toml");
-        p.exists().then_some(p)
-    });
-    match candidate {
-        Some(p) => {
-            let raw = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
-            let pol = axp_coverage::ExposurePolicy::from_toml_str(&raw)
-                .map_err(|e| format!("policy {}: {e}", p.display()))?;
-            Ok((pol, Some(p.display().to_string())))
+    match config::AxpConfig::discover(explicit, Some(root))? {
+        Some(loaded) => {
+            let pol = loaded.exposure_policy()?;
+            Ok((pol, Some(loaded.path.display().to_string())))
         }
         None => Ok((axp_coverage::ExposurePolicy::default(), None)),
     }

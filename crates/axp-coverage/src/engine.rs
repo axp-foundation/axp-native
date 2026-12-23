@@ -67,7 +67,10 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
             Some(m) => (rule_to_effective(m.policy), Some(m.pattern), m.reason),
             None => match op.manifest_policy.take() {
                 Some((rp, reason)) => (rule_to_effective(rp), Some(op.id.clone()), reason),
-                None => (EffectivePolicy::Default, None, None),
+                None => match policy.coverage.default_policy {
+                    Some(dp) => (rule_to_effective(dp), None, None),
+                    None => (EffectivePolicy::Default, None, None),
+                },
             },
         };
 
@@ -393,10 +396,8 @@ mod tests {
 mode = "auto"
 fail_on_policy_violation = true
 
-[[operations]]
-match = "admin.*"
-policy = "human_only"
-reason = "admin action"
+[coverage.human_only]
+"admin.*" = "admin action"
 "#,
         )
         .unwrap();
@@ -591,10 +592,8 @@ reason = "admin action"
     fn expected_inventory_matches_discovered_capability_ids() {
         let policy = ExposurePolicy::from_toml_str(
             r#"
-[[operations]]
-match = "items.delete"
-policy = "restricted"
-reason = "Destructive delete requires approval"
+[coverage.restricted]
+"items.delete" = "Destructive delete requires approval"
 "#,
         )
         .unwrap();

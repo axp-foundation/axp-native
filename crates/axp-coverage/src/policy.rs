@@ -1,6 +1,6 @@
-//! Exposure policy (`axp-coverage.toml`) parser, glob matcher, and precedence resolver.
+//! Compact exposure policy (`[coverage]` in `axp.toml`) parser, glob matcher, and precedence resolver.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -39,6 +39,8 @@ pub struct CoverageSection {
     #[serde(default)]
     pub mode: AnalysisMode,
     #[serde(default)]
+    pub default_policy: Option<RulePolicy>,
+    #[serde(default)]
     pub source: Vec<String>,
     #[serde(default = "default_exclude_paths")]
     pub exclude_paths: Vec<String>,
@@ -50,6 +52,18 @@ pub struct CoverageSection {
     pub expected_inventory: Option<String>,
     #[serde(default)]
     pub fail_on_regression: bool,
+    /// Compact list of operation IDs or glob patterns explicitly marked `expose`.
+    #[serde(default)]
+    pub expose: Vec<String>,
+    /// Compact map of `pattern = "reason"` explicitly marked `restricted`.
+    #[serde(default)]
+    pub restricted: BTreeMap<String, String>,
+    /// Compact map of `pattern = "reason"` explicitly marked `human_only`.
+    #[serde(default)]
+    pub human_only: BTreeMap<String, String>,
+    /// Compact map of `pattern = "reason"` explicitly marked `internal`.
+    #[serde(default)]
+    pub internal: BTreeMap<String, String>,
 }
 
 fn default_true() -> bool {
@@ -75,24 +89,19 @@ impl Default for CoverageSection {
     fn default() -> Self {
         Self {
             mode: AnalysisMode::Auto,
+            default_policy: None,
             source: Vec::new(),
             exclude_paths: default_exclude_paths(),
             fail_on_policy_violation: true,
             manifest_path: None,
             expected_inventory: None,
             fail_on_regression: false,
+            expose: Vec::new(),
+            restricted: BTreeMap::new(),
+            human_only: BTreeMap::new(),
+            internal: BTreeMap::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OperationRule {
-    #[serde(rename = "match")]
-    pub pattern: String,
-    pub policy: RulePolicy,
-    #[serde(default)]
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,25 +122,27 @@ pub struct ManifestSection {
     pub operations: Vec<ManifestOperation>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExpectedOperationEntry {
-    pub id: String,
-    #[serde(default)]
-    pub module: Option<String>,
-    #[serde(default)]
-    pub policy: Option<RulePolicy>,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Compact expected-inventory file (`coverage/*.toml` or single TOML file):
+/// ```toml
+/// module = "tabs"
+/// expose = ["browser.tabs.create", "browser.tabs.close"]
+///
+/// [restricted]
+/// "browser.tabs.close_all" = "Destructive bulk tab close"
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedInventoryFile {
     #[serde(default)]
     pub module: Option<String>,
     #[serde(default)]
-    pub operations: Vec<ExpectedOperationEntry>,
+    pub expose: Vec<String>,
+    #[serde(default)]
+    pub restricted: BTreeMap<String, String>,
+    #[serde(default)]
+    pub human_only: BTreeMap<String, String>,
+    #[serde(default)]
+    pub internal: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +153,51 @@ pub struct ExpectedOperation {
     pub reason: Option<String>,
 }
 
-/// Load expected operations from a single TOML file or a directory of `*.toml` files.
+fn push_expected_op(
+    out: &mut Vec<ExpectedOperation>,
+    seen: &mut BTreeSet<String>,
+    file: &Path,
+    default_module: Option<&str>,
+    id: String,
+    policy: RulePolicy,
+    reason: Option<String>,
+) -> Result<(), String> {
+    if id.trim().is_empty() {
+        return Err(format!(
+            "expected inventory file `{}` contains an operation with empty `id`",
+            file.display()
+        ));
+    }
+    if matches!(
+        policy,
+        RulePolicy::Restricted | RulePolicy::HumanOnly | RulePolicy::Internal
+    ) && reason.as_deref().unwrap_or("").trim().is_empty()
+    {
+        return Err(format!(
+            "expected inventory file `{}` operation `{id}` with policy {policy:?} requires a non-empty reason",
+            file.display()
+        ));
+    }
+    if !seen.insert(id.clone()) {
+        return Err(format!(
+            "duplicate expected operation id `{id}` in `{}`",
+            file.display()
+        ));
+    }
+    let module = default_module
+        .filter(|m| !m.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| id.split('.').next().unwrap_or(&id).to_string());
+    out.push(ExpectedOperation {
+        id,
+        module,
+        policy: Some(policy),
+        reason,
+    });
+    Ok(())
+}
+
+/// Load compact expected operations from a single TOML file or a directory of `*.toml` files.
 pub fn load_expected_inventory(path: &Path) -> Result<Vec<ExpectedOperation>, String> {
     let files = if path.is_file() {
         vec![path.to_path_buf()]
@@ -187,31 +242,50 @@ pub fn load_expected_inventory(path: &Path) -> Result<Vec<ExpectedOperation>, St
             .map_err(|e| format!("failed to read inventory file `{}`: {e}", file.display()))?;
         let parsed: ExpectedInventoryFile = toml::from_str(&raw)
             .map_err(|e| format!("failed to parse inventory file `{}`: {e}", file.display()))?;
-        for entry in parsed.operations {
-            if entry.id.trim().is_empty() {
-                return Err(format!(
-                    "expected inventory file `{}` contains an operation with empty `id`",
-                    file.display()
-                ));
-            }
-            if !seen.insert(entry.id.clone()) {
-                return Err(format!(
-                    "duplicate expected operation id `{}` in `{}`",
-                    entry.id,
-                    file.display()
-                ));
-            }
-            let module = entry
-                .module
-                .or_else(|| parsed.module.clone())
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| entry.id.split('.').next().unwrap_or(&entry.id).to_string());
-            out.push(ExpectedOperation {
-                id: entry.id,
-                module,
-                policy: entry.policy,
-                reason: entry.reason,
-            });
+        let def_mod = parsed.module.as_deref();
+        for id in parsed.expose {
+            push_expected_op(
+                &mut out,
+                &mut seen,
+                &file,
+                def_mod,
+                id,
+                RulePolicy::Expose,
+                None,
+            )?;
+        }
+        for (id, reason) in parsed.restricted {
+            push_expected_op(
+                &mut out,
+                &mut seen,
+                &file,
+                def_mod,
+                id,
+                RulePolicy::Restricted,
+                Some(reason),
+            )?;
+        }
+        for (id, reason) in parsed.human_only {
+            push_expected_op(
+                &mut out,
+                &mut seen,
+                &file,
+                def_mod,
+                id,
+                RulePolicy::HumanOnly,
+                Some(reason),
+            )?;
+        }
+        for (id, reason) in parsed.internal {
+            push_expected_op(
+                &mut out,
+                &mut seen,
+                &file,
+                def_mod,
+                id,
+                RulePolicy::Internal,
+                Some(reason),
+            )?;
         }
     }
     Ok(out)
@@ -222,8 +296,6 @@ pub fn load_expected_inventory(path: &Path) -> Result<Vec<ExpectedOperation>, St
 pub struct ExposurePolicy {
     #[serde(default)]
     pub coverage: CoverageSection,
-    #[serde(default)]
-    pub operations: Vec<OperationRule>,
     #[serde(default)]
     pub manifest: Option<ManifestSection>,
 }
@@ -238,6 +310,15 @@ pub struct MatchedRule {
 impl ExposurePolicy {
     pub fn from_toml_str(input: &str) -> Result<Self, PolicyError> {
         let policy: Self = toml::from_str(input)?;
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    pub fn from_sections(
+        coverage: CoverageSection,
+        manifest: Option<ManifestSection>,
+    ) -> Result<Self, PolicyError> {
+        let policy = Self { coverage, manifest };
         policy.validate()?;
         Ok(policy)
     }
@@ -275,23 +356,51 @@ impl ExposurePolicy {
                 "coverage.expected_inventory cannot be empty".into(),
             ));
         }
-        for rule in &self.operations {
-            if rule.pattern.is_empty() {
+        if let Some(dp) = self.coverage.default_policy
+            && matches!(dp, RulePolicy::HumanOnly | RulePolicy::Internal)
+        {
+            return Err(PolicyError::Validation(
+                "coverage.default_policy can only be `expose` or `restricted`".into(),
+            ));
+        }
+
+        let mut seen_patterns = BTreeSet::new();
+        for pat in &self.coverage.expose {
+            if pat.trim().is_empty() {
                 return Err(PolicyError::Validation(
-                    "operation match pattern cannot be empty".into(),
+                    "coverage.expose pattern cannot be empty".into(),
                 ));
             }
-            if matches!(
-                rule.policy,
-                RulePolicy::HumanOnly | RulePolicy::Restricted | RulePolicy::Internal
-            ) && rule.reason.as_deref().unwrap_or("").trim().is_empty()
-            {
+            if !seen_patterns.insert(pat.clone()) {
                 return Err(PolicyError::Validation(format!(
-                    "rule `{}` with policy {:?} requires non-empty `reason`",
-                    rule.pattern, rule.policy
+                    "duplicate policy pattern `{pat}` across coverage sections"
                 )));
             }
         }
+        for (label, map) in [
+            ("restricted", &self.coverage.restricted),
+            ("human_only", &self.coverage.human_only),
+            ("internal", &self.coverage.internal),
+        ] {
+            for (pat, reason) in map {
+                if pat.trim().is_empty() {
+                    return Err(PolicyError::Validation(format!(
+                        "coverage.{label} pattern cannot be empty"
+                    )));
+                }
+                if reason.trim().is_empty() {
+                    return Err(PolicyError::Validation(format!(
+                        "coverage.{label} rule `{pat}` requires a non-empty reason"
+                    )));
+                }
+                if !seen_patterns.insert(pat.clone()) {
+                    return Err(PolicyError::Validation(format!(
+                        "duplicate policy pattern `{pat}` across coverage sections"
+                    )));
+                }
+            }
+        }
+
         if let Some(m) = &self.manifest {
             for op in &m.operations {
                 if op.id.is_empty() || op.module.is_empty() || op.handler.is_empty() {
@@ -321,25 +430,44 @@ impl ExposurePolicy {
     }
 
     /// Resolve matching policy rule for an operation ID using deterministic specificity:
-    /// `(is_exact, non_wildcard_segments, literal_chars)`, ties broken by last rule.
+    /// `(is_exact, non_wildcard_segments, literal_chars, policy_priority)`.
+    /// Stricter policies (`internal` > `human_only` > `restricted` > `expose`) win ties.
     #[must_use]
     pub fn resolve_operation(&self, op_id: &str) -> Option<MatchedRule> {
-        type RuleRank = (u8, usize, usize, usize);
-        let mut best: Option<(RuleRank, &OperationRule)> = None;
-        for (idx, rule) in self.operations.iter().enumerate() {
-            if glob_match_segments(&rule.pattern, op_id, '.') {
-                let spec = specificity_key(&rule.pattern, '.');
-                let key = (spec.0, spec.1, spec.2, idx);
-                if best.is_none_or(|(b, _)| key > b) {
-                    best = Some((key, rule));
+        type RuleRank = (u8, usize, usize, u8);
+        let mut best: Option<(RuleRank, MatchedRule)> = None;
+
+        let mut consider = |pat: &str, policy: RulePolicy, reason: Option<&str>, prio: u8| {
+            if glob_match_segments(pat, op_id, '.') {
+                let spec = specificity_key(pat, '.');
+                let key = (spec.0, spec.1, spec.2, prio);
+                if best.as_ref().is_none_or(|(b, _)| key > *b) {
+                    best = Some((
+                        key,
+                        MatchedRule {
+                            pattern: pat.to_string(),
+                            policy,
+                            reason: reason.map(ToString::to_string),
+                        },
+                    ));
                 }
             }
+        };
+
+        for pat in &self.coverage.expose {
+            consider(pat, RulePolicy::Expose, None, 1);
         }
-        best.map(|(_, r)| MatchedRule {
-            pattern: r.pattern.clone(),
-            policy: r.policy,
-            reason: r.reason.clone(),
-        })
+        for (pat, reason) in &self.coverage.restricted {
+            consider(pat, RulePolicy::Restricted, Some(reason), 2);
+        }
+        for (pat, reason) in &self.coverage.human_only {
+            consider(pat, RulePolicy::HumanOnly, Some(reason), 3);
+        }
+        for (pat, reason) in &self.coverage.internal {
+            consider(pat, RulePolicy::Internal, Some(reason), 4);
+        }
+
+        best.map(|(_, m)| m)
     }
 
     /// Check whether a relative `/`-separated path is excluded by `coverage.exclude_paths`.
@@ -440,123 +568,98 @@ mod tests {
     use super::*;
 
     #[test]
-    fn glob_segment_semantics() {
+    fn glob_segments_dot_and_slash() {
+        assert!(glob_match_segments("auth.*", "auth.login", '.'));
+        assert!(!glob_match_segments("auth.*", "auth.oauth.login", '.'));
+        assert!(glob_match_segments("auth.**", "auth.oauth.login", '.'));
+        assert!(glob_match_segments("auth.**", "auth", '.'));
+        assert!(glob_match_segments("**/tests/**", "a/b/tests/foo.rs", '/'));
         assert!(glob_match_segments(
-            "cad.feature.*",
-            "cad.feature.extrude",
-            '.'
+            "**/tests/**",
+            "tests/integration.rs",
+            '/'
         ));
-        assert!(!glob_match_segments("cad.*", "cad.feature.extrude", '.'));
-        assert!(glob_match_segments("cad.**", "cad.feature.extrude", '.'));
-        assert!(glob_match_segments("tests/**", "tests/a/b.rs", '/'));
-        assert!(glob_match_segments("tests/**", "tests/unit.rs", '/'));
+        assert!(glob_match_segments("**/*_test.rs", "src/foo_test.rs", '/'));
+        assert!(!glob_match_segments("src/*.rs", "src/sub/foo.rs", '/'));
     }
 
     #[test]
-    fn precedence_prefers_exact_then_specificity_then_last() {
+    fn compact_policy_precedence_prefers_exact_over_wildcard() {
         let toml = r#"
+[coverage]
+mode = "auto"
+default_policy = "expose"
+expose = ["auth.session.status"]
+
+[coverage.restricted]
+"auth.*" = "auth requires approval"
+
+[coverage.human_only]
+"auth.biometric.**" = "biometric needs physical presence"
+"#;
+        let pol = ExposurePolicy::from_toml_str(toml).expect("valid compact policy");
+        assert_eq!(
+            pol.resolve_operation("auth.session.status")
+                .map(|m| m.policy),
+            Some(RulePolicy::Expose)
+        );
+        assert_eq!(
+            pol.resolve_operation("auth.login").map(|m| m.policy),
+            Some(RulePolicy::Restricted)
+        );
+        assert_eq!(
+            pol.resolve_operation("auth.biometric.enroll")
+                .map(|m| m.policy),
+            Some(RulePolicy::HumanOnly)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_reason_on_non_expose_and_rejects_legacy_operations() {
+        let bad_reason = r#"
+[coverage]
+mode = "auto"
+
+[coverage.human_only]
+"auth.login" = "   "
+"#;
+        assert!(ExposurePolicy::from_toml_str(bad_reason).is_err());
+
+        let legacy = r#"
 [coverage]
 mode = "auto"
 
 [[operations]]
-match = "cad.**"
-policy = "expose"
-
-[[operations]]
-match = "cad.admin.*"
-policy = "human_only"
-reason = "admin only"
-
-[[operations]]
-match = "cad.admin.ping"
-policy = "expose"
-"#;
-        let pol = ExposurePolicy::from_toml_str(toml).unwrap();
-        assert_eq!(
-            pol.resolve_operation("cad.feature.extrude").unwrap().policy,
-            RulePolicy::Expose
-        );
-        assert_eq!(
-            pol.resolve_operation("cad.admin.reset").unwrap().policy,
-            RulePolicy::HumanOnly
-        );
-        assert_eq!(
-            pol.resolve_operation("cad.admin.ping").unwrap().policy,
-            RulePolicy::Expose
-        );
-    }
-
-    #[test]
-    fn internal_requires_reason() {
-        let toml = r#"
-[coverage]
-mode = "auto"
-
-[[operations]]
-match = "internal.*"
-policy = "internal"
-"#;
-        assert!(ExposurePolicy::from_toml_str(toml).is_err());
-    }
-
-    #[test]
-    fn load_expected_inventory_single_dir_and_duplicate() {
-        let base = std::env::temp_dir().join(format!("axp-cov-inv-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
-
-        let single = base.join("a.toml");
-        fs::write(
-            &single,
-            r#"
-module = "nav"
-
-[[operations]]
-id = "nav.goto"
-
-[[operations]]
-id = "tab.new"
-module = "tab"
+match = "auth.login"
 policy = "restricted"
-reason = "opens tab"
-"#,
-        )
-        .unwrap();
+reason = "old syntax"
+"#;
+        assert!(ExposurePolicy::from_toml_str(legacy).is_err());
+    }
 
-        let ops = load_expected_inventory(&single).unwrap();
-        assert_eq!(ops.len(), 2);
-        assert_eq!(ops[0].module, "nav");
-        assert_eq!(ops[1].module, "tab");
-        assert_eq!(ops[1].policy, Some(RulePolicy::Restricted));
-
-        let second = base.join("b.toml");
+    #[test]
+    fn loads_compact_expected_inventory_directory() {
+        let dir = std::env::temp_dir().join(format!("axp-compact-inv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         fs::write(
-            &second,
+            dir.join("tabs.toml"),
             r#"
-[[operations]]
-id = "dom.click"
+module = "tabs"
+expose = ["browser.tabs.create", "browser.tabs.list"]
+
+[restricted]
+"browser.tabs.close_all" = "Bulk destructive close"
 "#,
         )
         .unwrap();
-
-        let dir_ops = load_expected_inventory(&base).unwrap();
-        assert_eq!(dir_ops.len(), 3);
-        assert_eq!(dir_ops[2].module, "dom");
-
-        fs::write(
-            &second,
-            r#"
-[[operations]]
-id = "nav.goto"
-"#,
-        )
-        .unwrap();
-        assert!(load_expected_inventory(&base).is_err());
-
-        let empty_dir = base.join("empty");
-        fs::create_dir_all(&empty_dir).unwrap();
-        assert!(load_expected_inventory(&empty_dir).is_err());
-
-        let _ = fs::remove_dir_all(&base);
+        let ops = load_expected_inventory(&dir).expect("load compact inventory");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[0].id, "browser.tabs.create");
+        assert_eq!(ops[0].module, "tabs");
+        assert_eq!(ops[0].policy, Some(RulePolicy::Expose));
+        assert_eq!(ops[2].id, "browser.tabs.close_all");
+        assert_eq!(ops[2].policy, Some(RulePolicy::Restricted));
     }
 }

@@ -635,7 +635,7 @@ pub fn analyze_repository(
         let src = options
             .policy_path
             .clone()
-            .unwrap_or_else(|| "axp-coverage.toml".into());
+            .unwrap_or_else(|| "axp.toml".into());
         manifests.push((src, inline.clone()));
     }
 

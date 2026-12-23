@@ -307,10 +307,8 @@ pub enum Command {
 [coverage]
 mode = "auto"
 
-[[operations]]
-match = "cli.reset_credentials"
-policy = "human_only"
-reason = "Requires direct administrator action"
+[coverage.human_only]
+"cli.reset_credentials" = "Requires direct administrator action"
 "#,
     )
     .unwrap();
@@ -353,10 +351,8 @@ pub fn axp_reset(org_id: &str) {
 mode = "auto"
 fail_on_policy_violation = true
 
-[[operations]]
-match = "cli.reset_credentials"
-policy = "human_only"
-reason = "Prohibited from agent access"
+[coverage.human_only]
+"cli.reset_credentials" = "Prohibited from agent access"
 "#,
     )
     .unwrap();
@@ -415,14 +411,7 @@ pub fn register(builder: &mut Builder) {
         "inventory/core.toml",
         r#"
 module = "core"
-
-[[operations]]
-id = "demo.core.real_op"
-policy = "expose"
-
-[[operations]]
-id = "demo.core.stub_op"
-policy = "expose"
+expose = ["demo.core.real_op", "demo.core.stub_op"]
 "#,
     );
     let mut policy = ExposurePolicy::default();
