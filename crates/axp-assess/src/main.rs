@@ -423,9 +423,131 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
         .map(|e| format!("{}: {}", e.instance_path, e))
         .collect();
 
-    if matches!(kind, SchemaKind::AuditReport)
-        && instance["computed_verdict"]["platinum_eligible"] == Value::Bool(true)
+    if matches!(kind, SchemaKind::AuditReport) && errors.is_empty() {
+        errors.extend(verify_audit_report_semantics(&instance));
+    }
+
+    if errors.is_empty() {
+        println!("VALID: {}", path.display());
+        Ok(ExitCode::SUCCESS)
+    } else {
+        for err in &errors {
+            eprintln!("INVALID: {err}");
+        }
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+/// Independently recompute dimension scores, total score, invariants, and tier verdict
+/// from the underlying evidence in an `audit-report.json` so tampered verdicts fail `verify`.
+fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Ok(rubric) = serde_json::from_str::<Value>(RUBRIC_JSON) else {
+        errors.push("failed to parse embedded rubric.json".to_string());
+        return errors;
+    };
+
+    let mut dim_scores = std::collections::BTreeMap::new();
+    let mut dim_applicability = Vec::new();
+    if let Some(dims) = instance["dimensions"].as_object() {
+        for dim_id in ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"] {
+            let Some(d) = dims.get(dim_id) else {
+                continue;
+            };
+            let claimed_score = d["score"].as_u64().unwrap_or(0);
+            let mut earned = 0u64;
+            let mut max_app = 0u64;
+            if let Some(checks) = d["checks"].as_array() {
+                for chk in checks {
+                    let st = chk["status"].as_str().unwrap_or("fail");
+                    let possible = chk["points_possible"].as_u64().unwrap_or(0);
+                    let awarded = chk["points_awarded"].as_u64().unwrap_or(0);
+                    if st != "not_applicable" {
+                        max_app += possible;
+                        if st == "pass" {
+                            earned += awarded;
+                        } else if awarded > 0 {
+                            errors.push(format!(
+                                "/dimensions/{dim_id}: non-passing check awarded {awarded} points"
+                            ));
+                        }
+                    }
+                }
+            }
+            let recomputed = (10 * earned + (max_app / 2))
+                .checked_div(max_app)
+                .unwrap_or(10);
+            if claimed_score != recomputed {
+                errors.push(format!(
+                    "/dimensions/{dim_id}/score: claimed {claimed_score} does not match recomputed {recomputed} ({earned}/{max_app})"
+                ));
+            }
+            dim_scores.insert(dim_id.to_string(), recomputed);
+            dim_applicability.push((recomputed, max_app > 0));
+        }
+    }
+
+    let recomputed_total = probes::compute_total_score_over_applicable(&dim_applicability);
+    let claimed_total = instance["computed_verdict"]["total_score"]
+        .as_u64()
+        .unwrap_or(0);
+    if claimed_total != recomputed_total {
+        errors.push(format!(
+            "/computed_verdict/total_score: claimed {claimed_total} does not match recomputed {recomputed_total}"
+        ));
+    }
+
+    let inv = &instance["platinum_invariants"];
+    let inv_pass = |k: &str| inv[k]["status"].as_str() == Some("pass");
+    let has_gui = instance["app_surfaces"]["gui"].as_bool().unwrap_or(false);
+    let hi_4_ok = inv_pass("pure_axp_gui_ux_audit")
+        || (!has_gui && inv["pure_axp_gui_ux_audit"]["status"].as_str() == Some("not_applicable"));
+    let blocking_tickets = instance["tickets"].as_array().is_some_and(|ts| {
+        ts.iter()
+            .any(|t| t["severity"].as_str() == Some("blocking"))
+    });
+    let all_invariants_pass = inv_pass("axp_conformance_pass")
+        && inv_pass("ci_conformance_wired")
+        && inv_pass("zero_external_harness")
+        && hi_4_ok
+        && inv_pass("no_inline_base64_media")
+        && inv_pass("no_noop_stubs")
+        && inv_pass("unified_state_coherence")
+        && inv_pass("blind_agent_self_audit_pass")
+        && !blocking_tickets;
+
+    let conformance_passed = instance["conformance"]["passed"].as_bool().unwrap_or(false);
+    let (recomputed_tier, recomputed_plat) = probes::resolve_tier_from_rubric(
+        &rubric,
+        conformance_passed,
+        recomputed_total,
+        &dim_scores,
+        all_invariants_pass,
+    );
+    let claimed_tier = instance["computed_verdict"]["tier"].as_str().unwrap_or("");
+    let claimed_plat = instance["computed_verdict"]["platinum_eligible"]
+        .as_bool()
+        .unwrap_or(false);
+    if claimed_tier != recomputed_tier {
+        errors.push(format!(
+            "/computed_verdict/tier: claimed `{claimed_tier}` does not match recomputed `{recomputed_tier}`"
+        ));
+    }
+    if claimed_plat != recomputed_plat {
+        errors.push(format!(
+            "/computed_verdict/platinum_eligible: claimed `{claimed_plat}` does not match recomputed `{recomputed_plat}`"
+        ));
+    }
+
+    if instance["verification"]["status"].as_str() == Some("verified")
+        && !probes::has_valid_provenance(&instance["verification"]["provenance"])
     {
+        errors.push(
+            "/verification: status `verified` requires complete valid provenance".to_string(),
+        );
+    }
+
+    if claimed_plat {
         let f = &instance["blind_agent_friction"];
         let sr = f["scenarios_run"].as_u64().unwrap_or(0);
         let sp = f["scenarios_passed"].as_u64().unwrap_or(0);
@@ -453,15 +575,7 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
         }
     }
 
-    if errors.is_empty() {
-        println!("VALID: {}", path.display());
-        Ok(ExitCode::SUCCESS)
-    } else {
-        for err in &errors {
-            eprintln!("INVALID: {err}");
-        }
-        Ok(ExitCode::FAILURE)
-    }
+    errors
 }
 
 #[cfg(feature = "coverage")]
@@ -707,5 +821,71 @@ fn fmt_pct(v: Option<f64>) -> String {
     match v {
         Some(n) => format!("{n:.1}%"),
         None => "n/a".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn verify_audit_report_semantics_rejects_tampered_scores_and_tiers() {
+        let mut dims = serde_json::Map::new();
+        for d in ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"] {
+            dims.insert(
+                d.to_string(),
+                json!({
+                    "score": 10,
+                    "checks": [{ "id": "c1", "layer": "probe", "status": "pass", "points_awarded": 10, "points_possible": 10 }]
+                }),
+            );
+        }
+        // Tamper D1: check failed (0/10) but claimed score is 10, total_score 100, tier platinum.
+        dims.insert(
+            "D1".to_string(),
+            json!({
+                "score": 10,
+                "checks": [{ "id": "c1", "layer": "probe", "status": "fail", "points_awarded": 0, "points_possible": 10 }]
+            }),
+        );
+        let tampered = json!({
+            "app_surfaces": { "gui": false, "media": false, "streams": false, "mutations": false, "human_codriving": false },
+            "conformance": { "passed": true },
+            "verification": { "status": "self_assessed" },
+            "dimensions": dims,
+            "platinum_invariants": {
+                "axp_conformance_pass": { "status": "pass" },
+                "ci_conformance_wired": { "status": "pass" },
+                "zero_external_harness": { "status": "pass" },
+                "pure_axp_gui_ux_audit": { "status": "not_applicable" },
+                "no_inline_base64_media": { "status": "pass" },
+                "no_noop_stubs": { "status": "pass" },
+                "unified_state_coherence": { "status": "pass" },
+                "blind_agent_self_audit_pass": { "status": "pass" }
+            },
+            "tickets": [],
+            "blind_agent_friction": { "scenarios_run": 3, "scenarios_passed": 3, "total_jobs": 10, "failed_jobs": 0, "retry_count": 0 },
+            "computed_verdict": { "total_score": 100, "tier": "platinum", "platinum_eligible": true }
+        });
+        let errs = verify_audit_report_semantics(&tampered);
+        assert!(
+            errs.iter().any(|e| e.contains("/dimensions/D1/score")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("/computed_verdict/total_score")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("/computed_verdict/tier")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("/computed_verdict/platinum_eligible")),
+            "{errs:?}"
+        );
     }
 }

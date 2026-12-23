@@ -849,22 +849,47 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
     }
 
-    // 4b. Live Read-Only & Dry-Run Invariance Probes (ANAS-06, ANAS-07)
-    let mut read_only_invariance_ok = true;
-    let mut dry_run_invariance_ok = true;
+    // 4b. Live Read-Only & Dry-Run Invariance Probes via AXP 1.0 `job.start` (ANAS-06, ANAS-07).
+    // Never award points on failed, skipped, or unsupported RPCs.
+    let mut read_only_probe = if read_only_probe_caps.is_empty() {
+        ProbeOutcome::NotApplicable
+    } else {
+        ProbeOutcome::Unverified
+    };
+    let mut dry_run_probe = if dry_run_probe_caps.is_empty() {
+        ProbeOutcome::NotApplicable
+    } else {
+        ProbeOutcome::Unverified
+    };
+    let mut read_only_executed = 0usize;
+    let mut dry_run_executed = 0usize;
+
     if has_state && has_execution && !state_uris.is_empty() {
         let rev_sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
         for cap in &read_only_probe_caps {
             let before = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
-            if let Ok((_, job_body)) = client.rpc_call(
-                "job.run",
-                json!({ "capability": cap, "input": {}, "wait_ms": 2000 }),
+            let call = client.rpc_call(
+                "job.start",
+                json!({
+                    "session_id": session_id,
+                    "cap_token": cap_token,
+                    "kind": "capability",
+                    "name": cap,
+                    "params": {},
+                    "wait_ms": 2000,
+                }),
                 Some(&cap_token),
                 Some(&session_id),
                 "2.0",
-            ) && has_artifact
-                && let Some((art_id, media_type)) = extract_artifact_ref(&job_body)
-            {
+            );
+            let Ok((_, job_body)) = call else {
+                continue;
+            };
+            if !job_start_succeeded(&job_body) {
+                continue;
+            }
+            read_only_executed += 1;
+            if has_artifact && let Some((art_id, media_type)) = extract_artifact_ref(&job_body) {
                 let auth_hdr = format!("Bearer {cap_token}");
                 let get_hdrs = [
                     ("authorization", auth_hdr.as_str()),
@@ -886,38 +911,60 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             }
             let after = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
             if revisions_advanced(&before, &after) {
-                read_only_invariance_ok = false;
+                read_only_probe = ProbeOutcome::Fail;
                 tickets.push(make_ticket(
                     "semantics",
                     "high",
-                    &format!("job.run {cap} (read_only: true)"),
+                    &format!("job.start {cap} (read_only: true)"),
                     "state:// revisions unchanged",
                     "state:// revision advanced after read-only capability",
                     None,
                 ));
             }
         }
+        if read_only_probe != ProbeOutcome::Fail && read_only_executed > 0 {
+            read_only_probe = ProbeOutcome::Pass;
+        }
+
         for cap in &dry_run_probe_caps {
             let before = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
-            let _ = client.rpc_call(
-                "job.run",
-                json!({ "capability": cap, "input": { "dry_run": true }, "wait_ms": 2000 }),
+            let call = client.rpc_call(
+                "job.start",
+                json!({
+                    "session_id": session_id,
+                    "cap_token": cap_token,
+                    "kind": "capability",
+                    "name": cap,
+                    "params": { "dry_run": true },
+                    "dry_run": true,
+                    "wait_ms": 2000,
+                }),
                 Some(&cap_token),
                 Some(&session_id),
                 "2.0",
             );
+            let Ok((_, job_body)) = call else {
+                continue;
+            };
+            if !job_start_succeeded(&job_body) {
+                continue;
+            }
+            dry_run_executed += 1;
             let after = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
             if revisions_advanced(&before, &after) {
-                dry_run_invariance_ok = false;
+                dry_run_probe = ProbeOutcome::Fail;
                 tickets.push(make_ticket(
                     "semantics",
                     "high",
-                    &format!("job.run {cap} with dry_run: true"),
+                    &format!("job.start {cap} with dry_run: true"),
                     "state:// revisions unchanged on dry_run",
                     "state:// revision advanced during dry_run",
                     None,
                 ));
             }
+        }
+        if dry_run_probe != ProbeOutcome::Fail && dry_run_executed > 0 {
+            dry_run_probe = ProbeOutcome::Pass;
         }
     }
 
@@ -1015,37 +1062,46 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         "1.0",
     )?;
     let bad_jsonrpc_rejected = bad_ver_st >= 400 || bad_ver_body.get("error").is_some();
-    let mut strict_schema_enforced = true;
+    let mut strict_schema_probe = if !has_execution || strict_schema_probe_cap.is_none() {
+        ProbeOutcome::NotApplicable
+    } else {
+        ProbeOutcome::Unverified
+    };
     if has_execution
         && let Some(ref probe_cap) = strict_schema_probe_cap
         && let Ok((_, strict_body)) = client.rpc_call(
-            "job.run",
+            "job.start",
             json!({
-                "capability": probe_cap,
-                "input": { "__axp_assess_unexpected_field__": true },
-                "wait_ms": 2000
+                "session_id": session_id,
+                "cap_token": cap_token,
+                "kind": "capability",
+                "name": probe_cap,
+                "params": { "__axp_assess_unexpected_field__": true },
+                "wait_ms": 2000,
             }),
             Some(&cap_token),
             Some(&session_id),
             "2.0",
         )
     {
-        let rpc_err = strict_body.get("error").is_some();
-        let job_failed = strict_body
-            .get("result")
-            .and_then(|r| r.get("status").or_else(|| r.get("job_status")))
-            .and_then(Value::as_str)
-            .is_some_and(|st| st == "failed");
-        if !rpc_err && !job_failed {
-            strict_schema_enforced = false;
+        if is_invalid_params_rejection(&strict_body) {
+            strict_schema_probe = ProbeOutcome::Pass;
+        } else if job_start_succeeded(&strict_body) {
+            strict_schema_probe = ProbeOutcome::Fail;
             tickets.push(make_ticket(
                 "security",
                 "high",
-                &format!("job.run {probe_cap} with unknown field __axp_assess_unexpected_field__"),
-                "request rejected under additionalProperties: false",
+                &format!(
+                    "job.start {probe_cap} with unknown field __axp_assess_unexpected_field__"
+                ),
+                "invalid_params (-32602) rejection under additionalProperties: false",
                 "server accepted unknown input property",
                 None,
             ));
+        } else {
+            // Method-not-found (-32601), unauthorized (-32002), or transport failure:
+            // remains Unverified so broken/unexecuted probes never earn points.
+            strict_schema_probe = ProbeOutcome::Unverified;
         }
     }
 
@@ -1085,13 +1141,6 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stub_count_opt = sa.and_then(|s| s.stub_count);
     let stub_count = stub_count_opt.unwrap_or(0);
     let all_caps_described = total_caps > 0 && described_count == total_caps;
-    let mut no_stubs_verified = evaluate_no_stubs_verified(
-        stub_count_opt,
-        scenarios_run,
-        scenarios_passed,
-        described_count,
-        total_caps,
-    );
     let exercised_set: Option<std::collections::BTreeSet<&str>> = sa
         .and_then(|s| s.exercised_capabilities.as_ref())
         .map(|list| list.iter().map(String::as_str).collect());
@@ -1105,16 +1154,25 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
         None => (None, 0),
     };
+    let mut no_stubs_verified = evaluate_no_stubs_verified(
+        stub_count_opt,
+        scenarios_run,
+        scenarios_passed,
+        described_count,
+        total_caps,
+        exercised_in_index,
+        unknown_exercised,
+    );
     if let Some(valid_count) = exercised_in_index
-        && (valid_count == 0 || unknown_exercised > 0)
+        && (valid_count < total_caps || unknown_exercised > 0)
     {
         no_stubs_verified = false;
         tickets.push(make_ticket(
             "self_audit",
             "blocking",
             "compare self-audit exercised_capabilities against live axp.index",
-            "non-empty subset of live advertised capabilities",
-            &format!("exercised_in_index={valid_count}, unknown_exercised={unknown_exercised}"),
+            &format!("all {total_caps} advertised capabilities exercised with 0 unknown names"),
+            &format!("exercised_in_index={valid_count}/{total_caps}, unknown_exercised={unknown_exercised}"),
             None,
         ));
     }
@@ -1226,23 +1284,35 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("{annotated_count}/{total_caps} annotated capabilities"),
         ),
     );
+    let read_only_blocks = matches!(
+        read_only_probe,
+        ProbeOutcome::Fail | ProbeOutcome::Unverified
+    );
     check_outcomes.insert(
         "d2.no_noop_stubs",
         (
-            if no_stubs_verified && read_only_invariance_ok {
+            if no_stubs_verified && !read_only_blocks {
                 "pass"
             } else {
                 "fail"
             },
-            if no_stubs_verified && read_only_invariance_ok {
-                "0 stubs verified in live self-audit; read_only invariance passed".into()
-            } else if !read_only_invariance_ok {
+            if no_stubs_verified && !read_only_blocks {
+                format!(
+                    "0 stubs verified across all {total_caps} advertised capabilities; read_only_probe={read_only_probe:?} (executed={read_only_executed})"
+                )
+            } else if read_only_probe == ProbeOutcome::Fail {
                 "read_only capability mutated state:// revision".into()
+            } else if read_only_probe == ProbeOutcome::Unverified {
+                format!(
+                    "read_only invariance probe unverified (0/{} read_only caps executed cleanly via job.start)",
+                    read_only_probe_caps.len()
+                )
             } else {
-                "requires live execution / --self-audit stub verification".into()
+                "requires live execution of all advertised capabilities in --self-audit".into()
             },
         ),
     );
+    let dry_run_blocks = matches!(dry_run_probe, ProbeOutcome::Fail | ProbeOutcome::Unverified);
     check_outcomes.insert(
         "d2.mutation_safety_contracts",
         (
@@ -1250,14 +1320,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 "not_applicable"
             } else if has_dry_run_cap
                 && (has_revision_cap || has_idempotency_cap)
-                && dry_run_invariance_ok
+                && !dry_run_blocks
             {
                 "pass"
             } else {
                 "fail"
             },
             format!(
-                "dry_run={has_dry_run_cap}, dry_run_invariance={dry_run_invariance_ok}, expected_revision={has_revision_cap}, idempotency_key={has_idempotency_cap}"
+                "dry_run={has_dry_run_cap}, dry_run_probe={dry_run_probe:?} (executed={dry_run_executed}), expected_revision={has_revision_cap}, idempotency_key={has_idempotency_cap}"
             ),
         ),
     );
@@ -1616,16 +1686,20 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("ungranted artifact read denied={artifact_grant_enforced}"),
         ),
     );
+    let strict_schema_ok = matches!(
+        strict_schema_probe,
+        ProbeOutcome::Pass | ProbeOutcome::NotApplicable
+    );
     check_outcomes.insert(
         "d9.strict_request_validation",
         (
-            if bad_jsonrpc_rejected && strict_schema_enforced {
+            if bad_jsonrpc_rejected && strict_schema_ok {
                 "pass"
             } else {
                 "fail"
             },
             format!(
-                "jsonrpc 1.0 rejected={bad_jsonrpc_rejected}, unknown_field_rejected={strict_schema_enforced}"
+                "jsonrpc 1.0 rejected={bad_jsonrpc_rejected}, strict_schema_probe={strict_schema_probe:?}"
             ),
         ),
     );
@@ -1852,17 +1926,23 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         all_invariants_pass && disqualifiers.is_empty(),
     );
 
-    let claimed_verified = sa
+    // Local `axp-assess test` has no cryptographic OIDC/Sigstore signature verifier yet,
+    // so it MUST NOT mint `"verified"` from unverified JSON metadata.
+    if sa
         .and_then(|s| s.verification_status.as_deref())
-        .is_some_and(|s| s == "verified");
+        .is_some_and(|s| s == "verified")
+    {
+        tickets.push(make_ticket(
+            "provenance",
+            "medium",
+            "local axp-assess test --self-audit verification_status=verified",
+            "cryptographically verified OIDC/Sigstore CI signature",
+            "downgraded to self_assessed: local assessor cannot verify cryptographic provenance",
+            None,
+        ));
+    }
     let provenance_opt = sa.and_then(|s| s.provenance.as_ref());
-    let provenance_valid = provenance_opt.is_some_and(has_valid_provenance);
-    let verification_status =
-        if claimed_verified && provenance_valid && opts.conformance_passed && ci_wired_effective {
-            "verified".to_string()
-        } else {
-            "self_assessed".to_string()
-        };
+    let verification_status = "self_assessed".to_string();
     let mut verification_obj = json!({ "status": verification_status });
     if let Some(prov) = provenance_opt {
         verification_obj["provenance"] = prov.clone();
@@ -2149,21 +2229,82 @@ pub fn build_profile_from_audit_report(
     Ok(profile)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeOutcome {
+    Pass,
+    Fail,
+    Unverified,
+    NotApplicable,
+}
+
+fn job_start_succeeded(resp: &Value) -> bool {
+    if resp.get("error").is_some() {
+        return false;
+    }
+    let Some(res) = resp.get("result") else {
+        return false;
+    };
+    if res
+        .get("job_id")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return false;
+    }
+    !res.get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|st| matches!(st, "failed" | "killed" | "interrupted"))
+}
+
+fn is_invalid_params_rejection(resp: &Value) -> bool {
+    if let Some(err) = resp.get("error") {
+        let code = err.get("code").and_then(Value::as_i64);
+        // Never treat MethodNotFound (-32601) or Unauthorized (-32002) as schema enforcement.
+        if matches!(code, Some(-32601 | -32002)) {
+            return false;
+        }
+        if code == Some(-32602) {
+            return true;
+        }
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let data_code = err
+            .get("data")
+            .and_then(|d| d.get("code"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return msg.contains("unknown")
+            || msg.contains("additional")
+            || msg.contains("invalid param")
+            || data_code.contains("invalid_param")
+            || data_code.contains("unknown_field");
+    }
+    false
+}
+
 fn evaluate_no_stubs_verified(
     stub_count: Option<u64>,
     scenarios_run: u64,
     scenarios_passed: u64,
     described_count: usize,
     total_caps: usize,
+    exercised_in_index: Option<usize>,
+    unknown_exercised: usize,
 ) -> bool {
     stub_count == Some(0)
         && scenarios_run >= 3
         && scenarios_passed == scenarios_run
         && total_caps > 0
         && described_count == total_caps
+        && exercised_in_index == Some(total_caps)
+        && unknown_exercised == 0
 }
 
-fn has_valid_provenance(prov: &Value) -> bool {
+pub fn has_valid_provenance(prov: &Value) -> bool {
     let Some(obj) = prov.as_object() else {
         return false;
     };
@@ -2222,7 +2363,7 @@ fn revisions_advanced(before: &BTreeMap<String, u64>, after: &BTreeMap<String, u
     })
 }
 
-fn compute_total_score_over_applicable(dim_results: &[(u64, bool)]) -> u64 {
+pub fn compute_total_score_over_applicable(dim_results: &[(u64, bool)]) -> u64 {
     let mut sum = 0u64;
     let mut applicable_count = 0u64;
     for &(score, applicable) in dim_results {
@@ -2551,12 +2692,80 @@ mod tests {
 
     #[test]
     fn no_stubs_verification_rejects_omitted_stub_count_and_partial_enumeration() {
-        assert!(!evaluate_no_stubs_verified(None, 3, 3, 10, 10));
-        assert!(!evaluate_no_stubs_verified(Some(1), 3, 3, 10, 10));
-        assert!(!evaluate_no_stubs_verified(Some(0), 2, 2, 10, 10));
-        assert!(!evaluate_no_stubs_verified(Some(0), 3, 2, 10, 10));
-        assert!(!evaluate_no_stubs_verified(Some(0), 3, 3, 64, 517));
-        assert!(evaluate_no_stubs_verified(Some(0), 3, 3, 517, 517));
+        assert!(!evaluate_no_stubs_verified(None, 3, 3, 10, 10, Some(10), 0));
+        assert!(!evaluate_no_stubs_verified(
+            Some(1),
+            3,
+            3,
+            10,
+            10,
+            Some(10),
+            0
+        ));
+        assert!(!evaluate_no_stubs_verified(
+            Some(0),
+            2,
+            2,
+            10,
+            10,
+            Some(10),
+            0
+        ));
+        assert!(!evaluate_no_stubs_verified(
+            Some(0),
+            3,
+            2,
+            10,
+            10,
+            Some(10),
+            0
+        ));
+        assert!(!evaluate_no_stubs_verified(
+            Some(0),
+            3,
+            3,
+            64,
+            517,
+            Some(517),
+            0
+        ));
+        // Omitted or partial exercised_capabilities MUST fail HI-6.
+        assert!(!evaluate_no_stubs_verified(
+            Some(0),
+            3,
+            3,
+            517,
+            517,
+            None,
+            0
+        ));
+        assert!(!evaluate_no_stubs_verified(
+            Some(0),
+            3,
+            3,
+            517,
+            517,
+            Some(5),
+            0
+        ));
+        assert!(!evaluate_no_stubs_verified(
+            Some(0),
+            3,
+            3,
+            10,
+            10,
+            Some(10),
+            1
+        ));
+        assert!(evaluate_no_stubs_verified(
+            Some(0),
+            3,
+            3,
+            10,
+            10,
+            Some(10),
+            0
+        ));
     }
 
     #[test]
@@ -2660,5 +2869,499 @@ mod tests {
         let (ok, msg) = verify_ci_conformance_workflow(&dir);
         assert!(ok, "expected ok, got {msg}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Clone, Default)]
+    struct MockDefects {
+        reject_job_start_method_not_found: bool,
+        read_only_mutates_state: bool,
+        dry_run_mutates_state: bool,
+        accept_unknown_params: bool,
+        return_1x1_png_artifact: bool,
+        zero_area_ui_tree: bool,
+    }
+
+    struct MockServer {
+        endpoint: String,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = std::net::TcpStream::connect(self.endpoint.trim_start_matches("http://"));
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn spawn_mock_axp_server(defects: MockDefects) -> MockServer {
+        use std::collections::HashMap;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local_addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let state_rev = Arc::new(AtomicU64::new(1));
+        let artifacts: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut stream) = stream else {
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parts: Vec<&str> = req_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let method = parts[0];
+                let path = parts[1];
+                let mut content_len: usize = 0;
+                let mut range_hdr: Option<String> = None;
+                let mut auth_hdr: Option<String> = None;
+                loop {
+                    let mut hline = String::new();
+                    if reader.read_line(&mut hline).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let t = hline.trim();
+                    if t.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = t.split_once(':') {
+                        let kl = k.trim().to_ascii_lowercase();
+                        let val = v.trim().to_string();
+                        if kl == "content-length" {
+                            content_len = val.parse().unwrap_or(0);
+                        } else if kl == "range" {
+                            range_hdr = Some(val);
+                        } else if kl == "authorization" {
+                            auth_hdr = Some(val);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+
+                let (status, ct, resp_bytes): (u16, &str, Vec<u8>) = if method == "GET"
+                    && path == "/"
+                {
+                    let doc = json!({
+                        "protocol_version": "1.0.0",
+                        "profiles": ["axp.core", "axp.execution", "axp.state", "axp.artifact"],
+                        "sandbox_tiers": ["process"]
+                    });
+                    (200, "application/json", serde_json::to_vec(&doc).unwrap())
+                } else if method == "POST" && path == "/state/subscribe" {
+                    (200, "text/event-stream", b": keepalive\n\n".to_vec())
+                } else if method == "PUT" && path == "/artifacts" {
+                    let id = hex_sha256(&body);
+                    let len = body.len();
+                    artifacts.lock().unwrap().insert(id.clone(), body);
+                    let meta = json!({ "id": id, "media_type": "application/octet-stream", "byte_len": len });
+                    (201, "application/json", serde_json::to_vec(&meta).unwrap())
+                } else if method == "GET" && path.starts_with("/artifacts/") {
+                    let id = path.trim_start_matches("/artifacts/");
+                    if auth_hdr.as_deref() == Some("Bearer tok-nogrant") {
+                        (
+                            403,
+                            "application/json",
+                            b"{\"error\":\"forbidden\"}".to_vec(),
+                        )
+                    } else if let Some(data) = artifacts.lock().unwrap().get(id).cloned() {
+                        if let Some(r) = range_hdr.as_deref() {
+                            if r == "bytes=0-15" && data.len() >= 16 {
+                                (206, "application/octet-stream", data[..16].to_vec())
+                            } else {
+                                (416, "application/json", b"{}".to_vec())
+                            }
+                        } else {
+                            (200, "application/octet-stream", data)
+                        }
+                    } else {
+                        (404, "application/json", b"{}".to_vec())
+                    }
+                } else if method == "POST" && path == "/" {
+                    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let ver = req.get("jsonrpc").and_then(Value::as_str).unwrap_or("");
+                    let rpc_method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let params = req.get("params").cloned().unwrap_or(json!({}));
+
+                    let rpc_resp = if ver != "2.0" {
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32600, "message": "invalid jsonrpc version" } })
+                    } else if rpc_method != "session.open"
+                        && auth_hdr.as_deref() == Some("Bearer invalid-token-should-fail")
+                    {
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": "unauthorized" } })
+                    } else {
+                        match rpc_method {
+                            "session.open" => {
+                                let grants = params["capabilities"]
+                                    .as_array()
+                                    .map(|a| a.len())
+                                    .unwrap_or(0);
+                                let tok = if grants == 0 { "tok-nogrant" } else { "tok-ok" };
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "session_id": "sess-1",
+                                        "cap_token": tok,
+                                        "profiles": ["axp.core", "axp.execution", "axp.state", "axp.artifact"],
+                                        "sandbox": { "enforced_by": "process" }
+                                    }
+                                })
+                            }
+                            "axp.index" => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "entries": [
+                                        { "name": "demo.ui.inspect", "description": "Inspect live UI state safely" },
+                                        { "name": "demo.doc.edit", "description": "Edit document with dry_run support" }
+                                    ]
+                                }
+                            }),
+                            "axp.describe" => {
+                                let name = params["name"].as_str().unwrap_or("");
+                                if name == "demo.ui.inspect" {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "name": "demo.ui.inspect",
+                                            "annotations": { "read_only": true, "idempotent": true },
+                                            "input_schema": {
+                                                "type": "object",
+                                                "properties": {},
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    })
+                                } else {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "name": "demo.doc.edit",
+                                            "annotations": { "read_only": false, "destructive": false },
+                                            "input_schema": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "dry_run": { "type": "boolean" },
+                                                    "expected_revision": { "type": "integer" }
+                                                },
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    })
+                                }
+                            }
+                            "axp.describe_batch" => {
+                                json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": [] } })
+                            }
+                            "state.list" => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "uris": ["state://host/presence", "state://app/ui"] }
+                            }),
+                            "state.read" => {
+                                let uri = params["uri"].as_str().unwrap_or("");
+                                let rev = state_rev.load(Ordering::Relaxed);
+                                if uri == "state://host/presence" {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": { "revision": rev, "value": { "actor": "idle", "busy": false } }
+                                    })
+                                } else {
+                                    let controls = if defects.zero_area_ui_tree {
+                                        json!([{ "id": "btn", "bounds": [0, 0, 0, 0] }])
+                                    } else {
+                                        json!([{ "id": "btn", "bounds": [10, 20, 120, 32] }])
+                                    };
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": { "revision": rev, "value": { "controls": controls } }
+                                    })
+                                }
+                            }
+                            "state.read_batch" => {
+                                json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": [] } })
+                            }
+                            "job.start" => {
+                                if defects.reject_job_start_method_not_found {
+                                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } })
+                                } else {
+                                    let kind = params["kind"].as_str().unwrap_or("");
+                                    let cap = params["name"].as_str().unwrap_or("");
+                                    let cap_params = &params["params"];
+                                    let has_unknown =
+                                        cap_params.get("__axp_assess_unexpected_field__").is_some();
+                                    if kind != "capability" {
+                                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "invalid kind" } })
+                                    } else if has_unknown && !defects.accept_unknown_params {
+                                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "unknown field" } })
+                                    } else if cap == "demo.ui.inspect" {
+                                        if defects.read_only_mutates_state {
+                                            state_rev.fetch_add(1, Ordering::Relaxed);
+                                        }
+                                        let mut res =
+                                            json!({ "job_id": "job-ro-1", "status": "exited" });
+                                        if defects.return_1x1_png_artifact {
+                                            let png_1x1: Vec<u8> = vec![
+                                                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                                                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                                                0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+                                            ];
+                                            let art_id = hex_sha256(&png_1x1);
+                                            artifacts
+                                                .lock()
+                                                .unwrap()
+                                                .insert(art_id.clone(), png_1x1);
+                                            res["result"] = json!({
+                                                "artifact": { "artifact_id": art_id, "media_type": "image/png", "byte_len": 24 }
+                                            });
+                                        }
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": res })
+                                    } else {
+                                        let is_dry = params
+                                            .get("dry_run")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false)
+                                            || cap_params
+                                                .get("dry_run")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false);
+                                        if is_dry && defects.dry_run_mutates_state {
+                                            state_rev.fetch_add(1, Ordering::Relaxed);
+                                        }
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": "job-mut-1", "status": "exited" } })
+                                    }
+                                }
+                            }
+                            _ => {
+                                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } })
+                            }
+                        }
+                    };
+                    (
+                        200,
+                        "application/json",
+                        serde_json::to_vec(&rpc_resp).unwrap(),
+                    )
+                } else {
+                    (404, "application/json", b"{}".to_vec())
+                };
+
+                let header = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp_bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&resp_bytes);
+            }
+        });
+
+        MockServer {
+            endpoint: format!("http://{addr}"),
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn base_test_opts(endpoint: String, self_audit_path: Option<PathBuf>) -> TestOptions {
+        TestOptions {
+            endpoint,
+            token: Some("boot-token".into()),
+            workspace: "default".into(),
+            org: "axp-foundation".into(),
+            app: "demo".into(),
+            version: "0.1.0".into(),
+            commit_sha: "a".repeat(40),
+            repository: "https://github.com/axp-foundation/axp-native".into(),
+            timeout_secs: 5,
+            conformance_passed: true,
+            ci_wired: true,
+            grants: vec!["tool:demo.*".into(), "artifact.read(*)".into()],
+            manifest_path: None,
+            self_audit_path,
+            repo_path: None,
+        }
+    }
+
+    fn find_check_status<'a>(report: &'a Value, dim: &str, check_id: &str) -> &'a str {
+        report["dimensions"][dim]["checks"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|c| c["id"] == check_id))
+            .and_then(|c| c["status"].as_str())
+            .unwrap_or("missing")
+    }
+
+    #[test]
+    fn defective_servers_are_rejected_by_live_axp_1_0_probes() {
+        // Prepare a self-audit JSON claiming everything passed (including ui_tree_measured: true and verified status).
+        let sa_path = std::env::temp_dir().join(format!("axp-mock-sa-{}.json", std::process::id()));
+        fs::write(
+            &sa_path,
+            serde_json::to_vec(&json!({
+                "scenarios_run": 3,
+                "scenarios_passed": 3,
+                "total_jobs": 10,
+                "failed_jobs": 0,
+                "retry_count": 0,
+                "schema_errors": 0,
+                "stub_count": 0,
+                "exercised_capabilities": ["demo.ui.inspect", "demo.doc.edit"],
+                "ui_tree_measured": true,
+                "capture_redacted_before_crop": true,
+                "unified_state_verified": true,
+                "verification_status": "verified"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 0. Clean server: all live probes execute via AXP 1.0 job.start and pass; status stays self_assessed.
+        let clean = spawn_mock_axp_server(MockDefects::default());
+        let rep = run_live_probes(&base_test_opts(
+            clean.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
+        assert_eq!(
+            find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
+            "pass"
+        );
+        assert_eq!(
+            find_check_status(&rep, "D9", "d9.strict_request_validation"),
+            "pass"
+        );
+        assert_eq!(rep["verification"]["status"], "self_assessed");
+        drop(clean);
+
+        // 1. Missing/unsupported job.start (-32601) MUST NEVER earn points on any execution probe.
+        let no_job_start = spawn_mock_axp_server(MockDefects {
+            reject_job_start_method_not_found: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            no_job_start.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "fail");
+        assert_eq!(
+            find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
+            "fail"
+        );
+        assert_eq!(
+            find_check_status(&rep, "D9", "d9.strict_request_validation"),
+            "fail"
+        );
+        drop(no_job_start);
+
+        // 2. Mutating read_only capability MUST fail d2.no_noop_stubs.
+        let mut_ro = spawn_mock_axp_server(MockDefects {
+            read_only_mutates_state: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            mut_ro.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "fail");
+        drop(mut_ro);
+
+        // 3. Mutating dry_run capability MUST fail d2.mutation_safety_contracts.
+        let mut_dry = spawn_mock_axp_server(MockDefects {
+            dry_run_mutates_state: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            mut_dry.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
+            "fail"
+        );
+        drop(mut_dry);
+
+        // 4. Permissive schema accepting unknown field MUST fail d9.strict_request_validation.
+        let permissive = spawn_mock_axp_server(MockDefects {
+            accept_unknown_params: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            permissive.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            find_check_status(&rep, "D9", "d9.strict_request_validation"),
+            "fail"
+        );
+        drop(permissive);
+
+        // 5. Degenerate 1x1 PNG artifact MUST emit blocking ticket and disqualify Platinum.
+        let stub_png = spawn_mock_axp_server(MockDefects {
+            return_1x1_png_artifact: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            stub_png.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert!(
+            rep["tickets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["category"] == "artifact" && t["severity"] == "blocking")
+        );
+        assert_eq!(rep["computed_verdict"]["platinum_eligible"], false);
+        drop(stub_png);
+
+        // 6. Zero-area UI tree MUST override self-attested ui_tree_measured: true and fail HI-4.
+        let zero_ui = spawn_mock_axp_server(MockDefects {
+            zero_area_ui_tree: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            zero_ui.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            rep["platinum_invariants"]["pure_axp_gui_ux_audit"]["status"],
+            "fail"
+        );
+        assert_eq!(rep["computed_verdict"]["platinum_eligible"], false);
+        drop(zero_ui);
+
+        let _ = fs::remove_file(&sa_path);
     }
 }
