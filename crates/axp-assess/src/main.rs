@@ -327,7 +327,7 @@ fn run_test(
             friction["median_latency_ms"], friction["p95_latency_ms"]
         );
         println!();
-        println!("{:<6} {:>6}  {}", "DIM", "SCORE", "SUMMARY");
+        println!("{:<6} {:>6}  SUMMARY", "DIM", "SCORE");
         if let Some(dims) = report["dimensions"].as_object() {
             for k in ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"] {
                 if let Some(d) = dims.get(k) {

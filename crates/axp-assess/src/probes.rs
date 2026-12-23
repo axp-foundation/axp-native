@@ -66,6 +66,7 @@ pub struct SelfAuditTrace {
     pub undo_verified: Option<bool>,
     pub co_driving_verified: Option<bool>,
     pub enforced_by: Option<String>,
+    pub external_harness_used: Option<bool>,
     pub verification_status: Option<String>,
     pub valid_until: Option<String>,
     pub provenance: Option<Value>,
@@ -616,7 +617,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut cap_names: Vec<String> = Vec::new();
     let mut tool_calls_by_capability: BTreeMap<String, u64> = BTreeMap::new();
 
-    for entry in cap_entries.iter().take(64) {
+    for entry in &cap_entries {
         let Some(name) = entry.get("name").and_then(Value::as_str) else {
             continue;
         };
@@ -853,7 +854,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     client.get_bytes(&format!("/artifacts/{art_id}"), &oob_hdrs),
                 ) {
                     byte_range_verified =
-                        r_st == 206 && r_bytes == &probe_bytes[..16] && oob_st == 416;
+                        r_st == 206 && r_bytes == probe_bytes[..16] && oob_st == 416;
                 }
                 if let Ok((_, no_grant_body)) =
                     client.open_session(&opts.workspace, chosen_tier.as_deref(), &[], true)
@@ -933,8 +934,17 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         && (failed_jobs as f64 / total_jobs as f64) <= 0.02
         && (retry_count as f64 / total_jobs as f64) <= 0.10;
 
-    let stub_count = sa.and_then(|s| s.stub_count).unwrap_or(0);
-    let no_stubs_verified = scenarios_run > 0 && stub_count == 0;
+    let stub_count_opt = sa.and_then(|s| s.stub_count);
+    let stub_count = stub_count_opt.unwrap_or(0);
+    let all_caps_described = total_caps > 0 && described_count == total_caps;
+    let no_stubs_verified = evaluate_no_stubs_verified(
+        stub_count_opt,
+        scenarios_run,
+        scenarios_passed,
+        described_count,
+        total_caps,
+    );
+    let external_harness_used = sa.and_then(|s| s.external_harness_used).unwrap_or(false);
     let ui_tree_measured = sa.and_then(|s| s.ui_tree_measured).unwrap_or(false);
     let capture_redacted_before_crop = sa
         .and_then(|s| s.capture_redacted_before_crop)
@@ -1002,11 +1012,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d1.lazy_index_and_describe",
         (
-            if total_caps > 0 && described_count > 0 {
-                "pass"
-            } else {
-                "fail"
-            },
+            if all_caps_described { "pass" } else { "fail" },
             format!("{described_count}/{total_caps} capabilities described"),
         ),
     );
@@ -1026,25 +1032,23 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d2.typed_capability_schemas",
         (
-            if total_caps > 0 && strict_schema_count == described_count && described_count > 0 {
+            if all_caps_described && strict_schema_count == total_caps {
                 "pass"
             } else {
                 "fail"
             },
-            format!(
-                "{strict_schema_count}/{described_count} strict additionalProperties:false schemas"
-            ),
+            format!("{strict_schema_count}/{total_caps} strict additionalProperties:false schemas"),
         ),
     );
     check_outcomes.insert(
         "d2.capability_annotations",
         (
-            if total_caps > 0 && annotated_count == described_count && described_count > 0 {
+            if all_caps_described && annotated_count == total_caps {
                 "pass"
             } else {
                 "fail"
             },
-            format!("{annotated_count}/{described_count} annotated capabilities"),
+            format!("{annotated_count}/{total_caps} annotated capabilities"),
         ),
     );
     check_outcomes.insert(
@@ -1137,12 +1141,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d4.runtime_schema_introspection",
         (
-            if described_count > 0 && good_desc_count == described_count {
+            if all_caps_described && good_desc_count == total_caps {
                 "pass"
             } else {
                 "fail"
             },
-            format!("{good_desc_count}/{described_count} concise single-line descriptions"),
+            format!("{good_desc_count}/{total_caps} concise single-line descriptions"),
         ),
     );
     check_outcomes.insert("d4.typed_failure_diagnostics", (if bad_jsonrpc_rejected && bad_token_rejected { "pass" } else { "fail" }, format!("bad_jsonrpc_rejected={bad_jsonrpc_rejected}, bad_token_rejected={bad_token_rejected}")));
@@ -1536,11 +1540,9 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             }));
         }
 
-        let score = if max_app == 0 {
-            10
-        } else {
-            (10 * earned + (max_app / 2)) / max_app
-        };
+        let score = (10 * earned + (max_app / 2))
+            .checked_div(max_app)
+            .unwrap_or(10);
         dim_scores.insert(dim_id.clone(), score);
         total_score += score;
         dimensions_map.insert(
@@ -1559,7 +1561,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         "fail"
     };
     let hi_2 = if opts.ci_wired { "pass" } else { "fail" };
-    let hi_3 = "pass";
+    let hi_3 = if external_harness_used {
+        "fail"
+    } else {
+        "pass"
+    };
     let hi_4 = if !has_gui_cap {
         "not_applicable"
     } else if ui_tree_measured && capture_redacted_before_crop {
@@ -1600,6 +1606,9 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     if hi_2 != "pass" {
         disqualifiers.push("HI-2: CI conformance gate not wired".to_string());
     }
+    if hi_3 != "pass" {
+        disqualifiers.push("HI-3: external browser/OS harness used in audit".to_string());
+    }
     if hi_4 == "fail" {
         disqualifiers.push("HI-4: pure-AXP GUI/UI/UX audit not verified".to_string());
     }
@@ -1629,12 +1638,20 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         all_invariants_pass && disqualifiers.is_empty(),
     );
 
-    let verification_status = sa
-        .and_then(|s| s.verification_status.clone())
-        .unwrap_or_else(|| "self_assessed".to_string());
+    let claimed_verified = sa
+        .and_then(|s| s.verification_status.as_deref())
+        .is_some_and(|s| s == "verified");
+    let provenance_opt = sa.and_then(|s| s.provenance.as_ref());
+    let provenance_valid = provenance_opt.is_some_and(has_valid_provenance);
+    let verification_status =
+        if claimed_verified && provenance_valid && opts.conformance_passed && opts.ci_wired {
+            "verified".to_string()
+        } else {
+            "self_assessed".to_string()
+        };
     let mut verification_obj = json!({ "status": verification_status });
-    if let Some(prov) = sa.and_then(|s| s.provenance.clone()) {
-        verification_obj["provenance"] = prov;
+    if let Some(prov) = provenance_opt {
+        verification_obj["provenance"] = prov.clone();
     }
 
     let mut friction_obj = json!({
@@ -1909,6 +1926,46 @@ pub fn build_profile_from_audit_report(
     Ok(profile)
 }
 
+fn evaluate_no_stubs_verified(
+    stub_count: Option<u64>,
+    scenarios_run: u64,
+    scenarios_passed: u64,
+    described_count: usize,
+    total_caps: usize,
+) -> bool {
+    stub_count == Some(0)
+        && scenarios_run >= 3
+        && scenarios_passed == scenarios_run
+        && total_caps > 0
+        && described_count == total_caps
+}
+
+fn has_valid_provenance(prov: &Value) -> bool {
+    let Some(obj) = prov.as_object() else {
+        return false;
+    };
+    let non_empty = |k: &str| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    };
+    let sha_ok = obj
+        .get("commit_sha")
+        .and_then(Value::as_str)
+        .is_some_and(|s| {
+            (s.len() == 40 || s.len() == 64)
+                && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    let sig_ok = obj
+        .get("signature_digest")
+        .and_then(Value::as_str)
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .is_some_and(|h| {
+            h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    non_empty("issuer") && non_empty("workflow") && non_empty("run_id") && sha_ok && sig_ok
+}
+
 fn hex_sha256(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -1928,21 +1985,19 @@ fn count_inline_base64(v: &Value) -> u64 {
             for (k, val) in map {
                 let kl = k.to_ascii_lowercase();
                 if let Some(s) = val.as_str() {
-                    if s.starts_with("data:image/")
+                    let is_data_uri = s.starts_with("data:image/")
                         || s.starts_with("data:audio/")
                         || s.starts_with("data:video/")
-                        || s.starts_with("data:application/octet-stream")
-                    {
-                        n += 1;
-                    } else if (kl.contains("base64")
+                        || s.starts_with("data:application/octet-stream");
+                    let is_media_b64 = (kl.contains("base64")
                         || kl.ends_with("_b64")
                         || kl == "media"
                         || kl == "image"
                         || kl == "audio"
                         || kl == "video")
                         && s.len() >= 128
-                        && is_likely_base64(s)
-                    {
+                        && is_likely_base64(s);
+                    if is_data_uri || is_media_b64 {
                         n += 1;
                     }
                 } else {
@@ -2068,5 +2123,34 @@ mod tests {
         let t = make_ticket("discovery", "high", "GET /", "200", "500", None);
         assert!(t.get("id").is_none());
         assert_eq!(t["severity"], "high");
+    }
+
+    #[test]
+    fn no_stubs_verification_rejects_omitted_stub_count_and_partial_enumeration() {
+        assert!(!evaluate_no_stubs_verified(None, 3, 3, 10, 10));
+        assert!(!evaluate_no_stubs_verified(Some(1), 3, 3, 10, 10));
+        assert!(!evaluate_no_stubs_verified(Some(0), 2, 2, 10, 10));
+        assert!(!evaluate_no_stubs_verified(Some(0), 3, 2, 10, 10));
+        assert!(!evaluate_no_stubs_verified(Some(0), 3, 3, 64, 517));
+        assert!(evaluate_no_stubs_verified(Some(0), 3, 3, 517, 517));
+    }
+
+    #[test]
+    fn provenance_validator_requires_all_signed_ci_fields() {
+        assert!(!has_valid_provenance(&json!({})));
+        assert!(!has_valid_provenance(&json!({
+            "issuer": "https://token.actions.githubusercontent.com",
+            "workflow": "ci.yml",
+            "run_id": "123",
+            "commit_sha": "not-a-sha",
+            "signature_digest": format!("sha256:{}", "a".repeat(64))
+        })));
+        assert!(has_valid_provenance(&json!({
+            "issuer": "https://token.actions.githubusercontent.com",
+            "workflow": "ci.yml",
+            "run_id": "123",
+            "commit_sha": "a".repeat(40),
+            "signature_digest": format!("sha256:{}", "b".repeat(64))
+        })));
     }
 }

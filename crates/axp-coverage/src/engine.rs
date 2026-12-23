@@ -56,10 +56,12 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
     let mut discovered_caps = BTreeSet::new();
 
     for mut op in input.operations {
-        discovered_ids.insert(op.id.clone());
-        for cap in &op.axp_capabilities {
-            discovered_caps.insert(cap.clone());
-        }
+        let is_confirmed = matches!(
+            op.confidence,
+            EvidenceConfidence::Confirmed | EvidenceConfidence::StructurallyConfirmed
+        );
+        let has_axp = !op.axp_capabilities.is_empty();
+
         let matched = policy.resolve_operation(&op.id);
         let (eff_policy, policy_match, policy_reason) = match matched {
             Some(m) => (rule_to_effective(m.policy), Some(m.pattern), m.reason),
@@ -69,11 +71,22 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
             },
         };
 
-        let is_confirmed = matches!(
-            op.confidence,
-            EvidenceConfidence::Confirmed | EvidenceConfidence::StructurallyConfirmed
-        );
-        let has_axp = !op.axp_capabilities.is_empty();
+        // Registration-only `Candidate` ops without a resolved domain handler MUST NOT
+        // clear `expected_inventory` `missing` status (COVERAGE.md §3/§5, ANAS §12.2).
+        if op.confidence != EvidenceConfidence::Candidate || !op.domain_handlers.is_empty() {
+            discovered_ids.insert(op.id.clone());
+        }
+        if is_confirmed
+            && has_axp
+            && !matches!(
+                eff_policy,
+                EffectivePolicy::HumanOnly | EffectivePolicy::Internal
+            )
+        {
+            for cap in &op.axp_capabilities {
+                discovered_caps.insert(cap.clone());
+            }
+        }
 
         if op.confidence == EvidenceConfidence::Declared && has_axp {
             declared_only_count += 1;
@@ -669,5 +682,60 @@ reason = "Destructive delete requires approval"
             .find(|o| o.id == "items.delete")
             .unwrap();
         assert_eq!(delete_op.status, OperationStatus::Restricted);
+    }
+
+    #[test]
+    fn registration_only_candidate_does_not_clear_expected_inventory_missing() {
+        let policy = ExposurePolicy::default();
+        let report = evaluate_coverage(
+            EvaluationInput {
+                app: AppInfo {
+                    org: "axp-foundation".into(),
+                    name: "demo".into(),
+                    commit_sha: None,
+                    dirty: false,
+                    version: None,
+                },
+                analyzer: AnalyzerInfo {
+                    name: "axp-coverage".into(),
+                    version: "0.1.0".into(),
+                    mode: AnalysisMode::Auto,
+                    incremental: false,
+                    fail_on_policy_violation: true,
+                    languages: vec!["rust".into()],
+                    detectors: vec!["axp_registrations".into(), "expected_inventory".into()],
+                },
+                policy_path: None,
+                generated_at: "2026-12-23T00:00:00Z".into(),
+                operations: vec![DiscoveredOperation {
+                    id: "demo.items.stub".into(),
+                    module: "items".into(),
+                    app_entry_points: vec![],
+                    domain_handlers: vec![],
+                    axp_capabilities: vec!["demo.items.stub".into()],
+                    has_schema: true,
+                    is_partial: false,
+                    confidence: EvidenceConfidence::Candidate,
+                    manifest_policy: None,
+                }],
+                reachable_symbols: None,
+                state_counts: (0, 0),
+                include_internal: false,
+                diff: None,
+                expected_operations: vec![ExpectedOperation {
+                    id: "demo.items.stub".into(),
+                    module: "items".into(),
+                    policy: None,
+                    reason: None,
+                }],
+                expected_inventory_path: Some("inventories/items.toml".into()),
+            },
+            &policy,
+        );
+
+        assert_eq!(report.summary.counts.covered, 0);
+        assert_eq!(report.summary.counts.uncovered, 1);
+        assert_eq!(report.summary.counts.missing, 1);
+        assert_eq!(report.summary.target_coverage_pct, Some(0.0));
     }
 }

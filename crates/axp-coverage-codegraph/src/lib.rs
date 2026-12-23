@@ -362,9 +362,16 @@ pub fn analyze_repository(
     // Resolve placeholder `ui.action:<variant>` bindings to the discovered `ui_cap_name`
     // and index by target domain handler name for O(1) lookup.
     let mut handler_to_axp: BTreeMap<String, Vec<AxpHandlerBinding>> = BTreeMap::new();
+    let mut cap_to_domain_handlers: BTreeMap<String, Vec<SourceLocation>> = BTreeMap::new();
     for mut b in axp_bindings {
         if let Some(action) = b.cap_id.strip_prefix("ui.action:") {
             b.cap_id = format!("{ui_cap_name}:{action}");
+        }
+        if let Some(dfn) = domain_fns.get(&b.target_handler) {
+            cap_to_domain_handlers
+                .entry(b.cap_id.clone())
+                .or_default()
+                .push(dfn.location.clone());
         }
         handler_to_axp
             .entry(b.target_handler.clone())
@@ -570,20 +577,31 @@ pub fn analyze_repository(
     }
 
     // 4b. Directly registered AXP capabilities not already present by `op.id`.
+    // Per COVERAGE.md §3/§5 and ANAS §12.2, a bare capability registration without a
+    // resolved domain handler link MUST NOT receive `StructurallyConfirmed` credit.
     let app_dot_prefix = format!("{app_name}.");
     for (cap_id, loc, has_schema) in resolved_registrations {
         let module = module_from_cap_id(&cap_id, &app_dot_prefix);
+        let resolved_handlers = cap_to_domain_handlers
+            .get(&cap_id)
+            .cloned()
+            .unwrap_or_default();
+        let confidence = if resolved_handlers.is_empty() {
+            EvidenceConfidence::Candidate
+        } else {
+            EvidenceConfidence::StructurallyConfirmed
+        };
         ops_map
             .entry(cap_id.clone())
             .or_insert_with(|| DiscoveredOperation {
                 id: cap_id.clone(),
                 module,
                 app_entry_points: vec![loc],
-                domain_handlers: Vec::new(),
+                domain_handlers: resolved_handlers,
                 axp_capabilities: vec![cap_id],
                 has_schema,
                 is_partial: false,
-                confidence: EvidenceConfidence::StructurallyConfirmed,
+                confidence,
                 manifest_policy: None,
             });
     }
@@ -2130,8 +2148,9 @@ pub fn register(builder: &mut Builder) {
             .find(|o| o.id == "myapp.items.list")
             .expect("list op discovered");
         assert_eq!(list.module, "items");
-        assert_eq!(list.confidence, EvidenceConfidence::StructurallyConfirmed);
-        assert_eq!(list.axp_capabilities, vec!["myapp.items.list"]);
+        assert_eq!(list.confidence, EvidenceConfidence::Candidate);
+        assert_eq!(list.status, axp_coverage::OperationStatus::Uncovered);
+        assert!(list.domain_handlers.is_empty());
         assert!(
             list.app_entry_points
                 .iter()
@@ -2144,8 +2163,9 @@ pub fn register(builder: &mut Builder) {
             .find(|o| o.id == "myapp.items.create")
             .expect("create op discovered");
         assert_eq!(create.module, "items");
-        assert_eq!(create.confidence, EvidenceConfidence::StructurallyConfirmed);
-        assert_eq!(create.axp_capabilities, vec!["myapp.items.create"]);
+        assert_eq!(create.confidence, EvidenceConfidence::Candidate);
+        assert_eq!(create.status, axp_coverage::OperationStatus::Uncovered);
+        assert!(create.domain_handlers.is_empty());
         assert!(
             create
                 .app_entry_points

@@ -43,6 +43,7 @@ An app earns the highest tier whose minimum score, area floors, and required rul
 - [`spec/coverage/COVERAGE.md`](./spec/coverage/COVERAGE.md): Optional AXP Coverage 1.0 specification (independent of certification)
 - [`spec/coverage/coverage-report.schema.json`](./spec/coverage/coverage-report.schema.json): JSON schema for AXP Coverage reports
 - [`spec/coverage/exposure-policy.schema.json`](./spec/coverage/exposure-policy.schema.json): JSON schema for `axp-coverage.toml` exposure policies
+- [`spec/anas/ANAS.md`](./spec/anas/ANAS.md): AXP Native Application Standard (ANAS) — implementation standard for designing, building, verifying, and migrating real AXP Native applications (complements Platinum and Coverage; confers no badge)
 - [`badges/README.md`](./badges/README.md): All 20 static SVGs (`lustre`, `compact` light/dark, `seals`) and hosted badge contract
 - [`badges/hosted/README.md`](./badges/hosted/README.md): Hosted endpoint contract v1 (`badges.axp.dev`), reference resolver, and offline tests
 
