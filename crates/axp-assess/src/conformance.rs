@@ -93,20 +93,6 @@ pub fn run_pinned_conformance(
         .map_err(|e| format!("read conformance binary {}: {e}", conformance_bin.display()))?;
     let runner_sha256 = format!("sha256:{}", hex_encode(&Sha256::digest(&bin_bytes)));
 
-    // Propagate negotiated workspace resource if present; fall back to caller workspace.
-    let effective_ws = negotiated_resources
-        .iter()
-        .find(|r| r.kind == "workspace")
-        .map(|r| r.id.as_str())
-        .unwrap_or(workspace);
-    let ws_dir = if Path::new(effective_ws).is_dir() {
-        effective_ws.to_string()
-    } else {
-        let tmp = std::env::temp_dir().join(format!("axp-conf-ws-{}", std::process::id()));
-        let _ = fs::create_dir_all(&tmp);
-        tmp.display().to_string()
-    };
-
     // If the candidate serves over `unix://`, spin up an ephemeral loopback TCP->Unix bridge
     // so `axp-conformance` (HTTP-only client) can test Unix-socket candidates without `socat`.
     #[cfg(unix)]
@@ -119,21 +105,43 @@ pub fn run_pinned_conformance(
     #[cfg(not(unix))]
     let target_url = endpoint.to_string();
 
-    let mut invoked_args = vec![
-        "--url".to_string(),
-        endpoint.to_string(),
-        "--workspace".to_string(),
-        ws_dir.clone(),
-        "--timeout-secs".to_string(),
-        timeout_secs.to_string(),
-    ];
+    let mut invoked_args = vec!["--url".to_string(), endpoint.to_string()];
     let mut cmd = Command::new(conformance_bin);
-    cmd.arg("--url")
-        .arg(&target_url)
-        .arg("--workspace")
-        .arg(&ws_dir)
-        .arg("--timeout-secs")
-        .arg(timeout_secs.to_string());
+    cmd.arg("--url").arg(&target_url);
+
+    // Propagate exact negotiated AXP 1.0 resources (`--no-resources`, `--resource <kind>:<id>`,
+    // or `--workspace <dir>`) instead of unconditionally forcing a workspace resource.
+    if negotiated_resources.is_empty() {
+        invoked_args.push("--no-resources".to_string());
+        cmd.arg("--no-resources");
+    } else {
+        for r in negotiated_resources {
+            if r.kind == "workspace" {
+                let effective_ws = if Path::new(&r.id).is_dir() {
+                    r.id.clone()
+                } else if Path::new(workspace).is_dir() {
+                    workspace.to_string()
+                } else {
+                    let tmp =
+                        std::env::temp_dir().join(format!("axp-conf-ws-{}", std::process::id()));
+                    let _ = fs::create_dir_all(&tmp);
+                    tmp.display().to_string()
+                };
+                invoked_args.push("--workspace".to_string());
+                invoked_args.push(effective_ws.clone());
+                cmd.arg("--workspace").arg(&effective_ws);
+            } else {
+                let spec = format!("{}:{}", r.kind, r.id);
+                invoked_args.push("--resource".to_string());
+                invoked_args.push(spec.clone());
+                cmd.arg("--resource").arg(&spec);
+            }
+        }
+    }
+
+    invoked_args.push("--timeout-secs".to_string());
+    invoked_args.push(timeout_secs.to_string());
+    cmd.arg("--timeout-secs").arg(timeout_secs.to_string());
     if let Some(tok) = token {
         cmd.arg("--token").arg(tok);
     }
@@ -465,6 +473,60 @@ mod tests {
         let mut failed_ci = good_ci;
         failed_ci.conformance_job_passed = false;
         assert!(validate_ci_evidence(&failed_ci, &sha, None, 0).is_err());
+    }
+
+    #[test]
+    fn pinned_conformance_propagates_no_resources_and_typed_resources() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script =
+                std::env::temp_dir().join(format!("axp-fake-conf-args-{}.sh", std::process::id()));
+            fs::write(&script, "#!/bin/sh\necho \"$@\"\nexit 0\n").unwrap();
+            let mut perms = fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&script, perms).unwrap();
+
+            let ev_rf = run_pinned_conformance(
+                &script,
+                "http://127.0.0.1:19999",
+                "/tmp",
+                &[],
+                &["--no-tools".to_string()],
+                None,
+                "a".repeat(40).as_str(),
+                5,
+            )
+            .unwrap();
+            assert!(ev_rf.invoked_args.contains(&"--no-resources".to_string()));
+            assert!(!ev_rf.invoked_args.contains(&"--workspace".to_string()));
+            assert_eq!(ev_rf.tool_coverage, "protocol_only_no_tools");
+
+            let ev_typed = run_pinned_conformance(
+                &script,
+                "http://127.0.0.1:19999",
+                "/tmp",
+                &[SessionResource {
+                    kind: "project".to_string(),
+                    id: "calibr-demo".to_string(),
+                }],
+                &[],
+                None,
+                "a".repeat(40).as_str(),
+                5,
+            )
+            .unwrap();
+            assert!(ev_typed.invoked_args.contains(&"--resource".to_string()));
+            assert!(
+                ev_typed
+                    .invoked_args
+                    .contains(&"project:calibr-demo".to_string())
+            );
+            assert!(!ev_typed.invoked_args.contains(&"--workspace".to_string()));
+            assert_eq!(ev_typed.tool_coverage, "with_application_tools");
+
+            let _ = fs::remove_file(&script);
+        }
     }
 
     #[test]

@@ -11,17 +11,18 @@
       "enforcement": "crates/axp-assess/src/conformance.rs",
       "evidence": "ConformanceEvidence (runner_sha256, candidate_commit_sha, exit_code=0, output_sha256) or direct --conformance-bin execution",
       "positive_tests": [
-        "conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs"
+        "conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs",
+        "conformance::tests::pinned_conformance_propagates_no_resources_and_typed_resources"
       ],
       "negative_tests": [
         "conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs"
       ],
       "ci_job": "rust",
       "status": "partial",
-      "remaining_work": "Legacy --conformance-passed CLI boolean still accepted for local dev convenience; strict E3 CI runs must supply --conformance-bin or bound --conformance-evidence",
+      "remaining_work": "Owner ratification required before removing legacy --conformance-passed local-dev flag (upstream axp-conformance --no-resources/--resource fixed in ml-rust/axp@544996e).",
       "verification_level": "V3",
       "behavioural_defect_fixture": "Tampered/wrong-commit/unsigned ConformanceEvidence rejected even when --conformance-passed=true",
-      "upstream_dependency": "Upstream ml-rust/axp axp-conformance hardcodes workspace resource (blocks calibr & gliderun)"
+      "upstream_dependency": null
     },
     {
       "id": "HI-2",
