@@ -145,6 +145,7 @@ struct RawRegistration {
     arg: String,
     location: SourceLocation,
     has_schema: bool,
+    target_handler: Option<String>,
 }
 
 #[derive(Default)]
@@ -346,11 +347,12 @@ pub fn analyze_repository(
         }
     }
 
-    let mut resolved_registrations: Vec<(String, SourceLocation, bool)> = Vec::new();
+    let mut resolved_registrations: Vec<(String, SourceLocation, bool, Option<String>)> =
+        Vec::new();
     for reg in raw_registrations {
         if let Some(cap_id) = resolve_registration_arg(&reg.arg, &workspace_consts) {
             registered_caps.insert(cap_id.clone());
-            resolved_registrations.push((cap_id, reg.location, reg.has_schema));
+            resolved_registrations.push((cap_id, reg.location, reg.has_schema, reg.target_handler));
         }
     }
     if !resolved_registrations.is_empty() {
@@ -580,12 +582,18 @@ pub fn analyze_repository(
     // Per COVERAGE.md §3/§5 and ANAS §12.2, a bare capability registration without a
     // resolved domain handler link MUST NOT receive `StructurallyConfirmed` credit.
     let app_dot_prefix = format!("{app_name}.");
-    for (cap_id, loc, has_schema) in resolved_registrations {
+    for (cap_id, loc, has_schema, target_handler) in resolved_registrations {
         let module = module_from_cap_id(&cap_id, &app_dot_prefix);
-        let resolved_handlers = cap_to_domain_handlers
+        let mut resolved_handlers = cap_to_domain_handlers
             .get(&cap_id)
             .cloned()
             .unwrap_or_default();
+        if resolved_handlers.is_empty()
+            && let Some(handler_name) = target_handler.as_deref()
+            && let Some(dfn) = domain_fns.get(handler_name)
+        {
+            resolved_handlers.push(dfn.location.clone());
+        }
         let confidence = if resolved_handlers.is_empty() {
             EvidenceConfidence::Candidate
         } else {
@@ -1826,6 +1834,66 @@ fn scan_name_field_arg(code: &str) -> Option<String> {
     None
 }
 
+/// Scan up to 20 lines inside a `.capability_with_meta(...)` / `.capability(...)` call
+/// for an invoked handler function (e.g. `handle_open(&state, params)`).
+fn scan_registration_handler_target(lines: &[(u32, &str)], start_idx: usize) -> Option<String> {
+    const IGNORED_HELPERS: &[&str] = &[
+        "capability_with_meta",
+        "capability",
+        "register_capability",
+        "json",
+        "clone",
+        "pin",
+        "Some",
+        "None",
+        "Ok",
+        "Err",
+        "vec",
+        "format",
+        "mutating_ann",
+        "read_only_ann",
+        "destructive_ann",
+        "to_owned",
+        "to_string",
+        "into",
+    ];
+    let end = (start_idx + 20).min(lines.len());
+    let mut paren_depth: i32 = 0;
+    let mut started = false;
+    let mut preferred: Option<String> = None;
+    let mut fallback: Option<String> = None;
+
+    for &(_, raw_line) in &lines[start_idx..end] {
+        let code = raw_line.split("//").next().unwrap_or(raw_line);
+        for ch in code.chars() {
+            if ch == '(' {
+                paren_depth += 1;
+                started = true;
+            } else if ch == ')' {
+                paren_depth -= 1;
+            }
+        }
+        for callee in extract_called_identifiers(code) {
+            if IGNORED_HELPERS.contains(&callee.as_str())
+                || IGNORED_STATE_METHODS.contains(&callee.as_str())
+            {
+                continue;
+            }
+            if callee.starts_with("handle_") || callee.ends_with("_handler") {
+                preferred = Some(callee);
+                break;
+            }
+            if fallback.is_none() {
+                fallback = Some(callee);
+            }
+        }
+        if preferred.is_some() || (started && paren_depth <= 0) {
+            break;
+        }
+    }
+    preferred.or(fallback)
+}
+
 fn scan_rust_registrations(src: &str, rel: &str, out: &mut Vec<RawRegistration>) {
     let lines = rust_non_test_lines(src);
     let call_patterns: &[(&str, &str, bool)] = &[
@@ -1865,6 +1933,7 @@ fn scan_rust_registrations(src: &str, rel: &str, out: &mut Vec<RawRegistration>)
                 if let Some((arg, trailing)) = arg_opt {
                     let t = trailing.trim_start();
                     if t.is_empty() || t.starts_with(',') || t.starts_with(')') {
+                        let target_handler = scan_registration_handler_target(&lines, idx);
                         out.push(RawRegistration {
                             arg,
                             location: SourceLocation {
@@ -1873,6 +1942,7 @@ fn scan_rust_registrations(src: &str, rel: &str, out: &mut Vec<RawRegistration>)
                                 line: line_no,
                             },
                             has_schema,
+                            target_handler,
                         });
                     }
                 }
@@ -1894,6 +1964,7 @@ fn scan_rust_registrations(src: &str, rel: &str, out: &mut Vec<RawRegistration>)
                         line: line_no,
                     },
                     has_schema: true,
+                    target_handler: None,
                 });
             }
             if delta > 0 {
@@ -1914,6 +1985,7 @@ fn scan_rust_registrations(src: &str, rel: &str, out: &mut Vec<RawRegistration>)
                         line: line_no,
                     },
                     has_schema: true,
+                    target_handler: None,
                 });
             }
             *depth += delta;
@@ -2112,12 +2184,23 @@ pub(crate) const MYAPP_ITEMS_CREATE: &str =
         .expect("write caps.rs");
 
         fs::write(
+            src_dir.join("handlers.rs"),
+            r#"
+pub fn handle_items_list(_params: &str) {}
+"#,
+        )
+        .expect("write handlers.rs");
+
+        fs::write(
             src_dir.join("server.rs"),
             r#"
 use crate::caps::{MYAPP_ITEMS_CREATE, MYAPP_ITEMS_LIST};
+use crate::handlers::handle_items_list;
 
 pub fn register(builder: &mut Builder) {
-    builder.capability_with_meta(MYAPP_ITEMS_LIST, meta, handler);
+    builder.capability_with_meta(MYAPP_ITEMS_LIST, meta, |params| {
+        handle_items_list(params)
+    });
     let _spec = CapSpec {
         name: MYAPP_ITEMS_CREATE,
         description: "create item",
@@ -2148,9 +2231,13 @@ pub fn register(builder: &mut Builder) {
             .find(|o| o.id == "myapp.items.list")
             .expect("list op discovered");
         assert_eq!(list.module, "items");
-        assert_eq!(list.confidence, EvidenceConfidence::Candidate);
-        assert_eq!(list.status, axp_coverage::OperationStatus::Uncovered);
-        assert!(list.domain_handlers.is_empty());
+        assert_eq!(list.confidence, EvidenceConfidence::StructurallyConfirmed);
+        assert_eq!(list.status, axp_coverage::OperationStatus::Covered);
+        assert!(
+            list.domain_handlers
+                .iter()
+                .any(|l| l.file == "src/handlers.rs" && l.symbol == "handle_items_list")
+        );
         assert!(
             list.app_entry_points
                 .iter()

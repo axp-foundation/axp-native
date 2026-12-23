@@ -29,6 +29,7 @@ pub struct TestOptions {
     pub grants: Vec<String>,
     pub manifest_path: Option<PathBuf>,
     pub self_audit_path: Option<PathBuf>,
+    pub repo_path: Option<PathBuf>,
 }
 
 /// Optional 2-session Blind Agent + Independent Checker evidence file (`--self-audit`).
@@ -67,6 +68,7 @@ pub struct SelfAuditTrace {
     pub co_driving_verified: Option<bool>,
     pub enforced_by: Option<String>,
     pub external_harness_used: Option<bool>,
+    pub exercised_capabilities: Option<Vec<String>>,
     pub verification_status: Option<String>,
     pub valid_until: Option<String>,
     pub provenance: Option<Value>,
@@ -617,6 +619,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut cap_names: Vec<String> = Vec::new();
     let mut read_only_probe_caps: Vec<String> = Vec::new();
     let mut dry_run_probe_caps: Vec<String> = Vec::new();
+    let mut strict_schema_probe_cap: Option<String> = None;
     let mut tool_calls_by_capability: BTreeMap<String, u64> = BTreeMap::new();
 
     for entry in &cap_entries {
@@ -670,6 +673,9 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             if let Some(s) = schema {
                 if s.get("additionalProperties") == Some(&json!(false)) {
                     strict_schema_count += 1;
+                    if strict_schema_probe_cap.is_none() {
+                        strict_schema_probe_cap = Some(name.to_string());
+                    }
                 }
                 if let Some(props) = s.get("properties").and_then(Value::as_object) {
                     if props.contains_key("dry_run") {
@@ -744,6 +750,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut presence_ok = false;
     let mut state_read_batch_ok = false;
     let mut sse_subscribe_ok = false;
+    let mut ui_tree_degenerate = false;
 
     if has_state {
         let (_, list_body) = client.rpc_call(
@@ -798,6 +805,21 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     let val = res.get("value").unwrap_or(res);
                     presence_ok = val.get("actor").and_then(Value::as_str).is_some()
                         && val.get("busy").and_then(Value::as_bool).is_some();
+                }
+                if uri.contains("/ui") {
+                    let val = res.get("value").unwrap_or(res);
+                    let (total_boxes, nonzero_boxes) = inspect_ui_tree_bounds(val);
+                    if total_boxes > 0 && nonzero_boxes == 0 {
+                        ui_tree_degenerate = true;
+                        tickets.push(make_ticket(
+                            "ui_tree",
+                            "blocking",
+                            &format!("state.read {uri}"),
+                            "non-zero measured bounding boxes",
+                            &format!("all {total_boxes} UI bounding boxes are zero-area"),
+                            None,
+                        ));
+                    }
                 }
             }
         }
@@ -993,6 +1015,39 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         "1.0",
     )?;
     let bad_jsonrpc_rejected = bad_ver_st >= 400 || bad_ver_body.get("error").is_some();
+    let mut strict_schema_enforced = true;
+    if has_execution
+        && let Some(ref probe_cap) = strict_schema_probe_cap
+        && let Ok((_, strict_body)) = client.rpc_call(
+            "job.run",
+            json!({
+                "capability": probe_cap,
+                "input": { "__axp_assess_unexpected_field__": true },
+                "wait_ms": 2000
+            }),
+            Some(&cap_token),
+            Some(&session_id),
+            "2.0",
+        )
+    {
+        let rpc_err = strict_body.get("error").is_some();
+        let job_failed = strict_body
+            .get("result")
+            .and_then(|r| r.get("status").or_else(|| r.get("job_status")))
+            .and_then(Value::as_str)
+            .is_some_and(|st| st == "failed");
+        if !rpc_err && !job_failed {
+            strict_schema_enforced = false;
+            tickets.push(make_ticket(
+                "security",
+                "high",
+                &format!("job.run {probe_cap} with unknown field __axp_assess_unexpected_field__"),
+                "request rejected under additionalProperties: false",
+                "server accepted unknown input property",
+                None,
+            ));
+        }
+    }
 
     let (bad_tok_st, bad_tok_body) = client.rpc_call(
         "axp.index",
@@ -1030,15 +1085,42 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stub_count_opt = sa.and_then(|s| s.stub_count);
     let stub_count = stub_count_opt.unwrap_or(0);
     let all_caps_described = total_caps > 0 && described_count == total_caps;
-    let no_stubs_verified = evaluate_no_stubs_verified(
+    let mut no_stubs_verified = evaluate_no_stubs_verified(
         stub_count_opt,
         scenarios_run,
         scenarios_passed,
         described_count,
         total_caps,
     );
+    let exercised_set: Option<std::collections::BTreeSet<&str>> = sa
+        .and_then(|s| s.exercised_capabilities.as_ref())
+        .map(|list| list.iter().map(String::as_str).collect());
+    let (exercised_in_index, unknown_exercised) = match &exercised_set {
+        Some(set) => {
+            let cap_set: std::collections::BTreeSet<&str> =
+                cap_names.iter().map(String::as_str).collect();
+            let valid = set.iter().filter(|c| cap_set.contains(*c)).count();
+            let unknown = set.len().saturating_sub(valid);
+            (Some(valid), unknown)
+        }
+        None => (None, 0),
+    };
+    if let Some(valid_count) = exercised_in_index
+        && (valid_count == 0 || unknown_exercised > 0)
+    {
+        no_stubs_verified = false;
+        tickets.push(make_ticket(
+            "self_audit",
+            "blocking",
+            "compare self-audit exercised_capabilities against live axp.index",
+            "non-empty subset of live advertised capabilities",
+            &format!("exercised_in_index={valid_count}, unknown_exercised={unknown_exercised}"),
+            None,
+        ));
+    }
     let external_harness_used = sa.and_then(|s| s.external_harness_used).unwrap_or(false);
-    let ui_tree_measured = sa.and_then(|s| s.ui_tree_measured).unwrap_or(false);
+    let ui_tree_measured =
+        !ui_tree_degenerate && sa.and_then(|s| s.ui_tree_measured).unwrap_or(false);
     let capture_redacted_before_crop = sa
         .and_then(|s| s.capture_redacted_before_crop)
         .unwrap_or(false);
@@ -1537,8 +1619,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d9.strict_request_validation",
         (
-            if bad_jsonrpc_rejected { "pass" } else { "fail" },
-            format!("jsonrpc 1.0 rejected={bad_jsonrpc_rejected}"),
+            if bad_jsonrpc_rejected && strict_schema_enforced {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!(
+                "jsonrpc 1.0 rejected={bad_jsonrpc_rejected}, unknown_field_rejected={strict_schema_enforced}"
+            ),
         ),
     );
     check_outcomes.insert(
@@ -1679,7 +1767,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     } else {
         "fail"
     };
-    let hi_2 = if opts.ci_wired { "pass" } else { "fail" };
+    let (ci_wired_effective, ci_evidence) = match &opts.repo_path {
+        Some(repo_root) => verify_ci_conformance_workflow(repo_root),
+        None => (
+            opts.ci_wired,
+            format!("ci_wired={} (CLI attestation)", opts.ci_wired),
+        ),
+    };
+    let hi_2 = if ci_wired_effective { "pass" } else { "fail" };
     let hi_3 = if external_harness_used {
         "fail"
     } else {
@@ -1763,7 +1858,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let provenance_opt = sa.and_then(|s| s.provenance.as_ref());
     let provenance_valid = provenance_opt.is_some_and(has_valid_provenance);
     let verification_status =
-        if claimed_verified && provenance_valid && opts.conformance_passed && opts.ci_wired {
+        if claimed_verified && provenance_valid && opts.conformance_passed && ci_wired_effective {
             "verified".to_string()
         } else {
             "self_assessed".to_string()
@@ -1827,11 +1922,20 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         },
         "platinum_invariants": {
             "axp_conformance_pass": { "status": hi_1, "evidence": format!("conformance_passed={}", opts.conformance_passed) },
-            "ci_conformance_wired": { "status": hi_2, "evidence": format!("ci_wired={}", opts.ci_wired) },
+            "ci_conformance_wired": { "status": hi_2, "evidence": ci_evidence },
             "zero_external_harness": { "status": hi_3, "evidence": "pure AXP 1.0.0 probes with zero external browser/OS harness" },
             "pure_axp_gui_ux_audit": { "status": hi_4, "evidence": format!("ui_tree_measured={ui_tree_measured}, capture_redacted_before_crop={capture_redacted_before_crop}") },
             "no_inline_base64_media": { "status": hi_5, "evidence": format!("digest_verified={digest_verified}, byte_range_verified={byte_range_verified}, inline_base64_violations={inline_base64_violations}") },
-            "no_noop_stubs": { "status": hi_6, "evidence": format!("no_stubs_verified={no_stubs_verified}, stub_count={stub_count}") },
+            "no_noop_stubs": {
+                "status": hi_6,
+                "evidence": match exercised_in_index {
+                    Some(n) => format!(
+                        "no_stubs_verified={no_stubs_verified}, stub_count={stub_count}, exercised={n}/{total_caps} ({:.1}%), unknown_exercised={unknown_exercised}",
+                        if total_caps > 0 { (n as f64 * 100.0) / (total_caps as f64) } else { 0.0 }
+                    ),
+                    None => format!("no_stubs_verified={no_stubs_verified}, stub_count={stub_count}, exercised=unreported/{total_caps}"),
+                },
+            },
             "unified_state_coherence": { "status": hi_7, "evidence": format!("unified_state_verified={unified_state_verified}") },
             "blind_agent_self_audit_pass": { "status": hi_8, "evidence": format!("scenarios={scenarios_passed}/{scenarios_run}, schema_errors={schema_errors}") },
         },
@@ -2132,6 +2236,114 @@ fn compute_total_score_over_applicable(dim_results: &[(u64, bool)]) -> u64 {
         .unwrap_or(0)
 }
 
+/// Inspect a live `state://*/ui*` JSON payload and count `(total_boxes, nonzero_boxes)`
+/// so degenerate all-zero bounding boxes fail `HI-4` even if self-attested.
+fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize) {
+    let mut total = 0usize;
+    let mut nonzero = 0usize;
+    fn walk(v: &Value, total: &mut usize, nonzero: &mut usize) {
+        match v {
+            Value::Object(map) => {
+                let w = map.get("width").and_then(Value::as_f64);
+                let h = map.get("height").and_then(Value::as_f64);
+                if let (Some(wv), Some(hv)) = (w, h) {
+                    *total += 1;
+                    if wv > 0.0 && hv > 0.0 {
+                        *nonzero += 1;
+                    }
+                }
+                for key in ["bounds", "rect", "bbox"] {
+                    if let Some(arr) = map.get(key).and_then(Value::as_array)
+                        && arr.len() == 4
+                        && let (Some(wv), Some(hv)) = (arr[2].as_f64(), arr[3].as_f64())
+                    {
+                        *total += 1;
+                        if wv > 0.0 && hv > 0.0 {
+                            *nonzero += 1;
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, total, nonzero);
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    walk(item, total, nonzero);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, &mut total, &mut nonzero);
+    (total, nonzero)
+}
+
+/// Inspect `.github/workflows/*.{yml,yaml}` for a blocking `axp-conformance` CI step.
+fn verify_ci_conformance_workflow(repo_root: &std::path::Path) -> (bool, String) {
+    let wf_dir = repo_root.join(".github").join("workflows");
+    let Ok(entries) = fs::read_dir(&wf_dir) else {
+        return (
+            false,
+            format!("no workflow directory at {}", wf_dir.display()),
+        );
+    };
+    let mut found_files = Vec::new();
+    let mut warnings = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext != "yml" && ext != "yaml" {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let active_lines: Vec<&str> = content
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let has_conformance = active_lines.iter().any(|l| l.contains("axp-conformance"));
+        if !has_conformance {
+            continue;
+        }
+        let non_blocking = active_lines
+            .iter()
+            .any(|l| l.replace(' ', "") == "continue-on-error:true");
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workflow.yml")
+            .to_string();
+        if non_blocking {
+            warnings.push(format!("{name} has continue-on-error: true"));
+            continue;
+        }
+        if active_lines.iter().any(|l| l.contains("--no-tools")) {
+            warnings.push(format!("{name} runs axp-conformance with --no-tools"));
+        }
+        found_files.push(name);
+    }
+    if found_files.is_empty() {
+        let reason = if warnings.is_empty() {
+            "no blocking axp-conformance job found in .github/workflows".to_string()
+        } else {
+            warnings.join("; ")
+        };
+        (false, reason)
+    } else {
+        let mut msg = format!(
+            "verified blocking axp-conformance in {}",
+            found_files.join(", ")
+        );
+        if !warnings.is_empty() {
+            msg.push_str(&format!(" (warning: {})", warnings.join("; ")));
+        }
+        (true, msg)
+    }
+}
+
 fn extract_artifact_ref(v: &Value) -> Option<(String, String)> {
     match v {
         Value::Object(map) => {
@@ -2403,5 +2615,50 @@ mod tests {
         // Real PDF with page content stream
         let real_pdf = b"%PDF-1.4\n1 0 obj\n<< /Contents 2 0 R >>\nendobj\n2 0 obj\nstream\nBT (Hello) Tj ET\nendstream\nendobj\n%%EOF\n";
         assert!(validate_artifact_content("application/pdf", real_pdf).is_ok());
+    }
+
+    #[test]
+    fn ui_tree_bounds_inspector_detects_all_zero_degenerate_boxes() {
+        let zero_tree = json!({
+            "controls": [
+                { "id": "a", "width": 0, "height": 0 },
+                { "id": "b", "bounds": [0, 0, 0, 0] }
+            ]
+        });
+        assert_eq!(inspect_ui_tree_bounds(&zero_tree), (2, 0));
+
+        let real_tree = json!({
+            "controls": [
+                { "id": "a", "width": 120, "height": 32 },
+                { "id": "b", "bounds": [10, 20, 80, 24] }
+            ]
+        });
+        assert_eq!(inspect_ui_tree_bounds(&real_tree), (2, 2));
+    }
+
+    #[test]
+    fn ci_workflow_verifier_detects_blocking_and_non_blocking_conformance() {
+        let dir = std::env::temp_dir().join(format!("axp-ci-test-{}", std::process::id()));
+        let wf = dir.join(".github").join("workflows");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&wf).unwrap();
+
+        assert!(!verify_ci_conformance_workflow(&dir).0);
+
+        fs::write(
+            wf.join("ci.yml"),
+            "jobs:\n  conf:\n    continue-on-error: true\n    steps:\n      - run: axp-conformance --url http://127.0.0.1:7777\n",
+        )
+        .unwrap();
+        assert!(!verify_ci_conformance_workflow(&dir).0);
+
+        fs::write(
+            wf.join("ci.yml"),
+            "jobs:\n  conf:\n    steps:\n      - run: axp-conformance --url http://127.0.0.1:7777\n",
+        )
+        .unwrap();
+        let (ok, msg) = verify_ci_conformance_workflow(&dir);
+        assert!(ok, "expected ok, got {msg}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

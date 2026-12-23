@@ -73,6 +73,9 @@ enum Commands {
         /// Optional path to 2-session Blind Agent + Independent Checker trace JSON (`SelfAuditTrace`).
         #[arg(long)]
         self_audit: Option<PathBuf>,
+        /// Optional path to the target repository root for live CI workflow (`HI-2`) verification.
+        #[arg(long)]
+        repo: Option<PathBuf>,
         /// Emit schema-valid JSON audit report to stdout.
         #[arg(long)]
         json: bool,
@@ -195,6 +198,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             grants,
             manifest,
             self_audit,
+            repo,
             json,
             output,
         } => run_test(
@@ -213,6 +217,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 grants,
                 manifest_path: manifest,
                 self_audit_path: self_audit,
+                repo_path: repo,
             },
             json,
             output.as_deref(),
@@ -326,6 +331,9 @@ fn run_test(
             "Latency:           median {} ms, p95 {} ms",
             friction["median_latency_ms"], friction["p95_latency_ms"]
         );
+        if let Some(ev) = report["platinum_invariants"]["no_noop_stubs"]["evidence"].as_str() {
+            println!("Stub/exec check:   {ev}");
+        }
         println!();
         println!("{:<6} {:>6}  SUMMARY", "DIM", "SCORE");
         if let Some(dims) = report["dimensions"].as_object() {
