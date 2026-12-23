@@ -67,14 +67,16 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Measured UI tree bounds (non-zero, non-identical) + scenario layout/resize/scroll predicates",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
+        "probes::tests::ui_tree_bounds_inspector_detects_all_zero_degenerate_boxes"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Generic resize/scroll layout delta supported via declarative scenarios; automatic layout mutation without scenario file remains app-specific"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "HI-5",
@@ -125,14 +127,16 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "2-session state revision+content comparison + cross-session artifact PUT->GET + declarative observer scenario predicates + coherence_trace",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "probes::tests::declarative_scenario_runner_verifies_independent_observer_and_unaffected_controls",
+        "rubric_regressions::regress_semantic_mutation_already_satisfied_and_scenario_binding"
       ],
       "negative_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "rubric_regressions::regress_semantic_mutation_already_satisfied_and_scenario_binding"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live cross-session state+artifact & declarative scenario observer implemented; live GUI-to-backend shadow-store divergence without an independent GUI observer requires app-level scenario fixture"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "HI-8",
@@ -274,14 +278,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Artifact persistence, undo/rollback contracts, durable session checks",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live process-restart recovery requires external supervisor or scenario recovery step"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "D8",
@@ -457,14 +462,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Unauthenticated GET <base> returns an RFC 0000 L0 DiscoveryDocument without exposing profiles, tools, or auth posture.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d1.l0_discovery_document"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d1.session_open_profiles",
@@ -475,14 +481,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Authenticated session.open returns negotiated AXP 1.0.0 profiles (axp.core, axp.execution, axp.state, axp.artifact) and grants.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d1.session_open_profiles"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d1.lazy_index_and_describe",
@@ -493,14 +500,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Supports lazy tool discovery through axp.index, axp.describe, and axp.describe_batch.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d1.lazy_index_and_describe"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d1.local_endpoint_manifest",
@@ -511,14 +519,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Local desktop apps write an RFC 0000 LocalEndpointManifest inside a 0700 directory with 0600 file permissions and headless launch metadata.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d1.local_endpoint_manifest"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d1.blind_discovery_success",
@@ -529,14 +538,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Unprivileged blind agent discovers profiles, tools, and state:// URIs strictly through AXP 1.0.0.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d1_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d1.blind_discovery_success"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d2.typed_capability_schemas",
@@ -547,14 +557,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Every capability in axp.index declares strict JSON Schema definitions for inputs, outputs, and typed errors.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d2.typed_capability_schemas"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d2.capability_annotations",
@@ -565,14 +576,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Capabilities set accurate CapabilityAnnotations (read_only, requires_approval) and read_only capabilities never mutate state.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d2.capability_annotations"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d2.no_noop_stubs",
@@ -583,9 +595,11 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Every capability advertised in axp.index maps 1:1 to a live handler with real observable effect (HI-6).",
       "positive_tests": [
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative",
         "probes::tests::declarative_scenario_runner_verifies_independent_observer_and_unaffected_controls"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative",
         "probes::tests::no_stubs_verification_rejects_omitted_stub_count_and_partial_enumeration",
         "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
       ],
@@ -602,9 +616,11 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Mutating capabilities support idempotency_key (idempotency_conflict), dry_run preview, and expected_revision (revision_conflict).",
       "positive_tests": [
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative",
         "probes::tests::declarative_scenario_runner_verifies_independent_observer_and_unaffected_controls"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative",
         "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
       ],
       "ci_job": "rust",
@@ -620,14 +636,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Blind agent completes core domain workflows exclusively through semantic capabilities.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d2_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d2.semantic_execution_coverage"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d3.state_uri_addressing",
@@ -638,14 +655,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Exposes authoritative state under canonical state:// URIs via state.list, state.read, and state.read_batch.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d3.state_uri_addressing"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d3.monotonic_revisions",
@@ -656,14 +674,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "State snapshots and updates carry monotonic revisions for drift and conflict detection.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d3.monotonic_revisions"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d3.resumable_state_subscribe",
@@ -674,14 +693,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "/state/subscribe supports from_seq (Last-Event-ID takes priority) and returns -32005 / HTTP 409 replay_gap with earliest_seq and latest_seq for expired sequences.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d3.resumable_state_subscribe"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d3.measured_ui_tree_projection",
@@ -692,9 +712,11 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Serves a live revisioned state:// UI tree with real measured x, y, width, height, scale, pagination, and coalesced diffs (HI-4).",
       "positive_tests": [
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative",
         "probes::tests::ui_tree_bounds_inspector_detects_all_zero_degenerate_boxes"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative",
         "probes::tests::ui_tree_bounds_inspector_detects_all_zero_degenerate_boxes",
         "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
       ],
@@ -711,9 +733,11 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "AXP backend, live GUI view, state:// URIs, and saved files on disk stay coherent on the same revision without echo loops (HI-7).",
       "positive_tests": [
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative",
         "probes::tests::declarative_scenario_runner_verifies_independent_observer_and_unaffected_controls"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d3_all_checks_paired_positive_and_negative",
         "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
         "probes::tests::declarative_scenario_runner_verifies_independent_observer_and_unaffected_controls"
       ],
@@ -730,14 +754,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Schemas, preconditions, and constraints are introspectable live through axp.index, axp.describe, and axp.describe_batch.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d4.runtime_schema_introspection"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d4.typed_failure_diagnostics",
@@ -748,14 +773,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Failures return RFC 0010 typed error codes with field_path, retryability metadata, and actionable recovery hints.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d4.typed_failure_diagnostics"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d4.constraint_and_unit_metadata",
@@ -766,14 +792,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Capabilities and state nodes expose value bounds, units, enums, and minimal valid examples.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d4.constraint_and_unit_metadata"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d4.contextual_next_actions",
@@ -784,14 +811,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Responses surface valid follow-up capabilities and clear reasons when an action is blocked.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d4.contextual_next_actions"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d4.zero_docs_onboarding",
@@ -802,14 +830,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Blind agent self-corrects from typed diagnostics and completes scenarios without external docs.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d4_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d4.zero_docs_onboarding"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d5.job_lifecycle_contract",
@@ -820,14 +849,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Uses AXP 1.0.0's closed job_status set (pending, running, awaiting_approval, exited, killed, failed, interrupted) with job.cancel ending in killed.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d5.job_lifecycle_contract"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d5.resumable_job_attach",
@@ -838,14 +868,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "/job/attach streams resumable SSE using from_offset, with HTTP Last-Event-ID taking priority.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d5.resumable_job_attach"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d5.nonblocking_control_calls",
@@ -856,14 +887,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "job.status, job.cancel, and job.respond never block behind heavy compute or media jobs.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d5.nonblocking_control_calls"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d5.timeouts_and_idempotency",
@@ -874,14 +906,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Supports wait_ms, explicit timeouts, idempotency_key deduplication, and structured failure termination.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d5.timeouts_and_idempotency"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d5.concurrent_job_resilience",
@@ -892,14 +925,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Blind agent drives concurrent, cancelled, and resumed jobs with verified terminal job_status outcomes.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d5.concurrent_job_resilience"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d6.artifact_offloaded_media",
@@ -910,9 +944,11 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Discrete media uses ArtifactMeta (id, media_type, byte_len) on PUT /artifacts and ArtifactRef (artifact_id, media_type, byte_len) in job results with 64-char SHA-256 hex digests, HTTP Range / 206 / 416 reads, and artifact.read grants.",
       "positive_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "probes::tests::inline_base64_detector_catches_data_uri_and_octet_stream_and_media_blob",
         "probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs"
       ],
@@ -929,9 +965,11 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Verification requires zero Chromium, Playwright, Puppeteer, Selenium, CDP, OS GUI click drivers, or outside media test suites (HI-3).",
       "positive_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "conformance::tests::external_harness_audit_separates_cert_workflow_from_dev_tests"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "conformance::tests::external_harness_audit_separates_cert_workflow_from_dev_tests"
       ],
       "ci_job": "rust",
@@ -947,14 +985,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Visual capture pins to a revision/epoch, masks sensitive regions before cropping, enforces image permissions, and delivers via axp.artifact with zero inline base64 (HI-4, HI-5).",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d6.frame_locked_masked_capture"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d6.deterministic_perception_metrics",
@@ -965,14 +1004,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Exposes machine-readable UI quality metrics (clipped, overlapping, target size, contrast, blank renders, asset load status) natively over AXP.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d6.deterministic_perception_metrics"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d6.independent_checker_audit",
@@ -983,14 +1023,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Fresh independent AXP-only checker runs active consistency probes (resize, scroll, or mutate then assert UI bounds/revision change; write then assert revision/artifact change) to catch fabricated measurements and silent no-ops, verifying state, UI geometry, axp.artifact integrity, and real mutations without trusting self-reported success.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d6.independent_checker_audit"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d7.crash_safe_artifact_refs",
@@ -1001,14 +1042,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "axp.artifact SHA-256 references remain immutable and byte-integrity verifiable across restarts.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d7.crash_safe_artifact_refs"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d7.reversible_mutations",
@@ -1019,14 +1061,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Mutating capabilities support undo_token or compensating rollback actions with verified state parity.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d7.reversible_mutations"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d7.atomic_writes_and_conflicts",
@@ -1037,14 +1080,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Writes apply atomically and reject stale expected_revision values with revision_conflict.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d7.atomic_writes_and_conflicts"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d7.durable_session_persistence",
@@ -1055,14 +1099,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "When declared, lifecycle.durable and reattachable sessions persist receipts, job history, and staged mutations across restarts.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d7.durable_session_persistence"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d7.rollback_and_restart_audit",
@@ -1073,14 +1118,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Blind agent triggers faults, restarts, and verifies recovery (undo_token rollback when mutations is true; session and job restart parity when read-only).",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d7.rollback_and_restart_audit"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d8.standard_presence_uri",
@@ -1091,14 +1137,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Serves state://host/presence matching AXP 1.0.0 (actor in human|agent|idle|unknown, busy, updated_at_millis, reason).",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d8.standard_presence_uri"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d8.human_priority_handoff",
@@ -1109,14 +1156,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "When actor is human and busy is true (or within activity timeout), agent UI writes pause, queue, or return a conflict.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d8.human_priority_handoff"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d8.approval_staging_and_respond",
@@ -1127,14 +1175,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "High-impact capabilities declare requires_approval: true, pause in awaiting_approval, and resolve via job.respond.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d8.approval_staging_and_respond"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d8.opaque_element_handles",
@@ -1145,14 +1194,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "UI controls use session-scoped opaque element handles tied to the current revision and reject stale or forged handles.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d8.opaque_element_handles"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d8.co_driving_conflict_audit",
@@ -1163,14 +1213,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Blind agent handles concurrent human edits, approval gates, and takeover expiry without lost updates.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d8.co_driving_conflict_audit"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d9.transport_and_origin_auth",
@@ -1181,14 +1232,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Defaults to loopback or 0600 UDS with bearer token authentication and strict Host/Origin checks.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d9.transport_and_origin_auth"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d9.grants_and_delegation",
@@ -1199,14 +1251,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Enforces fs and artifact.read grants (-32002 / HTTP 403 when missing) and monotonic session.delegate attenuation.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d9.grants_and_delegation"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d9.strict_request_validation",
@@ -1217,9 +1270,11 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Strict request validation rejects unknown_field, duplicate_field, path traversal, and digest-mismatched artifacts with typed errors.",
       "positive_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "probes::tests::declarative_scenario_runner_verifies_independent_observer_and_unaffected_controls"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
       ],
       "ci_job": "rust",
@@ -1235,14 +1290,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Reports honest enforced_by metadata and applies fail-closed OS sandboxing (enforced_by: os) where untrusted code or content runs.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d9.honest_enforced_by_and_sandbox"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d9.mask_before_crop",
@@ -1253,14 +1309,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Masks sensitive regions across the full frame before cropping, resizing, or encoding visual captures.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d9.mask_before_crop"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d9.hidden_admin_approval_tools",
@@ -1271,14 +1328,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Hides admin approval tools from unprivileged agent schemas and restricts approval resolution to authorized job.respond callers.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d9.hidden_admin_approval_tools"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d10.bounded_token_payloads",
@@ -1289,14 +1347,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Responses stay compact with pagination and zero inline binary bloat (including rejecting optional inline_base64 for media).",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d10.bounded_token_payloads"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d10.byte_range_artifact_reads",
@@ -1307,14 +1366,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "GET /artifacts/{id} supports HTTP Range returning 206 Partial Content with Content-Range or 416 Range Not Satisfiable.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d10.byte_range_artifact_reads"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d10.operational_limits_enforced",
@@ -1325,14 +1385,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Advertises and enforces max_artifact_bytes, artifact_ttl_s, sse_replay_buffer_events, sse_heartbeat_ms, ui_tree_max_nodes_per_page, and max_concurrent_captures.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d10.operational_limits_enforced"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d10.batch_and_delta_efficiency",
@@ -1343,14 +1404,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Supports axp.describe_batch, state.read_batch, and coalesced state/UI diffs to minimize round-trips.",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d10.batch_and_delta_efficiency"
+      "status": "implemented",
+      "remaining_work": "None"
     },
     {
       "id": "d10.friction_budgets_met",
@@ -1361,14 +1423,15 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Blind-agent run meets Platinum friction budgets (min_scenarios_run >= 3, max_schema_errors == 0, max_failed_job_rate <= 0.02, max_retry_rate <= 0.10).",
       "positive_tests": [
-        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative"
       ],
       "negative_tests": [
+        "rubric_regressions::regress_d9_d10_all_checks_paired_positive_and_negative",
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Live probe and authoritative rubric recomputation verified; add dedicated negative mock-server defect fixture specifically for d10.friction_budgets_met"
+      "status": "implemented",
+      "remaining_work": "None"
     }
   ]
 }

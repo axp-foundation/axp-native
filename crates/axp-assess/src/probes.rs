@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 const RUBRIC_JSON: &str = include_str!("../../../spec/v1.0/rubric.json");
 
 /// A typed AXP `session.open` resource entry (`{ "kind": "...", "id": "..." }`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct SessionResource {
     pub kind: String,
     pub id: String,
@@ -105,6 +105,7 @@ pub struct TestOptions {
     pub self_audit_path: Option<PathBuf>,
     pub repo_path: Option<PathBuf>,
     pub conformance_bin: Option<PathBuf>,
+    pub conformance_args: Vec<String>,
     pub conformance_evidence_path: Option<PathBuf>,
     pub ci_evidence_path: Option<PathBuf>,
     pub scenario_evidence_path: Option<PathBuf>,
@@ -718,9 +719,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let has_artifact = profiles.iter().any(|p| p == "axp.artifact");
 
     // 3. Tool Discovery & Schema Quality (axp.index, axp.describe, axp.describe_batch)
+    // Authoritative AXP 1.0 schemas require `session_id` and `cap_token` in params.
     let (_, idx_body) = client.rpc_call(
         "axp.index",
-        json!({}),
+        json!({ "session_id": session_id, "cap_token": cap_token }),
         Some(&cap_token),
         Some(&session_id),
         "2.0",
@@ -795,7 +797,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
 
         let (_, desc_body) = client.rpc_call(
             "axp.describe",
-            json!({ "name": name }),
+            json!({ "session_id": session_id, "cap_token": cap_token, "name": name }),
             Some(&cap_token),
             Some(&session_id),
             "2.0",
@@ -866,7 +868,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         let sample: Vec<&str> = cap_names.iter().take(2).map(String::as_str).collect();
         let (_, batch_body) = client.rpc_call(
             "axp.describe_batch",
-            json!({ "names": sample }),
+            json!({ "session_id": session_id, "cap_token": cap_token, "names": sample }),
             Some(&cap_token),
             Some(&session_id),
             "2.0",
@@ -889,7 +891,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     if has_state {
         let (_, list_body) = client.rpc_call(
             "state.list",
-            json!({}),
+            json!({ "session_id": session_id, "cap_token": cap_token }),
             Some(&cap_token),
             Some(&session_id),
             "2.0",
@@ -920,7 +922,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         for uri in probe_uris {
             let (_, rbody) = client.rpc_call(
                 "state.read",
-                json!({ "uri": uri }),
+                json!({ "session_id": session_id, "cap_token": cap_token, "uri": uri }),
                 Some(&cap_token),
                 Some(&session_id),
                 "2.0",
@@ -975,7 +977,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             let sample: Vec<&str> = state_uris.iter().take(2).map(String::as_str).collect();
             let (_, batch_body) = client.rpc_call(
                 "state.read_batch",
-                json!({ "uris": sample }),
+                json!({ "session_id": session_id, "cap_token": cap_token, "uris": sample }),
                 Some(&cap_token),
                 Some(&session_id),
                 "2.0",
@@ -1415,6 +1417,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         let sc_ev: crate::scenarios::ScenarioEvidence = serde_json::from_str(&raw)
             .map_err(|e| format!("parse scenario evidence '{}': {e}", sc_path.display()))?;
         trace_supplied = true;
+        let expected_rubric = crate::trust::rubric_digest_sha256();
+        let binding_ok = sc_ev
+            .candidate_commit_sha
+            .as_deref()
+            .is_none_or(|c| c == opts.commit_sha)
+            && (sc_ev.rubric_digest.is_empty() || sc_ev.rubric_digest == expected_rubric);
         let auth_ok = if let Some(ref pol) = loaded_policy {
             let mut unsigned = sc_ev.clone();
             unsigned.auth = None;
@@ -1433,6 +1441,18 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 "verify cryptographic authentication on --scenario-evidence",
                 "valid Ed25519 signature from trust-policy signer",
                 "scenario evidence is unsigned or failed trust policy verification",
+                None,
+            ));
+        } else if !binding_ok {
+            tickets.push(make_ticket(
+                "self_audit",
+                "blocking",
+                "verify candidate_commit_sha and rubric_digest binding on --scenario-evidence",
+                &format!("commit={} rubric={expected_rubric}", opts.commit_sha),
+                &format!(
+                    "scenario evidence bound to commit={:?} rubric={}",
+                    sc_ev.candidate_commit_sha, sc_ev.rubric_digest
+                ),
                 None,
             ));
         } else if sc_ev.reused_job_ids_detected.is_empty() {
@@ -2235,6 +2255,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             bin_path,
             &opts.endpoint,
             &opts.workspace,
+            &chosen_resources,
+            &opts.conformance_args,
             opts.token.as_deref(),
             &opts.commit_sha,
             opts.timeout_secs,
@@ -3057,7 +3079,7 @@ fn read_state_snapshots(
     for uri in uris {
         if let Ok((_, body)) = client.rpc_call(
             "state.read",
-            json!({ "uri": uri }),
+            json!({ "session_id": session_id, "cap_token": cap_token, "uri": uri }),
             Some(cap_token),
             Some(session_id),
             "2.0",
@@ -3383,7 +3405,7 @@ fn now_rfc3339() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3681,23 +3703,42 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct MockDefects {
-        reject_job_start_method_not_found: bool,
-        read_only_mutates_state: bool,
-        dry_run_mutates_state: bool,
-        accept_unknown_params: bool,
-        return_1x1_png_artifact: bool,
-        zero_area_ui_tree: bool,
-        identical_fixed_ui_tree: bool,
-        cross_session_state_drift: bool,
-        same_rev_divergent_content: bool,
-        cross_session_artifact_hidden: bool,
-        hang_job_pending: bool,
-        async_running_then_exited: bool,
+    pub(crate) struct MockDefects {
+        pub(crate) reject_job_start_method_not_found: bool,
+        pub(crate) read_only_mutates_state: bool,
+        pub(crate) dry_run_mutates_state: bool,
+        pub(crate) accept_unknown_params: bool,
+        pub(crate) return_1x1_png_artifact: bool,
+        pub(crate) zero_area_ui_tree: bool,
+        pub(crate) identical_fixed_ui_tree: bool,
+        pub(crate) cross_session_state_drift: bool,
+        pub(crate) same_rev_divergent_content: bool,
+        pub(crate) cross_session_artifact_hidden: bool,
+        pub(crate) hang_job_pending: bool,
+        pub(crate) async_running_then_exited: bool,
+        pub(crate) omit_discovery_protocol: bool,
+        pub(crate) omit_state_profile: bool,
+        pub(crate) empty_axp_index: bool,
+        pub(crate) non_strict_schema: bool,
+        pub(crate) omit_annotations: bool,
+        pub(crate) empty_state_list: bool,
+        pub(crate) omit_state_revisions: bool,
+        pub(crate) reject_state_subscribe: bool,
+        pub(crate) bad_cap_description: bool,
+        pub(crate) accept_bad_jsonrpc: bool,
+        pub(crate) accept_unauth_session: bool,
+        pub(crate) allow_ungranted_artifact_read: bool,
+        pub(crate) leak_admin_approval_tool: bool,
+        pub(crate) reject_byte_range: bool,
+        pub(crate) reject_batch_methods: bool,
+        pub(crate) omit_expected_revision: bool,
+        pub(crate) oversize_state_payload: bool,
+        pub(crate) omit_presence_uri: bool,
+        pub(crate) reject_workspace_resource: bool,
     }
 
-    struct MockServer {
-        endpoint: String,
+    pub(crate) struct MockServer {
+        pub(crate) endpoint: String,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
         handle: Option<std::thread::JoinHandle<()>>,
     }
@@ -3712,7 +3753,7 @@ mod tests {
         }
     }
 
-    fn spawn_mock_axp_server(defects: MockDefects) -> MockServer {
+    pub(crate) fn spawn_mock_axp_server(defects: MockDefects) -> MockServer {
         use std::collections::HashMap;
         use std::net::TcpListener;
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -3782,14 +3823,26 @@ mod tests {
                 let (status, ct, resp_bytes): (u16, &str, Vec<u8>) = if method == "GET"
                     && path == "/"
                 {
-                    let doc = json!({
-                        "protocol_version": "1.0.0",
-                        "profiles": ["axp.core", "axp.execution", "axp.state", "axp.artifact"],
-                        "sandbox_tiers": ["process"]
-                    });
+                    let doc = if defects.omit_discovery_protocol {
+                        json!({ "title": "broken-discovery" })
+                    } else {
+                        json!({
+                            "protocol_version": "1.0.0",
+                            "profiles": ["axp.core", "axp.execution", "axp.state", "axp.artifact"],
+                            "sandbox_tiers": ["process"]
+                        })
+                    };
                     (200, "application/json", serde_json::to_vec(&doc).unwrap())
                 } else if method == "POST" && path == "/state/subscribe" {
-                    (200, "text/event-stream", b": keepalive\n\n".to_vec())
+                    if defects.reject_state_subscribe {
+                        (
+                            404,
+                            "application/json",
+                            b"{\"error\":\"unsupported\"}".to_vec(),
+                        )
+                    } else {
+                        (200, "text/event-stream", b": keepalive\n\n".to_vec())
+                    }
                 } else if method == "PUT" && path == "/artifacts" {
                     let id = hex_sha256(&body);
                     let len = body.len();
@@ -3798,9 +3851,9 @@ mod tests {
                     (201, "application/json", serde_json::to_vec(&meta).unwrap())
                 } else if method == "GET" && path.starts_with("/artifacts/") {
                     let id = path.trim_start_matches("/artifacts/");
-                    if auth_hdr.as_deref() == Some("Bearer tok-nogrant")
+                    if (!defects.allow_ungranted_artifact_read
+                        && auth_hdr.as_deref() == Some("Bearer tok-nogrant"))
                         || (defects.cross_session_artifact_hidden
-                            && session_hdr.as_deref() != Some("sess-2")
                             && session_hdr.as_deref() != Some("sess-1"))
                     {
                         (
@@ -3810,7 +3863,9 @@ mod tests {
                         )
                     } else if let Some(data) = artifacts.lock().unwrap().get(id).cloned() {
                         if let Some(r) = range_hdr.as_deref() {
-                            if r == "bytes=0-15" && data.len() >= 16 {
+                            if defects.reject_byte_range {
+                                (200, "application/octet-stream", data)
+                            } else if r == "bytes=0-15" && data.len() >= 16 {
                                 (206, "application/octet-stream", data[..16].to_vec())
                             } else {
                                 (416, "application/json", b"{}".to_vec())
@@ -3828,85 +3883,137 @@ mod tests {
                     let rpc_method = req.get("method").and_then(Value::as_str).unwrap_or("");
                     let params = req.get("params").cloned().unwrap_or(json!({}));
 
-                    let rpc_resp = if ver != "2.0" {
+                    let rpc_resp = if ver != "2.0" && !defects.accept_bad_jsonrpc {
                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32600, "message": "invalid jsonrpc version" } })
-                    } else if rpc_method != "session.open"
-                        && auth_hdr.as_deref() == Some("Bearer invalid-token-should-fail")
+                    } else if (rpc_method == "session.open"
+                        && auth_hdr.is_none()
+                        && !defects.accept_unauth_session)
+                        || (rpc_method != "session.open"
+                            && auth_hdr.as_deref() == Some("Bearer invalid-cap-token-0000"))
                     {
                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": "unauthorized" } })
                     } else {
                         match rpc_method {
                             "session.open" => {
-                                let grants = params["capabilities"]
+                                let has_ws_res = params["resources"]
                                     .as_array()
-                                    .map(|a| a.len())
-                                    .unwrap_or(0);
-                                let sid_num = session_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                                let tok = if grants == 0 { "tok-nogrant" } else { "tok-ok" };
-                                json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id,
-                                    "result": {
-                                        "session_id": format!("sess-{sid_num}"),
-                                        "cap_token": tok,
-                                        "profiles": ["axp.core", "axp.execution", "axp.state", "axp.artifact"],
-                                        "sandbox": { "enforced_by": "process" }
-                                    }
-                                })
-                            }
-                            "axp.index" => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "entries": [
-                                        { "name": "demo.ui.inspect", "description": "Inspect live UI state safely" },
-                                        { "name": "demo.doc.edit", "description": "Edit document with dry_run support" }
-                                    ]
-                                }
-                            }),
-                            "axp.describe" => {
-                                let name = params["name"].as_str().unwrap_or("");
-                                if name == "demo.ui.inspect" {
+                                    .is_some_and(|a| a.iter().any(|r| r["kind"] == "workspace"));
+                                if defects.reject_workspace_resource && has_ws_res {
                                     json!({
                                         "jsonrpc": "2.0",
                                         "id": id,
-                                        "result": {
-                                            "name": "demo.ui.inspect",
-                                            "annotations": { "read_only": true, "idempotent": true },
-                                            "input_schema": {
-                                                "type": "object",
-                                                "properties": {},
-                                                "additionalProperties": false
-                                            }
-                                        }
+                                        "error": { "code": -32602, "message": "unsupported resource kind: `workspace`" }
                                     })
                                 } else {
+                                    let grants = params["capabilities"]
+                                        .as_array()
+                                        .map(|a| a.len())
+                                        .unwrap_or(0);
+                                    let sid_num =
+                                        session_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let tok = if grants == 0 { "tok-nogrant" } else { "tok-ok" };
+                                    let profs = if defects.omit_state_profile {
+                                        json!(["axp.execution", "axp.artifact"])
+                                    } else {
+                                        json!([
+                                            "axp.core",
+                                            "axp.execution",
+                                            "axp.state",
+                                            "axp.artifact"
+                                        ])
+                                    };
                                     json!({
                                         "jsonrpc": "2.0",
                                         "id": id,
                                         "result": {
-                                            "name": "demo.doc.edit",
-                                            "annotations": { "read_only": false, "destructive": false },
-                                            "input_schema": {
-                                                "type": "object",
-                                                "properties": {
-                                                    "dry_run": { "type": "boolean" },
-                                                    "expected_revision": { "type": "integer" }
-                                                },
-                                                "additionalProperties": false
-                                            }
+                                            "session_id": format!("sess-{sid_num}"),
+                                            "cap_token": tok,
+                                            "profiles": profs,
+                                            "sandbox": { "enforced_by": "process" }
                                         }
                                     })
+                                }
+                            }
+                            "axp.index" => {
+                                let entries = if defects.empty_axp_index {
+                                    json!([])
+                                } else if defects.leak_admin_approval_tool {
+                                    json!([
+                                        { "name": "demo.ui.inspect", "description": "Inspect live UI state safely" },
+                                        { "name": "demo.doc.edit", "description": "Edit document with dry_run support" },
+                                        { "name": "admin.approve_request", "description": "Approve pending admin requests" }
+                                    ])
+                                } else if defects.bad_cap_description {
+                                    json!([
+                                        { "name": "demo.ui.inspect", "description": "Line1\nLine2" },
+                                        { "name": "demo.doc.edit", "description": "" }
+                                    ])
+                                } else {
+                                    json!([
+                                        { "name": "demo.ui.inspect", "description": "Inspect live UI state safely" },
+                                        { "name": "demo.doc.edit", "description": "Edit document with dry_run support" }
+                                    ])
+                                };
+                                json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": entries } })
+                            }
+                            "axp.describe" => {
+                                let name = params["name"].as_str().unwrap_or("");
+                                let addl = !defects.non_strict_schema;
+                                if name == "demo.ui.inspect" {
+                                    let mut obj = json!({
+                                        "name": "demo.ui.inspect",
+                                        "input_schema": {
+                                            "type": "object",
+                                            "properties": {},
+                                            "additionalProperties": !addl
+                                        }
+                                    });
+                                    if !defects.omit_annotations {
+                                        obj["annotations"] =
+                                            json!({ "read_only": true, "idempotent": true });
+                                    }
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": obj })
+                                } else {
+                                    let props = if defects.omit_expected_revision {
+                                        json!({ "dry_run": { "type": "boolean" } })
+                                    } else {
+                                        json!({
+                                            "dry_run": { "type": "boolean" },
+                                            "expected_revision": { "type": "integer" }
+                                        })
+                                    };
+                                    let mut obj = json!({
+                                        "name": name,
+                                        "input_schema": {
+                                            "type": "object",
+                                            "properties": props,
+                                            "additionalProperties": !addl
+                                        }
+                                    });
+                                    if !defects.omit_annotations {
+                                        obj["annotations"] =
+                                            json!({ "read_only": false, "destructive": false });
+                                    }
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": obj })
                                 }
                             }
                             "axp.describe_batch" => {
-                                json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": [] } })
+                                if defects.reject_batch_methods {
+                                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } })
+                                } else {
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": [] } })
+                                }
                             }
-                            "state.list" => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": { "uris": ["state://host/presence", "state://app/ui"] }
-                            }),
+                            "state.list" => {
+                                let uris = if defects.empty_state_list {
+                                    json!([])
+                                } else if defects.omit_presence_uri {
+                                    json!(["state://app/ui"])
+                                } else {
+                                    json!(["state://host/presence", "state://app/ui"])
+                                };
+                                json!({ "jsonrpc": "2.0", "id": id, "result": { "uris": uris } })
+                            }
                             "state.read" => {
                                 let uri = params["uri"].as_str().unwrap_or("");
                                 let base_rev = state_rev.load(Ordering::Relaxed);
@@ -3920,20 +4027,20 @@ mod tests {
                                 } else {
                                     base_rev
                                 };
-                                if uri == "state://host/presence" {
+                                if uri == "state://host/presence" && !defects.omit_presence_uri {
                                     let actor = if defects.same_rev_divergent_content
-                                        && session_hdr.as_deref() != Some("sess-2")
                                         && session_hdr.as_deref() != Some("sess-1")
                                     {
                                         "human"
                                     } else {
                                         "idle"
                                     };
-                                    json!({
-                                        "jsonrpc": "2.0",
-                                        "id": id,
-                                        "result": { "revision": rev, "value": { "actor": actor, "busy": false } }
-                                    })
+                                    let mut res =
+                                        json!({ "value": { "actor": actor, "busy": false } });
+                                    if !defects.omit_state_revisions {
+                                        res["revision"] = json!(rev);
+                                    }
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": res })
                                 } else if uri != "state://app/ui" {
                                     json!({
                                         "jsonrpc": "2.0",
@@ -3952,15 +4059,23 @@ mod tests {
                                     } else {
                                         json!([{ "id": "btn", "bounds": [10, 20, 120, 32] }])
                                     };
-                                    json!({
-                                        "jsonrpc": "2.0",
-                                        "id": id,
-                                        "result": { "revision": rev, "value": { "controls": controls } }
-                                    })
+                                    let mut val = json!({ "controls": controls });
+                                    if defects.oversize_state_payload {
+                                        val["blob"] = json!("x".repeat(70_000));
+                                    }
+                                    let mut res = json!({ "value": val });
+                                    if !defects.omit_state_revisions {
+                                        res["revision"] = json!(rev);
+                                    }
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": res })
                                 }
                             }
                             "state.read_batch" => {
-                                json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": [] } })
+                                if defects.reject_batch_methods {
+                                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } })
+                                } else {
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": [] } })
+                                }
                             }
                             "job.start" => {
                                 if defects.reject_job_start_method_not_found {
@@ -4062,7 +4177,10 @@ mod tests {
         }
     }
 
-    fn base_test_opts(endpoint: String, self_audit_path: Option<PathBuf>) -> TestOptions {
+    pub(crate) fn base_test_opts(
+        endpoint: String,
+        self_audit_path: Option<PathBuf>,
+    ) -> TestOptions {
         TestOptions {
             endpoint,
             token: Some("boot-token".into()),
@@ -4083,6 +4201,7 @@ mod tests {
             self_audit_path,
             repo_path: None,
             conformance_bin: None,
+            conformance_args: Vec::new(),
             conformance_evidence_path: None,
             ci_evidence_path: None,
             scenario_evidence_path: None,
@@ -4306,12 +4425,20 @@ mod tests {
         drop(srv);
     }
 
-    fn find_check_status<'a>(report: &'a Value, dim: &str, check_id: &str) -> &'a str {
+    pub(crate) fn find_check_status<'a>(report: &'a Value, dim: &str, check_id: &str) -> &'a str {
         report["dimensions"][dim]["checks"]
             .as_array()
             .and_then(|arr| arr.iter().find(|c| c["id"] == check_id))
             .and_then(|c| c["status"].as_str())
             .unwrap_or("missing")
+    }
+
+    pub(crate) fn find_check_evidence<'a>(report: &'a Value, dim: &str, check_id: &str) -> &'a str {
+        report["dimensions"][dim]["checks"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|c| c["id"] == check_id))
+            .and_then(|c| c["detail"].as_str())
+            .unwrap_or("")
     }
 
     #[test]

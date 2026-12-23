@@ -14,21 +14,32 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::probes::{
-    AxpClient, SessionResourceSpec, TerminalJobOutcome, read_state_snapshots_pub,
+    AxpClient, SessionResource, SessionResourceSpec, TerminalJobOutcome, read_state_snapshots_pub,
     run_capability_to_terminal_pub,
 };
-use crate::trust::{EvidenceAuth, hex_encode};
+use crate::trust::{EvidenceAuth, hex_encode, rubric_digest_sha256};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioSuite {
     pub schema_version: String,
     pub suite_id: String,
+    #[serde(default)]
+    pub fixture_digest: Option<String>,
     #[serde(default)]
     pub grants: Vec<String>,
     pub steps: Vec<ScenarioStep>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// Optional binding context tying `ScenarioEvidence` to a specific candidate, executable, and run.
+#[derive(Debug, Clone, Default)]
+pub struct ScenarioRunContext {
+    pub candidate_commit_sha: Option<String>,
+    pub executable_sha256: Option<String>,
+    pub assessment_run_id: Option<String>,
+    pub fixture_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioStep {
     pub id: String,
     pub capability: String,
@@ -51,7 +62,7 @@ pub struct ScenarioStep {
     pub predicates: Vec<StatePredicate>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatePredicate {
     pub uri: String,
     #[serde(default)]
@@ -80,6 +91,9 @@ pub struct StepObservation {
     pub unaffected_checked: usize,
     #[serde(default)]
     pub independent_mutation_verified: bool,
+    /// Explicit semantic mutation outcome: `changed`, `unchanged`, `already_satisfied`, `failed`, or `unverified`.
+    #[serde(default)]
+    pub mutation_outcome: String,
     pub detail: String,
 }
 
@@ -88,6 +102,20 @@ pub struct ScenarioEvidence {
     pub schema_version: String,
     pub suite_id: String,
     pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_commit_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
+    #[serde(default)]
+    pub assessment_run_id: String,
+    #[serde(default)]
+    pub rubric_digest: String,
+    #[serde(default)]
+    pub scenario_suite_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture_digest: Option<String>,
+    #[serde(default)]
+    pub negotiated_resources: Vec<SessionResource>,
     pub primary_session_id: String,
     pub observer_session_id: String,
     pub total_steps: usize,
@@ -103,6 +131,7 @@ pub struct ScenarioEvidence {
 
 /// Execute a declarative `ScenarioSuite` against `endpoint` using two independent AXP 1.0 sessions
 /// (primary actor + independent observer) plus an optional unprivileged session for denial tests.
+#[cfg(test)]
 pub fn run_scenario_suite(
     endpoint: &str,
     token: Option<&str>,
@@ -110,12 +139,42 @@ pub fn run_scenario_suite(
     timeout_secs: u64,
     suite: &ScenarioSuite,
 ) -> Result<ScenarioEvidence, String> {
+    run_scenario_suite_with_context(
+        endpoint,
+        token,
+        resources,
+        timeout_secs,
+        suite,
+        &ScenarioRunContext::default(),
+    )
+}
+
+/// Execute a declarative `ScenarioSuite` with explicit candidate/executable/run/fixture bindings.
+pub fn run_scenario_suite_with_context(
+    endpoint: &str,
+    token: Option<&str>,
+    resources: &SessionResourceSpec,
+    timeout_secs: u64,
+    suite: &ScenarioSuite,
+    ctx: &ScenarioRunContext,
+) -> Result<ScenarioEvidence, String> {
     if suite.schema_version != "1.0" {
         return Err(format!(
             "unsupported scenario schema_version '{}'",
             suite.schema_version
         ));
     }
+
+    let suite_bytes = serde_json::to_vec(suite).unwrap_or_default();
+    let scenario_suite_sha256 = format!("sha256:{}", hex_encode(&Sha256::digest(&suite_bytes)));
+    let now_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let assessment_run_id = ctx
+        .assessment_run_id
+        .clone()
+        .unwrap_or_else(|| format!("run-{}-{now_nanos}", std::process::id()));
 
     let mut client = AxpClient::new(endpoint, token, timeout_secs)?;
 
@@ -206,6 +265,7 @@ pub fn run_scenario_suite(
                     predicates_evaluated: 0,
                     unaffected_checked: 0,
                     independent_mutation_verified: false,
+                    mutation_outcome: "unverified".to_string(),
                     detail: "cannot establish unprivileged session — refusing privileged fallback"
                         .to_string(),
                 });
@@ -303,20 +363,38 @@ pub fn run_scenario_suite(
             }
         }
 
-        // Evaluate bounded predicates against independent observer snapshots.
+        let is_invariance_step = step.dry_run || step.variant == "read_only";
+
+        // Evaluate bounded predicates against independent observer snapshots with semantic
+        // mutation discrimination: predicates already satisfied BEFORE a mutating step cannot
+        // prove a fresh mutation (`already_satisfied`).
         let mut predicates_ok = true;
         let mut predicates_evaluated = 0usize;
+        let mut any_already_satisfied = false;
+        let mut any_changed = false;
+        let mut any_unchanged = false;
         for pred in &step.predicates {
             predicates_evaluated += 1;
-            if let Err(msg) = evaluate_predicate(pred, &before, &after) {
-                predicates_ok = false;
-                detail.push_str(&format!("; predicate failed: {msg}"));
+            match evaluate_predicate(pred, &before, &after, !is_invariance_step) {
+                Ok(PredicateOutcome::Changed) => any_changed = true,
+                Ok(PredicateOutcome::Unchanged) => any_unchanged = true,
+                Ok(PredicateOutcome::AlreadySatisfied) => {
+                    any_already_satisfied = true;
+                    predicates_ok = false;
+                    detail.push_str(&format!(
+                        "; predicate '{}{:?}' was already satisfied before mutation",
+                        pred.uri, pred.pointer
+                    ));
+                }
+                Err(msg) => {
+                    predicates_ok = false;
+                    detail.push_str(&format!("; predicate failed: {msg}"));
+                }
             }
         }
 
         // Meaningful independent postconditions are mandatory for verified execution:
         // empty predicates + empty/missing controls NEVER establish domain success.
-        let is_invariance_step = step.dry_run || step.variant == "read_only";
         let has_meaningful_evidence = if step.expect_status == "exited" {
             if is_invariance_step {
                 predicates_evaluated > 0 || unaffected_checked > 0
@@ -340,8 +418,26 @@ pub fn run_scenario_suite(
             && unaffected_preserved
             && job_not_reused
             && has_meaningful_evidence;
-        let independent_mutation_verified =
-            postcondition_verified && predicates_evaluated > 0 && !is_invariance_step;
+        let independent_mutation_verified = postcondition_verified
+            && predicates_evaluated > 0
+            && !is_invariance_step
+            && any_changed;
+        let mutation_outcome = if !status_ok || !unaffected_preserved || !job_not_reused {
+            "failed"
+        } else if any_already_satisfied {
+            "already_satisfied"
+        } else if !has_meaningful_evidence {
+            "unverified"
+        } else if !predicates_ok {
+            "failed"
+        } else if any_changed {
+            "changed"
+        } else if any_unchanged || is_invariance_step || step.expect_status != "exited" {
+            "unchanged"
+        } else {
+            "unverified"
+        }
+        .to_string();
         let passed = postcondition_verified;
 
         if passed {
@@ -365,6 +461,7 @@ pub fn run_scenario_suite(
             predicates_evaluated,
             unaffected_checked,
             independent_mutation_verified,
+            mutation_outcome,
             detail,
         });
     }
@@ -375,6 +472,16 @@ pub fn run_scenario_suite(
         schema_version: "1.0".to_string(),
         suite_id: suite.suite_id.clone(),
         endpoint: endpoint.to_string(),
+        candidate_commit_sha: ctx.candidate_commit_sha.clone(),
+        executable_sha256: ctx.executable_sha256.clone(),
+        assessment_run_id,
+        rubric_digest: rubric_digest_sha256(),
+        scenario_suite_sha256,
+        fixture_digest: ctx
+            .fixture_digest
+            .clone()
+            .or_else(|| suite.fixture_digest.clone()),
+        negotiated_resources: negotiated_res,
         primary_session_id: primary_sid,
         observer_session_id: obs_sid,
         total_steps: observations.len(),
@@ -388,11 +495,19 @@ pub fn run_scenario_suite(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PredicateOutcome {
+    Changed,
+    Unchanged,
+    AlreadySatisfied,
+}
+
 fn evaluate_predicate(
     pred: &StatePredicate,
     before: &BTreeMap<String, (u64, Value)>,
     after: &BTreeMap<String, (u64, Value)>,
-) -> Result<(), String> {
+    require_fresh_mutation: bool,
+) -> Result<PredicateOutcome, String> {
     let Some((after_rev, after_val)) = after.get(&pred.uri) else {
         return Err(format!(
             "uri '{}' missing from observer after-snapshot",
@@ -408,18 +523,34 @@ fn evaluate_predicate(
         Some(ptr) => v.pointer(ptr),
         None => Some(v),
     });
+    let state_changed =
+        after_target != before_target || before_entry.is_some_and(|(br, _)| *after_rev > *br);
 
     match pred.op.as_str() {
         "exists" => {
+            let before_ok = before_target.is_some_and(|v| !v.is_null());
             if after_target.is_some_and(|v| !v.is_null()) {
-                Ok(())
+                if require_fresh_mutation && before_ok && !state_changed {
+                    Ok(PredicateOutcome::AlreadySatisfied)
+                } else if state_changed {
+                    Ok(PredicateOutcome::Changed)
+                } else {
+                    Ok(PredicateOutcome::Unchanged)
+                }
             } else {
                 Err(format!("{}{:?} does not exist", pred.uri, pred.pointer))
             }
         }
         "equals" => {
+            let before_ok = before_target == Some(&pred.expected);
             if after_target == Some(&pred.expected) {
-                Ok(())
+                if require_fresh_mutation && before_ok && !state_changed {
+                    Ok(PredicateOutcome::AlreadySatisfied)
+                } else if state_changed {
+                    Ok(PredicateOutcome::Changed)
+                } else {
+                    Ok(PredicateOutcome::Unchanged)
+                }
             } else {
                 Err(format!(
                     "{}{:?} expected {}, got {:?}",
@@ -428,8 +559,15 @@ fn evaluate_predicate(
             }
         }
         "not_equals" => {
+            let before_ok = before_target != Some(&pred.expected);
             if after_target != Some(&pred.expected) {
-                Ok(())
+                if require_fresh_mutation && before_ok && !state_changed {
+                    Ok(PredicateOutcome::AlreadySatisfied)
+                } else if state_changed {
+                    Ok(PredicateOutcome::Changed)
+                } else {
+                    Ok(PredicateOutcome::Unchanged)
+                }
             } else {
                 Err(format!(
                     "{}{:?} unexpectedly equaled {}",
@@ -439,9 +577,18 @@ fn evaluate_predicate(
         }
         "contains" => {
             let needle = pred.expected.as_str().unwrap_or("");
+            let before_ok = before_target
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains(needle));
             let hay = after_target.and_then(Value::as_str).unwrap_or("");
             if hay.contains(needle) {
-                Ok(())
+                if require_fresh_mutation && before_ok && !state_changed {
+                    Ok(PredicateOutcome::AlreadySatisfied)
+                } else if state_changed {
+                    Ok(PredicateOutcome::Changed)
+                } else {
+                    Ok(PredicateOutcome::Unchanged)
+                }
             } else {
                 Err(format!(
                     "{}{:?} '{}' does not contain '{}'",
@@ -452,7 +599,7 @@ fn evaluate_predicate(
         "revision_gt" => {
             let before_rev = before_entry.map_or(0, |(r, _)| *r);
             if *after_rev > before_rev {
-                Ok(())
+                Ok(PredicateOutcome::Changed)
             } else {
                 Err(format!(
                     "{} revision did not advance (before={before_rev}, after={after_rev})",
@@ -462,14 +609,14 @@ fn evaluate_predicate(
         }
         "changed_from_before" => {
             if after_target != before_target {
-                Ok(())
+                Ok(PredicateOutcome::Changed)
             } else {
                 Err(format!("{}{:?} did not change", pred.uri, pred.pointer))
             }
         }
         "unchanged_from_before" => {
             if after_target == before_target {
-                Ok(())
+                Ok(PredicateOutcome::Unchanged)
             } else {
                 Err(format!(
                     "{}{:?} changed unexpectedly",

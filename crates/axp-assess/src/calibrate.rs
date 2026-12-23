@@ -128,12 +128,19 @@ pub fn run_calibration(
         if rep["conformance"]["passed"].as_bool() != Some(true) {
             freeze_reasons.push("conformance.passed is not true".to_string());
         }
-        if rep["blind_agent_friction"]["scenarios_run"]
+        let sr_chk = rep["blind_agent_friction"]["scenarios_run"]
             .as_u64()
-            .unwrap_or(0)
-            < 3
-        {
+            .unwrap_or(0);
+        let sp_chk = rep["blind_agent_friction"]["scenarios_passed"]
+            .as_u64()
+            .unwrap_or(0);
+        if sr_chk < 3 {
             freeze_reasons.push("fewer than 3 runtime scenarios_run".to_string());
+        }
+        if sp_chk < 3 || sp_chk > sr_chk {
+            freeze_reasons.push(format!(
+                "insufficient successful scenario execution (passed={sp_chk}, run={sr_chk})"
+            ));
         }
 
         let normative_score = rep["computed_verdict"]["total_score"].as_u64().unwrap_or(0);

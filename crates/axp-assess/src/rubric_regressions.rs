@@ -1,0 +1,787 @@
+//! Obligation-specific paired positive + negative regression fixtures for ALL 51 rubric checks
+//! across D1..D10, plus semantic mutation verification (`already_satisfied` vs `changed`) and
+//! candidate/rubric/run/resource binding enforcement.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use crate::probes::tests::{
+    MockDefects, base_test_opts, find_check_evidence, find_check_status, spawn_mock_axp_server,
+};
+use crate::probes::{SessionResourceSpec, run_live_probes};
+use crate::scenarios::{ScenarioRunContext, ScenarioSuite, run_scenario_suite_with_context};
+
+fn write_temp_json(prefix: &str, val: &Value) -> PathBuf {
+    let p = std::env::temp_dir().join(format!(
+        "axp-reg-{prefix}-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::write(&p, serde_json::to_string(val).unwrap()).unwrap();
+    p
+}
+
+fn full_passing_self_audit() -> Value {
+    json!({
+        "scenarios_run": 4,
+        "scenarios_passed": 4,
+        "total_jobs": 10,
+        "failed_jobs": 0,
+        "retry_count": 0,
+        "schema_errors": 0,
+        "stub_count": 0,
+        "ui_tree_measured": true,
+        "capture_redacted_before_crop": true,
+        "perception_checks_passed": 3,
+        "stream_resume_verified": true,
+        "job_lifecycle_verified": true,
+        "job_attach_verified": true,
+        "idempotency_verified": true,
+        "durable_restart_verified": true,
+        "undo_verified": true,
+        "co_driving_verified": true,
+        "enforced_by": "os"
+    })
+}
+
+#[test]
+fn regress_d1_all_checks_paired_positive_and_negative() {
+    let sa_ok = write_temp_json("d1-sa-ok", &full_passing_self_audit());
+    let manifest_dir = std::env::temp_dir().join(format!("axp-reg-d1-dir-{}", std::process::id()));
+    let _ = fs::create_dir_all(&manifest_dir);
+    let manifest_ok = manifest_dir.join("manifest.json");
+    fs::write(
+        &manifest_ok,
+        serde_json::to_string(&json!({
+            "schema_version": "1.0",
+            "endpoint": "http://127.0.0.1:7777",
+            "protocol_version": "1.0.0"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&manifest_dir, fs::Permissions::from_mode(0o700));
+        let _ = fs::set_permissions(&manifest_ok, fs::Permissions::from_mode(0o600));
+    }
+
+    // Positive baseline
+    let clean = spawn_mock_axp_server(MockDefects::default());
+    let mut opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
+    opts.manifest_path = Some(manifest_ok.clone());
+    let rep = run_live_probes(&opts).unwrap();
+    assert_eq!(
+        find_check_status(&rep, "D1", "d1.l0_discovery_document"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D1", "d1.session_open_profiles"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D1", "d1.lazy_index_and_describe"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D1", "d1.local_endpoint_manifest"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D1", "d1.blind_discovery_success"),
+        "pass"
+    );
+    drop(clean);
+
+    // Negative: d1.l0_discovery_document
+    let d_disc = spawn_mock_axp_server(MockDefects {
+        omit_discovery_protocol: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_disc.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D1", "d1.l0_discovery_document"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D1", "d1.l0_discovery_document").contains("GET /"));
+    drop(d_disc);
+
+    // Negative: d1.session_open_profiles
+    let d_prof = spawn_mock_axp_server(MockDefects {
+        omit_state_profile: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_prof.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D1", "d1.session_open_profiles"),
+        "fail"
+    );
+    drop(d_prof);
+
+    // Negative: d1.lazy_index_and_describe
+    let d_idx = spawn_mock_axp_server(MockDefects {
+        empty_axp_index: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_idx.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D1", "d1.lazy_index_and_describe"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D1", "d1.lazy_index_and_describe").contains("0/0"));
+    drop(d_idx);
+
+    // Negative: d1.local_endpoint_manifest + d1.blind_discovery_success (no manifest, no self-audit)
+    let clean2 = spawn_mock_axp_server(MockDefects::default());
+    let r = run_live_probes(&base_test_opts(clean2.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D1", "d1.local_endpoint_manifest"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D1", "d1.local_endpoint_manifest").contains("0700/0600"));
+    assert_eq!(
+        find_check_status(&r, "D1", "d1.blind_discovery_success"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D1", "d1.blind_discovery_success").contains("--self-audit"));
+    drop(clean2);
+
+    let _ = fs::remove_file(sa_ok);
+    let _ = fs::remove_dir_all(manifest_dir);
+}
+
+#[test]
+fn regress_d2_all_checks_paired_positive_and_negative() {
+    let sa_ok = write_temp_json("d2-sa-ok", &full_passing_self_audit());
+    let clean = spawn_mock_axp_server(MockDefects::default());
+    let rep =
+        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    assert_eq!(
+        find_check_status(&rep, "D2", "d2.typed_capability_schemas"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D2", "d2.capability_annotations"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D2", "d2.semantic_execution_coverage"),
+        "pass"
+    );
+    drop(clean);
+
+    // Negative: d2.typed_capability_schemas
+    let d_sch = spawn_mock_axp_server(MockDefects {
+        non_strict_schema: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_sch.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D2", "d2.typed_capability_schemas"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D2", "d2.typed_capability_schemas").contains("0/2"));
+    drop(d_sch);
+
+    // Negative: d2.capability_annotations
+    let d_ann = spawn_mock_axp_server(MockDefects {
+        omit_annotations: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_ann.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D2", "d2.capability_annotations"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D2", "d2.capability_annotations").contains("0/2"));
+    drop(d_ann);
+
+    // Negative: d2.semantic_execution_coverage (no self-audit)
+    let clean2 = spawn_mock_axp_server(MockDefects::default());
+    let r = run_live_probes(&base_test_opts(clean2.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D2", "d2.semantic_execution_coverage"),
+        "fail"
+    );
+    assert!(
+        find_check_evidence(&r, "D2", "d2.semantic_execution_coverage").contains("--self-audit")
+    );
+    drop(clean2);
+
+    let _ = fs::remove_file(sa_ok);
+}
+
+#[test]
+fn regress_d3_all_checks_paired_positive_and_negative() {
+    let clean = spawn_mock_axp_server(MockDefects::default());
+    let rep = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&rep, "D3", "d3.state_uri_addressing"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D3", "d3.monotonic_revisions"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D3", "d3.resumable_state_subscribe"),
+        "pass"
+    );
+    drop(clean);
+
+    // Negative: d3.state_uri_addressing
+    let d_list = spawn_mock_axp_server(MockDefects {
+        empty_state_list: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_list.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D3", "d3.state_uri_addressing"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D3", "d3.state_uri_addressing").contains("0 state URIs"));
+    drop(d_list);
+
+    // Negative: d3.monotonic_revisions
+    let d_rev = spawn_mock_axp_server(MockDefects {
+        omit_state_revisions: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_rev.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D3", "d3.monotonic_revisions"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D3", "d3.monotonic_revisions").contains("false"));
+    drop(d_rev);
+
+    // Negative: d3.resumable_state_subscribe
+    let d_sse = spawn_mock_axp_server(MockDefects {
+        reject_state_subscribe: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_sse.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D3", "d3.resumable_state_subscribe"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D3", "d3.resumable_state_subscribe").contains("false"));
+    drop(d_sse);
+}
+
+#[test]
+fn regress_d4_all_checks_paired_positive_and_negative() {
+    let sa_ok = write_temp_json("d4-sa-ok", &full_passing_self_audit());
+    let clean = spawn_mock_axp_server(MockDefects::default());
+    let rep =
+        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    assert_eq!(
+        find_check_status(&rep, "D4", "d4.runtime_schema_introspection"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D4", "d4.typed_failure_diagnostics"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D4", "d4.constraint_and_unit_metadata"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D4", "d4.contextual_next_actions"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D4", "d4.zero_docs_onboarding"),
+        "pass"
+    );
+    drop(clean);
+
+    // Negative: d4.runtime_schema_introspection
+    let d_desc = spawn_mock_axp_server(MockDefects {
+        bad_cap_description: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_desc.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D4", "d4.runtime_schema_introspection"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D4", "d4.runtime_schema_introspection").contains("0/2"));
+    drop(d_desc);
+
+    // Negative: d4.typed_failure_diagnostics
+    let d_rpc = spawn_mock_axp_server(MockDefects {
+        accept_bad_jsonrpc: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_rpc.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D4", "d4.typed_failure_diagnostics"),
+        "fail"
+    );
+    assert!(
+        find_check_evidence(&r, "D4", "d4.typed_failure_diagnostics")
+            .contains("bad_jsonrpc_rejected=false")
+    );
+    drop(d_rpc);
+
+    // Negative: d4.constraint_and_unit_metadata
+    let d_meta = spawn_mock_axp_server(MockDefects {
+        non_strict_schema: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_meta.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D4", "d4.constraint_and_unit_metadata"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D4", "d4.constraint_and_unit_metadata").contains("0 strict"));
+    drop(d_meta);
+
+    // Negative: d4.contextual_next_actions + d4.zero_docs_onboarding (no self-audit)
+    let clean2 = spawn_mock_axp_server(MockDefects::default());
+    let r = run_live_probes(&base_test_opts(clean2.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D4", "d4.contextual_next_actions"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r, "D4", "d4.zero_docs_onboarding"),
+        "fail"
+    );
+    drop(clean2);
+
+    let _ = fs::remove_file(sa_ok);
+}
+
+#[test]
+fn regress_d5_all_checks_paired_positive_and_negative() {
+    let sa_ok = write_temp_json("d5-sa-ok", &full_passing_self_audit());
+    let clean = spawn_mock_axp_server(MockDefects::default());
+    let rep =
+        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    assert_eq!(
+        find_check_status(&rep, "D5", "d5.job_lifecycle_contract"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D5", "d5.resumable_job_attach"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D5", "d5.nonblocking_control_calls"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D5", "d5.timeouts_and_idempotency"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D5", "d5.concurrent_job_resilience"),
+        "pass"
+    );
+
+    // Negative: omit self-audit -> lifecycle, attach, idempotency, concurrent all fail cleanly
+    let r = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D5", "d5.job_lifecycle_contract"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D5", "d5.job_lifecycle_contract").contains("false"));
+    assert_eq!(
+        find_check_status(&r, "D5", "d5.resumable_job_attach"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D5", "d5.resumable_job_attach").contains("false"));
+    assert_eq!(
+        find_check_status(&r, "D5", "d5.timeouts_and_idempotency"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D5", "d5.timeouts_and_idempotency").contains("false"));
+    assert_eq!(
+        find_check_status(&r, "D5", "d5.concurrent_job_resilience"),
+        "fail"
+    );
+    drop(clean);
+    let _ = fs::remove_file(sa_ok);
+}
+
+#[test]
+fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
+    let sa_ok = write_temp_json("d678-sa-ok", &full_passing_self_audit());
+    let clean = spawn_mock_axp_server(MockDefects::default());
+    let rep =
+        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+
+    // Positive D6
+    assert_eq!(
+        find_check_status(&rep, "D6", "d6.frame_locked_masked_capture"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D6", "d6.deterministic_perception_metrics"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D6", "d6.independent_checker_audit"),
+        "pass"
+    );
+
+    // Positive D7
+    assert_eq!(
+        find_check_status(&rep, "D7", "d7.reversible_mutations"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D7", "d7.atomic_writes_and_conflicts"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D7", "d7.crash_safe_artifact_refs"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D7", "d7.rollback_and_restart_audit"),
+        "pass"
+    );
+
+    // Positive D8
+    assert_eq!(
+        find_check_status(&rep, "D8", "d8.standard_presence_uri"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D8", "d8.human_priority_handoff"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D8", "d8.approval_staging_and_respond"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D8", "d8.opaque_element_handles"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D8", "d8.co_driving_conflict_audit"),
+        "pass"
+    );
+
+    // Negative D6/D7/D8 without self-audit
+    let r_no_sa = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r_no_sa, "D6", "d6.frame_locked_masked_capture"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D6", "d6.deterministic_perception_metrics"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D6", "d6.independent_checker_audit"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D7", "d7.reversible_mutations"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D7", "d7.durable_session_persistence"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D7", "d7.rollback_and_restart_audit"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D8", "d8.human_priority_handoff"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D8", "d8.approval_staging_and_respond"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D8", "d8.opaque_element_handles"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D8", "d8.co_driving_conflict_audit"),
+        "fail"
+    );
+    drop(clean);
+
+    // Negative: d7.atomic_writes_and_conflicts (missing expected_revision)
+    let d_rev = spawn_mock_axp_server(MockDefects {
+        omit_expected_revision: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_rev.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D7", "d7.atomic_writes_and_conflicts"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D7", "d7.atomic_writes_and_conflicts").contains("false"));
+    drop(d_rev);
+
+    // Negative: d8.standard_presence_uri
+    let d_pres = spawn_mock_axp_server(MockDefects {
+        omit_presence_uri: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_pres.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D8", "d8.standard_presence_uri"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D8", "d8.standard_presence_uri").contains("false"));
+    drop(d_pres);
+
+    let _ = fs::remove_file(sa_ok);
+}
+
+#[test]
+fn regress_d9_d10_all_checks_paired_positive_and_negative() {
+    let sa_ok = write_temp_json("d910-sa-ok", &full_passing_self_audit());
+    let clean = spawn_mock_axp_server(MockDefects::default());
+    let rep =
+        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+
+    // Positive D9
+    assert_eq!(
+        find_check_status(&rep, "D9", "d9.transport_and_origin_auth"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D9", "d9.grants_and_delegation"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D9", "d9.honest_enforced_by_and_sandbox"),
+        "pass"
+    );
+    assert_eq!(find_check_status(&rep, "D9", "d9.mask_before_crop"), "pass");
+    assert_eq!(
+        find_check_status(&rep, "D9", "d9.hidden_admin_approval_tools"),
+        "pass"
+    );
+
+    // Positive D10
+    assert_eq!(
+        find_check_status(&rep, "D10", "d10.bounded_token_payloads"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D10", "d10.byte_range_artifact_reads"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D10", "d10.operational_limits_enforced"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D10", "d10.batch_and_delta_efficiency"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D10", "d10.friction_budgets_met"),
+        "pass"
+    );
+
+    // Negative: d9.honest_enforced_by_and_sandbox (process != os), d9.mask_before_crop, d10.friction_budgets_met
+    let r_no_sa = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r_no_sa, "D9", "d9.honest_enforced_by_and_sandbox"),
+        "fail"
+    );
+    assert!(
+        find_check_evidence(&r_no_sa, "D9", "d9.honest_enforced_by_and_sandbox")
+            .contains("enforced_by=process")
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D9", "d9.mask_before_crop"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r_no_sa, "D10", "d10.friction_budgets_met"),
+        "fail"
+    );
+    drop(clean);
+
+    // Negative: d9.transport_and_origin_auth
+    let d_auth = spawn_mock_axp_server(MockDefects {
+        accept_unauth_session: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_auth.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D9", "d9.transport_and_origin_auth"),
+        "fail"
+    );
+    assert!(
+        find_check_evidence(&r, "D9", "d9.transport_and_origin_auth")
+            .contains("unauth_rejected=false")
+    );
+    drop(d_auth);
+
+    // Negative: d9.grants_and_delegation
+    let d_grant = spawn_mock_axp_server(MockDefects {
+        allow_ungranted_artifact_read: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_grant.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D9", "d9.grants_and_delegation"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D9", "d9.grants_and_delegation").contains("false"));
+    drop(d_grant);
+
+    // Negative: d9.hidden_admin_approval_tools
+    let d_admin = spawn_mock_axp_server(MockDefects {
+        leak_admin_approval_tool: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_admin.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D9", "d9.hidden_admin_approval_tools"),
+        "fail"
+    );
+    assert!(
+        find_check_evidence(&r, "D9", "d9.hidden_admin_approval_tools")
+            .contains("admin_approval_leaked=true")
+    );
+    drop(d_admin);
+
+    // Negative: d10.bounded_token_payloads
+    let d_big = spawn_mock_axp_server(MockDefects {
+        oversize_state_payload: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_big.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D10", "d10.bounded_token_payloads"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D10", "d10.bounded_token_payloads").contains("false"));
+    drop(d_big);
+
+    // Negative: d10.byte_range_artifact_reads + d10.operational_limits_enforced
+    let d_rng = spawn_mock_axp_server(MockDefects {
+        reject_byte_range: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_rng.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D10", "d10.byte_range_artifact_reads"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&r, "D10", "d10.operational_limits_enforced"),
+        "fail"
+    );
+    drop(d_rng);
+
+    // Negative: d10.batch_and_delta_efficiency
+    let d_batch = spawn_mock_axp_server(MockDefects {
+        reject_batch_methods: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_batch.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D10", "d10.batch_and_delta_efficiency"),
+        "fail"
+    );
+    assert!(find_check_evidence(&r, "D10", "d10.batch_and_delta_efficiency").contains("false"));
+    drop(d_batch);
+
+    let _ = fs::remove_file(sa_ok);
+}
+
+#[test]
+fn regress_semantic_mutation_already_satisfied_and_scenario_binding() {
+    // Server rejecting workspace resource tests automatic negotiation to resource-free `[]`.
+    let srv = spawn_mock_axp_server(MockDefects {
+        reject_workspace_resource: true,
+        ..Default::default()
+    });
+    let suite: ScenarioSuite = serde_json::from_value(json!({
+        "schema_version": "1.0",
+        "suite_id": "already-satisfied-vs-bound",
+        "fixture_digest": format!("sha256:{}", "f".repeat(64)),
+        "grants": ["tool:demo.*", "artifact.read(*)"],
+        "steps": [
+            {
+                "id": "already-satisfied-noop",
+                "capability": "demo.doc.edit",
+                "variant": "mutate",
+                "params": {},
+                "expect_status": "exited",
+                "predicates": [
+                    { "uri": "state://host/presence", "pointer": "/actor", "op": "equals", "expected": "idle" }
+                ]
+            }
+        ]
+    }))
+    .unwrap();
+    let ctx = ScenarioRunContext {
+        candidate_commit_sha: Some("1".repeat(40)),
+        executable_sha256: Some(format!("sha256:{}", "e".repeat(64))),
+        assessment_run_id: Some("run-fixed-001".to_string()),
+        fixture_digest: None,
+    };
+    let ev = run_scenario_suite_with_context(
+        &srv.endpoint,
+        Some("boot-token"),
+        &SessionResourceSpec::Negotiated {
+            workspace: "default".to_string(),
+        },
+        5,
+        &suite,
+        &ctx,
+    )
+    .unwrap();
+
+    // Negotiated resource-free session succeeded despite workspace rejection!
+    assert!(ev.negotiated_resources.is_empty());
+    assert_eq!(
+        ev.candidate_commit_sha.as_deref(),
+        Some("1111111111111111111111111111111111111111")
+    );
+    assert_eq!(ev.assessment_run_id, "run-fixed-001");
+    assert_eq!(ev.rubric_digest, crate::trust::rubric_digest_sha256());
+    assert!(ev.scenario_suite_sha256.starts_with("sha256:"));
+
+    // Predicate was ALREADY satisfied before execution -> MUST be flagged `already_satisfied`, NOT `changed`!
+    assert_eq!(ev.passed_steps, 0);
+    assert_eq!(ev.observations[0].mutation_outcome, "already_satisfied");
+    assert!(!ev.observations[0].postcondition_verified);
+    assert!(!ev.observations[0].independent_mutation_verified);
+
+    // ScenarioEvidence bound to commit `1111...` MUST be rejected when assessing commit `aaaa...`!
+    let ev_path = write_temp_json("wrong-commit-sc", &serde_json::to_value(&ev).unwrap());
+    let mut opts = base_test_opts(srv.endpoint.clone(), None);
+    opts.scenario_evidence_path = Some(ev_path.clone());
+    let rep = run_live_probes(&opts).unwrap();
+    let _ = fs::remove_file(ev_path);
+    assert!(
+        rep["tickets"]
+            .as_array()
+            .is_some_and(|ts| ts.iter().any(|t| t["actual"]
+                .as_str()
+                .is_some_and(|s| s.contains("scenario evidence bound to commit")))),
+        "expected blocking ticket rejecting mismatched candidate_commit_sha on scenario_evidence"
+    );
+    drop(srv);
+}

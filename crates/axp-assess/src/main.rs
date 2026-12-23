@@ -8,6 +8,8 @@ mod calibrate;
 mod conformance;
 mod ledger;
 mod probes;
+#[cfg(test)]
+mod rubric_regressions;
 mod scenarios;
 mod trust;
 
@@ -91,6 +93,9 @@ enum Commands {
         /// Optional path to a pinned `axp-conformance` binary to execute directly for `HI-1`.
         #[arg(long)]
         conformance_bin: Option<PathBuf>,
+        /// Extra arguments forwarded to `--conformance-bin` (repeatable, e.g. `--conformance-arg=--no-tools`).
+        #[arg(long = "conformance-arg")]
+        conformance_args: Vec<String>,
         /// Optional path to bound `ConformanceEvidence` JSON for `HI-1`.
         #[arg(long)]
         conformance_evidence: Option<PathBuf>,
@@ -200,6 +205,15 @@ enum Commands {
         /// Timeout in seconds.
         #[arg(long, default_value_t = 15)]
         timeout: u64,
+        /// Optional candidate Git commit SHA to bind into emitted `ScenarioEvidence`.
+        #[arg(long)]
+        commit_sha: Option<String>,
+        /// Optional candidate executable SHA-256 digest (`sha256:...`) to bind into `ScenarioEvidence`.
+        #[arg(long)]
+        executable_sha256: Option<String>,
+        /// Optional fixture digest (`sha256:...`) to bind into `ScenarioEvidence`.
+        #[arg(long)]
+        fixture_digest: Option<String>,
         /// Optional 64-char hex Ed25519 signing seed to cryptographically authenticate emitted `ScenarioEvidence`.
         #[arg(long)]
         sign_key_hex: Option<String>,
@@ -315,6 +329,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             self_audit,
             repo,
             conformance_bin,
+            conformance_args,
             conformance_evidence,
             ci_evidence,
             scenario_evidence,
@@ -343,6 +358,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     self_audit_path: self_audit,
                     repo_path: repo,
                     conformance_bin,
+                    conformance_args,
                     conformance_evidence_path: conformance_evidence,
                     ci_evidence_path: ci_evidence,
                     scenario_evidence_path: scenario_evidence,
@@ -439,6 +455,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             resources,
             no_resources,
             timeout,
+            commit_sha,
+            executable_sha256,
+            fixture_digest,
             sign_key_hex,
             key_id,
             output,
@@ -449,12 +468,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .map_err(|e| format!("read {}: {e}", scenarios.display()))?;
             let suite: scenarios::ScenarioSuite = serde_json::from_str(&raw)
                 .map_err(|e| format!("parse scenario suite {}: {e}", scenarios.display()))?;
-            let mut ev = scenarios::run_scenario_suite(
+            let ctx = scenarios::ScenarioRunContext {
+                candidate_commit_sha: commit_sha,
+                executable_sha256,
+                assessment_run_id: None,
+                fixture_digest,
+            };
+            let mut ev = scenarios::run_scenario_suite_with_context(
                 &endpoint,
                 token.as_deref(),
                 &res_spec,
                 timeout,
                 &suite,
+                &ctx,
             )?;
             if let Some(sk) = sign_key_hex {
                 let kid = key_id.as_deref().unwrap_or("scenario-runner");

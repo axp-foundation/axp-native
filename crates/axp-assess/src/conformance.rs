@@ -8,6 +8,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::probes::SessionResource;
 use crate::trust::{EvidenceAuth, TrustPolicy, hex_encode, verify_evidence_auth};
 
 /// Bound evidence from executing `axp-conformance` directly against the candidate endpoint.
@@ -17,6 +18,8 @@ pub struct ConformanceEvidence {
     pub candidate_commit_sha: String,
     pub endpoint: String,
     pub protocol_version: String,
+    #[serde(default)]
+    pub negotiated_resources: Vec<SessionResource>,
     pub runner_binary: String,
     pub runner_sha256: String,
     pub exit_code: i32,
@@ -70,10 +73,13 @@ pub struct IsolationManifest {
 
 /// Execute a pinned `axp-conformance` binary directly against `endpoint` and bind its result
 /// to `candidate_commit_sha` and the runner binary's SHA-256 digest.
+#[allow(clippy::too_many_arguments)]
 pub fn run_pinned_conformance(
     conformance_bin: &Path,
     endpoint: &str,
     workspace: &str,
+    negotiated_resources: &[SessionResource],
+    extra_args: &[String],
     token: Option<&str>,
     candidate_commit_sha: &str,
     timeout_secs: u64,
@@ -82,17 +88,35 @@ pub fn run_pinned_conformance(
         .map_err(|e| format!("read conformance binary {}: {e}", conformance_bin.display()))?;
     let runner_sha256 = format!("sha256:{}", hex_encode(&Sha256::digest(&bin_bytes)));
 
-    let ws_dir = if Path::new(workspace).is_dir() {
-        workspace.to_string()
+    // Propagate negotiated workspace resource if present; fall back to caller workspace.
+    let effective_ws = negotiated_resources
+        .iter()
+        .find(|r| r.kind == "workspace")
+        .map(|r| r.id.as_str())
+        .unwrap_or(workspace);
+    let ws_dir = if Path::new(effective_ws).is_dir() {
+        effective_ws.to_string()
     } else {
         let tmp = std::env::temp_dir().join(format!("axp-conf-ws-{}", std::process::id()));
         let _ = fs::create_dir_all(&tmp);
         tmp.display().to_string()
     };
 
+    // If the candidate serves over `unix://`, spin up an ephemeral loopback TCP->Unix bridge
+    // so `axp-conformance` (HTTP-only client) can test Unix-socket candidates without `socat`.
+    #[cfg(unix)]
+    let (_bridge_stop, target_url) = if let Some(sock_path) = endpoint.strip_prefix("unix://") {
+        let (stop, url) = spawn_unix_tcp_bridge(sock_path)?;
+        (Some(stop), url)
+    } else {
+        (None, endpoint.to_string())
+    };
+    #[cfg(not(unix))]
+    let target_url = endpoint.to_string();
+
     let mut cmd = Command::new(conformance_bin);
     cmd.arg("--url")
-        .arg(endpoint)
+        .arg(&target_url)
         .arg("--workspace")
         .arg(&ws_dir)
         .arg("--timeout-secs")
@@ -100,9 +124,17 @@ pub fn run_pinned_conformance(
     if let Some(tok) = token {
         cmd.arg("--token").arg(tok);
     }
+    for arg in extra_args {
+        cmd.arg(arg);
+    }
     let output = cmd
         .output()
         .map_err(|e| format!("execute {}: {e}", conformance_bin.display()))?;
+
+    #[cfg(unix)]
+    if let Some(stop) = _bridge_stop {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let mut combined = output.stdout.clone();
     combined.extend_from_slice(&output.stderr);
@@ -114,6 +146,7 @@ pub fn run_pinned_conformance(
         candidate_commit_sha: candidate_commit_sha.to_string(),
         endpoint: endpoint.to_string(),
         protocol_version: "1.0.0".to_string(),
+        negotiated_resources: negotiated_resources.to_vec(),
         runner_binary: conformance_bin.display().to_string(),
         runner_sha256,
         exit_code,
@@ -121,6 +154,57 @@ pub fn run_pinned_conformance(
         output_sha256,
         auth: None,
     })
+}
+
+#[cfg(unix)]
+fn spawn_unix_tcp_bridge(
+    sock_path: &str,
+) -> Result<(std::sync::Arc<std::sync::atomic::AtomicBool>, String), String> {
+    use std::io;
+    use std::net::TcpListener;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener =
+        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind loopback bridge: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("bridge local_addr: {e}"))?
+        .port();
+    let _ = listener.set_nonblocking(true);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let sock = sock_path.to_string();
+    std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut tcp, _)) => {
+                    let s = sock.clone();
+                    std::thread::spawn(move || {
+                        let _ = tcp.set_nonblocking(false);
+                        if let Ok(mut unix) = UnixStream::connect(&s)
+                            && let (Ok(mut tcp_r), Ok(mut unix_w)) =
+                                (tcp.try_clone(), unix.try_clone())
+                        {
+                            let t = std::thread::spawn(move || {
+                                let _ = io::copy(&mut tcp_r, &mut unix_w);
+                                let _ = unix_w.shutdown(std::net::Shutdown::Write);
+                            });
+                            let _ = io::copy(&mut unix, &mut tcp);
+                            let _ = tcp.shutdown(std::net::Shutdown::Write);
+                            let _ = t.join();
+                        }
+                    });
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok((stop, format!("http://127.0.0.1:{port}")))
 }
 
 /// Validate a `ConformanceEvidence` record against the assessed candidate commit, protocol,
@@ -284,6 +368,7 @@ mod tests {
             candidate_commit_sha: sha.clone(),
             endpoint: "http://127.0.0.1:7777".to_string(),
             protocol_version: "1.0.0".to_string(),
+            negotiated_resources: Vec::new(),
             runner_binary: "/usr/bin/axp-conformance".to_string(),
             runner_sha256: format!("sha256:{}", "b".repeat(64)),
             exit_code: 0,
