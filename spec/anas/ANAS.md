@@ -101,6 +101,15 @@ A UI click may resolve focus, selection and modifiers before generating a comman
 
 Keep the dependency direction clear. The application must be able to execute its domain rules without importing AXP transport types. A headless build must be able to run all promised commands without constructing a visible desktop. When an existing application depends on a GUI event loop, extract the command boundary or host the required runtime offscreen and test it under the promised conditions.
 
+### 3.2 Single-definition operation registry
+
+Maintaining parallel GUI callbacks, AXP handlers, schemas, permission checks and parity tests by hand creates a recurring maintenance tax that encourages drift and stubbing. Where the language and framework allow, define each domain operation once in a canonical typed registry and project its interfaces from that definition:
+
+- **Developer defines once:** typed parameters, bounds, domain logic, state transitions, permission requirements, preview/revision behaviour and expected outcome.
+- **Shared layer derives:** GUI command bindings, AXP capability registration, strict JSON Schemas, `CapabilityAnnotations`, grant enforcement, progress streaming and parity test scaffolding.
+
+A registry reduces boilerplate, but it does not replace independent discovery (**ANAS-02**). Assessment and CI MUST still scan user entry points outside the registry so GUI-only controls or direct mutations cannot hide from parity checks.
+
 ## 4. Build one operation end to end
 
 **ANAS-05.** For each distinct effect, complete the following sequence before advertising it in a release. Teams may develop multiple operations concurrently. Each needs its own evidence.

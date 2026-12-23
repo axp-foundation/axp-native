@@ -615,6 +615,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut has_undo_cap = false;
     let mut admin_approval_leaked = false;
     let mut cap_names: Vec<String> = Vec::new();
+    let mut read_only_probe_caps: Vec<String> = Vec::new();
+    let mut dry_run_probe_caps: Vec<String> = Vec::new();
     let mut tool_calls_by_capability: BTreeMap<String, u64> = BTreeMap::new();
 
     for entry in &cap_entries {
@@ -681,6 +683,15 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     }
                 }
             }
+            let req_fields: Vec<&str> = schema
+                .and_then(|s| s.get("required"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let supports_dry_run = schema
+                .and_then(|s| s.get("properties"))
+                .and_then(Value::as_object)
+                .is_some_and(|p| p.contains_key("dry_run"));
             if let Some(ann) = res.get("annotations").and_then(Value::as_object) {
                 if ann.contains_key("read_only")
                     || ann.contains_key("destructive")
@@ -689,10 +700,20 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 {
                     annotated_count += 1;
                 }
+                let is_ro = ann.get("read_only") == Some(&json!(true));
+                if is_ro && req_fields.is_empty() && read_only_probe_caps.len() < 3 {
+                    read_only_probe_caps.push(name.to_string());
+                }
                 if ann.get("read_only") == Some(&json!(false))
                     || ann.get("destructive") == Some(&json!(true))
                 {
                     has_mutations = true;
+                    if supports_dry_run
+                        && req_fields.iter().all(|r| *r == "dry_run")
+                        && dry_run_probe_caps.len() < 3
+                    {
+                        dry_run_probe_caps.push(name.to_string());
+                    }
                 }
             } else {
                 has_mutations = true;
@@ -803,6 +824,78 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         if let Ok((st, ct, _)) = client.request_raw("POST", "/state/subscribe", &hdrs, Some(b"{}"))
         {
             sse_subscribe_ok = st == 200 && ct.contains("text/event-stream");
+        }
+    }
+
+    // 4b. Live Read-Only & Dry-Run Invariance Probes (ANAS-06, ANAS-07)
+    let mut read_only_invariance_ok = true;
+    let mut dry_run_invariance_ok = true;
+    if has_state && has_execution && !state_uris.is_empty() {
+        let rev_sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
+        for cap in &read_only_probe_caps {
+            let before = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
+            if let Ok((_, job_body)) = client.rpc_call(
+                "job.run",
+                json!({ "capability": cap, "input": {}, "wait_ms": 2000 }),
+                Some(&cap_token),
+                Some(&session_id),
+                "2.0",
+            ) && has_artifact
+                && let Some((art_id, media_type)) = extract_artifact_ref(&job_body)
+            {
+                let auth_hdr = format!("Bearer {cap_token}");
+                let get_hdrs = [
+                    ("authorization", auth_hdr.as_str()),
+                    ("x-axp-session-id", session_id.as_str()),
+                ];
+                if let Ok((200, bytes)) =
+                    client.get_bytes(&format!("/artifacts/{art_id}"), &get_hdrs)
+                    && let Err(reason) = validate_artifact_content(&media_type, &bytes)
+                {
+                    tickets.push(make_ticket(
+                        "artifact",
+                        "blocking",
+                        &format!("GET /artifacts/{art_id} from {cap}"),
+                        &format!("non-degenerate {media_type} content"),
+                        reason,
+                        Some(&art_id),
+                    ));
+                }
+            }
+            let after = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
+            if revisions_advanced(&before, &after) {
+                read_only_invariance_ok = false;
+                tickets.push(make_ticket(
+                    "semantics",
+                    "high",
+                    &format!("job.run {cap} (read_only: true)"),
+                    "state:// revisions unchanged",
+                    "state:// revision advanced after read-only capability",
+                    None,
+                ));
+            }
+        }
+        for cap in &dry_run_probe_caps {
+            let before = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
+            let _ = client.rpc_call(
+                "job.run",
+                json!({ "capability": cap, "input": { "dry_run": true }, "wait_ms": 2000 }),
+                Some(&cap_token),
+                Some(&session_id),
+                "2.0",
+            );
+            let after = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
+            if revisions_advanced(&before, &after) {
+                dry_run_invariance_ok = false;
+                tickets.push(make_ticket(
+                    "semantics",
+                    "high",
+                    &format!("job.run {cap} with dry_run: true"),
+                    "state:// revisions unchanged on dry_run",
+                    "state:// revision advanced during dry_run",
+                    None,
+                ));
+            }
         }
     }
 
@@ -1054,15 +1147,38 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d2.no_noop_stubs",
         (
-            if no_stubs_verified { "pass" } else { "fail" },
-            if no_stubs_verified {
-                "0 stubs verified in live self-audit".into()
+            if no_stubs_verified && read_only_invariance_ok {
+                "pass"
+            } else {
+                "fail"
+            },
+            if no_stubs_verified && read_only_invariance_ok {
+                "0 stubs verified in live self-audit; read_only invariance passed".into()
+            } else if !read_only_invariance_ok {
+                "read_only capability mutated state:// revision".into()
             } else {
                 "requires live execution / --self-audit stub verification".into()
             },
         ),
     );
-    check_outcomes.insert("d2.mutation_safety_contracts", (if !has_mutations { "not_applicable" } else if has_dry_run_cap && (has_revision_cap || has_idempotency_cap) { "pass" } else { "fail" }, format!("dry_run={has_dry_run_cap}, expected_revision={has_revision_cap}, idempotency_key={has_idempotency_cap}")));
+    check_outcomes.insert(
+        "d2.mutation_safety_contracts",
+        (
+            if !has_mutations {
+                "not_applicable"
+            } else if has_dry_run_cap
+                && (has_revision_cap || has_idempotency_cap)
+                && dry_run_invariance_ok
+            {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!(
+                "dry_run={has_dry_run_cap}, dry_run_invariance={dry_run_invariance_ok}, expected_revision={has_revision_cap}, idempotency_key={has_idempotency_cap}"
+            ),
+        ),
+    );
     check_outcomes.insert(
         "d2.semantic_execution_coverage",
         (
@@ -1502,10 +1618,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         ),
     );
 
-    // Score D1..D10 using exact integer half-up rounding from rubric.json
+    // Score D1..D10 using exact integer half-up rounding from rubric.json.
+    // Fully N/A dimensions (`max_app == 0`) do NOT award free points to `total_score`.
     let mut dimensions_map = Map::new();
     let mut dim_scores: BTreeMap<String, u64> = BTreeMap::new();
-    let mut total_score: u64 = 0;
+    let mut dim_applicability: Vec<(u64, bool)> = Vec::new();
 
     for dim in rubric["dimensions"]
         .as_array()
@@ -1540,11 +1657,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             }));
         }
 
+        let applicable = max_app > 0;
         let score = (10 * earned + (max_app / 2))
             .checked_div(max_app)
             .unwrap_or(10);
         dim_scores.insert(dim_id.clone(), score);
-        total_score += score;
+        dim_applicability.push((score, applicable));
         dimensions_map.insert(
             dim_id,
             json!({
@@ -1553,6 +1671,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             }),
         );
     }
+    let total_score = compute_total_score_over_applicable(&dim_applicability);
 
     // Evaluate HI-1..HI-8
     let hi_1 = if opts.conformance_passed {
@@ -1966,6 +2085,99 @@ fn has_valid_provenance(prov: &Value) -> bool {
     non_empty("issuer") && non_empty("workflow") && non_empty("run_id") && sha_ok && sig_ok
 }
 
+fn read_state_revisions(
+    client: &mut AxpClient,
+    uris: &[&str],
+    cap_token: &str,
+    session_id: &str,
+) -> BTreeMap<String, u64> {
+    let mut revs = BTreeMap::new();
+    for uri in uris {
+        if let Ok((_, body)) = client.rpc_call(
+            "state.read",
+            json!({ "uri": uri }),
+            Some(cap_token),
+            Some(session_id),
+            "2.0",
+        ) && let Some(rev) = body
+            .get("result")
+            .and_then(|r| r.get("revision"))
+            .and_then(Value::as_u64)
+        {
+            revs.insert((*uri).to_string(), rev);
+        }
+    }
+    revs
+}
+
+fn revisions_advanced(before: &BTreeMap<String, u64>, after: &BTreeMap<String, u64>) -> bool {
+    after.iter().any(|(uri, &rev_after)| {
+        before
+            .get(uri)
+            .is_some_and(|&rev_before| rev_after > rev_before)
+    })
+}
+
+fn compute_total_score_over_applicable(dim_results: &[(u64, bool)]) -> u64 {
+    let mut sum = 0u64;
+    let mut applicable_count = 0u64;
+    for &(score, applicable) in dim_results {
+        if applicable {
+            sum += score;
+            applicable_count += 1;
+        }
+    }
+    (10 * sum + (applicable_count / 2))
+        .checked_div(applicable_count)
+        .unwrap_or(0)
+}
+
+fn extract_artifact_ref(v: &Value) -> Option<(String, String)> {
+    match v {
+        Value::Object(map) => {
+            if let (Some(id), Some(mt)) = (
+                map.get("artifact_id").and_then(Value::as_str),
+                map.get("media_type").and_then(Value::as_str),
+            ) {
+                return Some((id.to_string(), mt.to_string()));
+            }
+            for val in map.values() {
+                if let Some(found) = extract_artifact_ref(val) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(extract_artifact_ref),
+        _ => None,
+    }
+}
+
+/// Reject degenerate synthetic artifacts (e.g. 1x1 stub PNGs or empty content-less PDFs) per ANAS-15.
+fn validate_artifact_content(media_type: &str, bytes: &[u8]) -> Result<(), &'static str> {
+    if media_type.eq_ignore_ascii_case("image/png") {
+        const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+        if bytes.len() < 24 || &bytes[..8] != PNG_SIG || &bytes[12..16] != b"IHDR" {
+            return Err("invalid PNG header");
+        }
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if width <= 1 && height <= 1 {
+            return Err("degenerate 1x1 synthetic PNG");
+        }
+    } else if media_type.eq_ignore_ascii_case("application/pdf") {
+        if !bytes.starts_with(b"%PDF-") || !bytes.windows(5).any(|w| w == b"%%EOF") {
+            return Err("invalid PDF header or trailer");
+        }
+        let has_content =
+            bytes.windows(9).any(|w| w == b"/Contents") || bytes.windows(6).any(|w| w == b"stream");
+        if !has_content {
+            return Err("empty synthetic PDF stub without content stream");
+        }
+    }
+    Ok(())
+}
+
 fn hex_sha256(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -2152,5 +2364,44 @@ mod tests {
             "commit_sha": "a".repeat(40),
             "signature_digest": format!("sha256:{}", "b".repeat(64))
         })));
+    }
+
+    #[test]
+    fn na_dimension_does_not_award_free_points_to_total_score() {
+        // 9 applicable dimensions at 8/10 + 1 N/A dimension must yield 80, not 82.
+        let mut dims = vec![(8, true); 9];
+        dims.push((10, false));
+        assert_eq!(compute_total_score_over_applicable(&dims), 80);
+
+        // All 10 applicable sums directly.
+        let all_ten = vec![(9, true); 10];
+        assert_eq!(compute_total_score_over_applicable(&all_ten), 90);
+
+        // Zero applicable yields 0.
+        assert_eq!(compute_total_score_over_applicable(&[(10, false)]), 0);
+    }
+
+    #[test]
+    fn artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs() {
+        // 1x1 transparent PNG stub
+        let png_1x1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        ];
+        assert!(validate_artifact_content("image/png", png_1x1).is_err());
+
+        // 16x16 PNG header
+        let mut png_16x16 = png_1x1.to_vec();
+        png_16x16[19] = 16;
+        png_16x16[23] = 16;
+        assert!(validate_artifact_content("image/png", &png_16x16).is_ok());
+
+        // Empty PDF stub with only /Title (no /Contents or stream)
+        let stub_pdf = b"%PDF-1.4\n1 0 obj\n<< /Title (Fake) >>\nendobj\n%%EOF\n";
+        assert!(validate_artifact_content("application/pdf", stub_pdf).is_err());
+
+        // Real PDF with page content stream
+        let real_pdf = b"%PDF-1.4\n1 0 obj\n<< /Contents 2 0 R >>\nendobj\n2 0 obj\nstream\nBT (Hello) Tj ET\nendstream\nendobj\n%%EOF\n";
+        assert!(validate_artifact_content("application/pdf", real_pdf).is_ok());
     }
 }

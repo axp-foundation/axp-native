@@ -575,6 +575,26 @@ fn run_coverage(
             "State URIs found:  {}",
             report.metrics.state_coverage.observable_via_axp
         );
+        let unwired_axp_caps = report
+            .operations
+            .iter()
+            .filter(|o| {
+                o.confidence == axp_coverage::EvidenceConfidence::Candidate
+                    && o.domain_handlers.is_empty()
+            })
+            .count();
+        let gui_bypasses = report
+            .operations
+            .iter()
+            .filter(|o| {
+                o.status == axp_coverage::OperationStatus::Uncovered
+                    && o.confidence != axp_coverage::EvidenceConfidence::Candidate
+                    && o.axp_capabilities.is_empty()
+                    && !o.app_entry_points.is_empty()
+            })
+            .count();
+        println!("Unwired AXP caps:  {unwired_axp_caps}");
+        println!("GUI bypasses:      {gui_bypasses}");
         println!("Policy violations: {}", s.policy_violations_count);
         if !report.analyzer.detectors.is_empty() {
             println!(
