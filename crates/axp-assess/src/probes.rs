@@ -748,7 +748,13 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             }
         }
 
-        for uri in state_uris.iter().take(10) {
+        let mut probe_uris: Vec<&str> = state_uris.iter().take(10).map(String::as_str).collect();
+        if state_uris.iter().any(|u| u == "state://host/presence")
+            && !probe_uris.contains(&"state://host/presence")
+        {
+            probe_uris.push("state://host/presence");
+        }
+        for uri in probe_uris {
             let (_, rbody) = client.rpc_call(
                 "state.read",
                 json!({ "uri": uri }),
