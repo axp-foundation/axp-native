@@ -93,6 +93,14 @@
           "type": "string",
           "enum": ["verified", "self_assessed"]
         },
+        "evidence_class": {
+          "type": "string",
+          "enum": ["unit_test", "integration_mock", "live_production", "independent_challenge"]
+        },
+        "assessment_context": {
+          "type": "string",
+          "enum": ["local_development", "independently_verified"]
+        },
         "provenance": {
           "type": "object",
           "additionalProperties": false,
@@ -155,6 +163,10 @@
             "type": "string",
             "enum": ["axp.core", "axp.execution", "axp.state", "axp.artifact"]
           }
+        },
+        "tool_coverage": {
+          "type": "string",
+          "enum": ["protocol_only_no_tools", "with_application_tools", "cli_attestation_only", "unknown"]
         }
       }
     },
@@ -464,6 +476,46 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "max_permitted_tier": {
+          "type": "string",
+          "enum": ["none", "compatible", "bronze", "silver", "gold", "platinum"]
+        }
+      }
+    },
+    "scoring_trace": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requirement_id",
+          "dimension",
+          "applicability",
+          "evidence_refs",
+          "evidence_class",
+          "assurance_level",
+          "expected_predicate",
+          "observed_result",
+          "recomputed_verdict",
+          "points_earned",
+          "points_available",
+          "blocking"
+        ],
+        "properties": {
+          "requirement_id": { "type": "string", "minLength": 1 },
+          "dimension": { "type": "string", "minLength": 1 },
+          "applicability": { "type": "string", "enum": ["applicable", "not_applicable"] },
+          "evidence_refs": { "type": "array", "items": { "type": "string" } },
+          "evidence_class": { "type": "string", "minLength": 1 },
+          "assurance_level": { "type": "string", "enum": ["E0", "E1", "E2", "E3"] },
+          "expected_predicate": { "type": "string" },
+          "observed_result": { "type": "string" },
+          "recomputed_verdict": { "type": "string", "enum": ["pass", "fail", "unverified", "not_applicable"] },
+          "points_earned": { "type": "integer", "minimum": 0 },
+          "points_available": { "type": "integer", "minimum": 0 },
+          "withheld_reason": { "type": ["string", "null"] },
+          "blocking": { "type": "boolean" }
         }
       }
     }

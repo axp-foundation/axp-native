@@ -14,6 +14,11 @@
   - Applicant-carried public keys or self-declared booleans MUST NEVER authorize `verification.status = "verified"`.
 - **Equivalent implementations:** Any conforming implementation of `axp-assess` or `axp-assess verify` in any programming language MUST produce identical scores, rounding, tier verdicts, and trust decisions on `spec/vectors/scoring-vectors.json` and `spec/vectors/trust-vectors.json`.
 
+### 1.1 Evidence-Tamper Trust Boundary & Assessment Contexts
+
+- **Tamper boundary:** Unsigned tampering is detectable only when it creates a semantic or manifest contradiction. Detecting a consistent full-package rewrite requires cryptographic provenance verified under `TrustPolicy`.
+- **Assessment contexts:** Reports distinguish `local_development` (local, self-assessed runs without external trust binding) from `independently_verified` (runs corroborated under an authorized `TrustPolicy` and reproducible recomputation).
+
 ---
 
 ## 2. Credential Semantics, Reproducibility & Version Transitions

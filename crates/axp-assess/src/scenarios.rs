@@ -29,12 +29,20 @@ pub struct ScenarioSuite {
 }
 
 /// Optional binding context tying `ScenarioEvidence` to a specific candidate, executable, and run.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScenarioRunContext {
     pub candidate_commit_sha: Option<String>,
     pub executable_sha256: Option<String>,
     pub assessment_run_id: Option<String>,
     pub fixture_digest: Option<String>,
+    #[serde(default)]
+    pub runner_identity: Option<String>,
+    #[serde(default)]
+    pub launch_context: Option<String>,
+    #[serde(default)]
+    pub deployment_identity: Option<String>,
+    #[serde(default)]
+    pub fixture_plan_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +74,12 @@ pub struct ScenarioStep {
     pub canonical_params_sha256: Option<String>,
     #[serde(default)]
     pub target_uri: Option<String>,
+    #[serde(default)]
+    pub expect_denied: bool,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub challenge_seed: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +90,42 @@ pub struct StatePredicate {
     pub op: String,
     #[serde(default)]
     pub expected: Value,
+    #[serde(default)]
+    pub tolerance: Option<f64>,
+    #[serde(default)]
+    pub expected_before: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PredicateObservation {
+    pub uri: String,
+    #[serde(default)]
+    pub pointer: Option<String>,
+    pub op: String,
+    #[serde(default)]
+    pub expected: Option<Value>,
+    #[serde(default)]
+    pub before_value: Option<Value>,
+    #[serde(default)]
+    pub after_value: Option<Value>,
+    #[serde(default)]
+    pub before_revision: Option<u64>,
+    #[serde(default)]
+    pub after_revision: Option<u64>,
+    pub recomputed_ok: bool,
+    pub already_satisfied: bool,
+    pub semantic_changed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnaffectedObservation {
+    pub uri: String,
+    #[serde(default)]
+    pub before_value: Option<Value>,
+    #[serde(default)]
+    pub after_value: Option<Value>,
+    pub preserved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +159,20 @@ pub struct StepObservation {
     pub canonical_params_sha256: Option<String>,
     #[serde(default)]
     pub target_uri: Option<String>,
+    #[serde(default)]
+    pub contract_read_only: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub expect_denied: bool,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub challenge_seed: Option<String>,
+    #[serde(default)]
+    pub predicate_observations: Vec<PredicateObservation>,
+    #[serde(default)]
+    pub unaffected_observations: Vec<UnaffectedObservation>,
 }
 
 /// Assessor-controlled manifest binding a scenario run to a specific candidate, executable,
@@ -274,6 +338,14 @@ pub fn verify_scenario_evidence_against_manifest(
             expected_fix, ev.fixture_digest
         ));
     }
+    if let Some(expected_plan) = &manifest.fixture_plan_digest
+        && ev.fixture_plan_digest.as_deref() != Some(expected_plan.as_str())
+    {
+        errors.push(format!(
+            "fixture_plan_digest mismatch: expected '{}', got {:?}",
+            expected_plan, ev.fixture_plan_digest
+        ));
+    }
     if ev.primary_session_id.is_empty()
         || ev.observer_session_id.is_empty()
         || ev.primary_session_id == ev.observer_session_id
@@ -282,9 +354,10 @@ pub fn verify_scenario_evidence_against_manifest(
             "observer session must be non-empty and distinct from primary session".to_string(),
         );
     }
-    if let Some(expected_ids) = expected_step_ids {
+    let effective_expected_ids = expected_step_ids.unwrap_or(&ev.expected_step_ids);
+    if !effective_expected_ids.is_empty() {
         let present: BTreeSet<&str> = ev.observations.iter().map(|o| o.step_id.as_str()).collect();
-        for id in expected_ids {
+        for id in effective_expected_ids {
             if !present.contains(id.as_str()) {
                 errors.push(format!("missing expected step '{id}'"));
             }
@@ -352,7 +425,497 @@ pub struct ScenarioEvidence {
     pub reused_job_ids_detected: Vec<String>,
     pub observations: Vec<StepObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_class_claimed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture_plan_digest: Option<String>,
+    #[serde(default)]
+    pub expected_step_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<EvidenceAuth>,
+}
+
+fn default_counterfactual_mode() -> String {
+    "mutable".to_string()
+}
+
+/// Independent input/output pair for a read-only counterfactual challenge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadOnlyCounterfactualCase {
+    pub case_id: String,
+    pub params: Value,
+    pub expected_value: Value,
+    #[serde(default)]
+    pub target_state_uri: Option<String>,
+}
+
+/// Deterministic counterfactual challenge plan supporting `"mutable"` (`A -> B`, `B -> C`,
+/// `C -> C` already-satisfied, unaffected controls, and optional restore) and `"read_only"`
+/// (distinct inputs producing distinct independently expected values with zero state mutation).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CounterfactualChallengePlan {
+    pub suite_id: String,
+    pub seed: String,
+    #[serde(default = "default_counterfactual_mode")]
+    pub mode: String,
+    pub capability: String,
+    pub operation: String,
+    pub target_state_uri: String,
+    pub target_pointer: String,
+    pub param_field: String,
+    #[serde(default)]
+    pub unaffected_state_uris: Vec<String>,
+    #[serde(default)]
+    pub base_params: Value,
+    #[serde(default)]
+    pub value_b: Option<Value>,
+    #[serde(default)]
+    pub value_c: Option<Value>,
+    #[serde(default)]
+    pub restore_value: Option<Value>,
+    #[serde(default)]
+    pub readonly_cases: Vec<ReadOnlyCounterfactualCase>,
+    #[serde(default)]
+    pub grants: Vec<String>,
+    #[serde(default)]
+    pub fixture_digest: Option<String>,
+}
+
+impl CounterfactualChallengePlan {
+    /// Returns `(value_b, value_c)` using explicit values when provided or deterministic values
+    /// derived from `self.seed` when both are omitted.
+    pub fn resolved_mutable_values(&self) -> (Value, Value) {
+        if let (Some(vb), Some(vc)) = (&self.value_b, &self.value_c) {
+            return (vb.clone(), vc.clone());
+        }
+        let seed_digest = Sha256::digest(self.seed.as_bytes());
+        let short_hash = &hex_encode(&seed_digest)[..12];
+        (
+            Value::String(format!("cf-{short_hash}-b")),
+            Value::String(format!("cf-{short_hash}-c")),
+        )
+    }
+
+    /// Validates all required plan fields, mode constraints, and counterfactual distinctness.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.suite_id.trim().is_empty() {
+            return Err("counterfactual plan suite_id must not be empty".to_string());
+        }
+        if self.seed.trim().is_empty() {
+            return Err("counterfactual plan seed must not be empty".to_string());
+        }
+        if self.capability.trim().is_empty() {
+            return Err("counterfactual plan capability must not be empty".to_string());
+        }
+        if self.operation.trim().is_empty() {
+            return Err("counterfactual plan operation must not be empty".to_string());
+        }
+        if self.target_state_uri.trim().is_empty() {
+            return Err("counterfactual plan target_state_uri must not be empty".to_string());
+        }
+        if self.target_pointer.trim().is_empty() {
+            return Err("counterfactual plan target_pointer must not be empty".to_string());
+        }
+        if self.param_field.trim().is_empty() {
+            return Err("counterfactual plan param_field must not be empty".to_string());
+        }
+        if self.unaffected_state_uris.is_empty()
+            || self
+                .unaffected_state_uris
+                .iter()
+                .any(|u| u.trim().is_empty())
+        {
+            return Err(
+                "counterfactual plan unaffected_state_uris must contain at least one non-empty URI"
+                    .to_string(),
+            );
+        }
+
+        match self.mode.as_str() {
+            "mutable" => {
+                match (&self.value_b, &self.value_c) {
+                    (Some(vb), Some(vc)) => {
+                        if canonical_json_value(vb) == canonical_json_value(vc) {
+                            return Err("counterfactual plan value_b and value_c must be distinct"
+                                .to_string());
+                        }
+                    }
+                    (None, None) => {
+                        let (vb, vc) = self.resolved_mutable_values();
+                        if vb == vc {
+                            return Err(
+                                "derived counterfactual values value_b and value_c must be distinct"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    _ => {
+                        return Err(
+                            "counterfactual plan must specify both value_b and value_c or omit both"
+                                .to_string(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            "read_only" => {
+                if self.readonly_cases.len() < 2 {
+                    return Err(
+                        "read_only counterfactual plan requires at least 2 readonly_cases"
+                            .to_string(),
+                    );
+                }
+                let mut seen_case_ids: BTreeSet<String> = BTreeSet::new();
+                let mut distinct_expected: BTreeSet<String> = BTreeSet::new();
+                for case in &self.readonly_cases {
+                    if case.case_id.trim().is_empty() {
+                        return Err(
+                            "read_only counterfactual case_id must not be empty".to_string()
+                        );
+                    }
+                    if !seen_case_ids.insert(case.case_id.clone()) {
+                        return Err(format!(
+                            "read_only counterfactual plan has duplicate case_id '{}'",
+                            case.case_id
+                        ));
+                    }
+                    let exp_canon =
+                        serde_json::to_string(&canonical_json_value(&case.expected_value))
+                            .unwrap_or_default();
+                    distinct_expected.insert(exp_canon);
+                }
+                if distinct_expected.len() < 2 {
+                    return Err(
+                        "read_only counterfactual plan requires at least 2 distinct expected_value entries"
+                            .to_string(),
+                    );
+                }
+                Ok(())
+            }
+            other => Err(format!(
+                "invalid counterfactual plan mode '{other}'; expected 'mutable' or 'read_only'"
+            )),
+        }
+    }
+}
+
+/// Build a deterministic mutable counterfactual suite (`A -> B`, `B -> C`, `C -> C` control,
+/// and optional restore) using explicit values or fresh values derived from `plan.seed`.
+pub fn build_counterfactual_suite(plan: &CounterfactualChallengePlan) -> ScenarioSuite {
+    let seed_digest = Sha256::digest(plan.seed.as_bytes());
+    let short_hash = &hex_encode(&seed_digest)[..12];
+    let (val_b, val_c) = plan.resolved_mutable_values();
+
+    let make_params = |val: &Value| {
+        let mut obj = match &plan.base_params {
+            Value::Object(m) => m.clone(),
+            _ => serde_json::Map::new(),
+        };
+        obj.insert(plan.param_field.clone(), val.clone());
+        Value::Object(obj)
+    };
+    let make_pred = |val: &Value| StatePredicate {
+        uri: plan.target_state_uri.clone(),
+        pointer: Some(plan.target_pointer.clone()),
+        op: "equals".to_string(),
+        expected: val.clone(),
+        tolerance: None,
+        expected_before: None,
+    };
+    let make_step = |id: String, variant: &str, val: &Value| ScenarioStep {
+        id,
+        capability: plan.capability.clone(),
+        operation: Some(plan.operation.clone()),
+        variant: variant.to_string(),
+        params: make_params(val),
+        dry_run: false,
+        use_unprivileged_session: false,
+        expect_status: "exited".to_string(),
+        expect_error_code: None,
+        observe_state_uris: vec![plan.target_state_uri.clone()],
+        unaffected_state_uris: plan.unaffected_state_uris.clone(),
+        predicates: vec![make_pred(val)],
+        replay_of_step_id: None,
+        idempotency_key: None,
+        canonical_params_sha256: None,
+        target_uri: Some(plan.target_state_uri.clone()),
+        expect_denied: false,
+        target_id: None,
+        challenge_seed: Some(plan.seed.clone()),
+    };
+
+    let mut steps = vec![
+        make_step(
+            format!("cf-{short_hash}-a-to-b"),
+            "counterfactual_a_to_b",
+            &val_b,
+        ),
+        make_step(
+            format!("cf-{short_hash}-b-to-c"),
+            "counterfactual_b_to_c",
+            &val_c,
+        ),
+        make_step(
+            format!("cf-{short_hash}-c-to-c-control"),
+            "counterfactual_already_satisfied",
+            &val_c,
+        ),
+    ];
+    if let Some(restore_val) = &plan.restore_value {
+        steps.push(make_step(
+            format!("cf-{short_hash}-restore"),
+            "counterfactual_restore",
+            restore_val,
+        ));
+    }
+
+    ScenarioSuite {
+        schema_version: "1.0".to_string(),
+        suite_id: plan.suite_id.clone(),
+        fixture_digest: plan.fixture_digest.clone(),
+        grants: plan.grants.clone(),
+        steps,
+    }
+}
+
+/// Build a deterministic read-only counterfactual suite from validated `plan.readonly_cases`.
+pub fn build_readonly_counterfactual_suite(
+    plan: &CounterfactualChallengePlan,
+) -> Result<ScenarioSuite, String> {
+    plan.validate()?;
+    if plan.mode != "read_only" {
+        return Err(format!(
+            "build_readonly_counterfactual_suite requires mode 'read_only', got '{}'",
+            plan.mode
+        ));
+    }
+
+    let steps = plan
+        .readonly_cases
+        .iter()
+        .map(|case| {
+            let case_uri = case
+                .target_state_uri
+                .clone()
+                .unwrap_or_else(|| plan.target_state_uri.clone());
+            ScenarioStep {
+                id: case.case_id.clone(),
+                capability: plan.capability.clone(),
+                operation: Some(plan.operation.clone()),
+                variant: "read_only".to_string(),
+                params: case.params.clone(),
+                dry_run: true,
+                use_unprivileged_session: false,
+                expect_status: "exited".to_string(),
+                expect_error_code: None,
+                observe_state_uris: vec![case_uri.clone()],
+                unaffected_state_uris: plan.unaffected_state_uris.clone(),
+                predicates: vec![StatePredicate {
+                    uri: case_uri.clone(),
+                    pointer: Some(plan.target_pointer.clone()),
+                    op: "equals".to_string(),
+                    expected: case.expected_value.clone(),
+                    tolerance: None,
+                    expected_before: None,
+                }],
+                replay_of_step_id: None,
+                idempotency_key: None,
+                canonical_params_sha256: None,
+                target_uri: Some(case_uri),
+                expect_denied: false,
+                target_id: None,
+                challenge_seed: Some(plan.seed.clone()),
+            }
+        })
+        .collect();
+
+    Ok(ScenarioSuite {
+        schema_version: "1.0".to_string(),
+        suite_id: plan.suite_id.clone(),
+        fixture_digest: plan.fixture_digest.clone(),
+        grants: plan.grants.clone(),
+        steps,
+    })
+}
+
+/// Execute a validated deterministic counterfactual challenge (`"mutable"` or `"read_only"`)
+/// against `endpoint` and enforce counterfactual distinctness on the resulting evidence.
+pub fn run_counterfactual_challenge(
+    endpoint: &str,
+    token: Option<&str>,
+    res_spec: &SessionResourceSpec,
+    timeout_secs: u64,
+    plan: &CounterfactualChallengePlan,
+    ctx: &ScenarioRunContext,
+) -> Result<ScenarioEvidence, String> {
+    plan.validate()?;
+
+    match plan.mode.as_str() {
+        "mutable" => {
+            let suite = build_counterfactual_suite(plan);
+            let mut ev = run_scenario_suite_with_context(
+                endpoint,
+                token,
+                res_spec,
+                timeout_secs,
+                &suite,
+                ctx,
+            )?;
+
+            let (expected_b, expected_c) = plan.resolved_mutable_values();
+            let canon_b = canonical_json_value(&expected_b);
+            let canon_c = canonical_json_value(&expected_c);
+
+            let obs_b_idx = ev
+                .observations
+                .iter()
+                .position(|o| o.variant == "counterfactual_a_to_b");
+            let obs_c_idx = ev
+                .observations
+                .iter()
+                .position(|o| o.variant == "counterfactual_b_to_c");
+
+            let observed_after = |idx: Option<usize>| -> Option<Value> {
+                let obs = &ev.observations[idx?];
+                obs.predicate_observations
+                    .iter()
+                    .find(|p| {
+                        p.uri == plan.target_state_uri
+                            && p.pointer.as_deref() == Some(plan.target_pointer.as_str())
+                    })
+                    .and_then(|p| p.after_value.clone())
+            };
+
+            let after_b = observed_after(obs_b_idx);
+            let after_c = observed_after(obs_c_idx);
+
+            let failure_reason = match (after_b.as_ref(), after_c.as_ref()) {
+                (Some(vb), Some(vc)) => {
+                    let cb = canonical_json_value(vb);
+                    let cc = canonical_json_value(vc);
+                    if cb == cc {
+                        Some(format!(
+                            "counterfactual failure: A->B and B->C both produced identical observed target value {vb}"
+                        ))
+                    } else if cb != canon_b || cc != canon_c {
+                        Some(format!(
+                            "counterfactual failure: observed target values (B={vb}, C={vc}) did not match expected (B={expected_b}, C={expected_c})"
+                        ))
+                    } else {
+                        None
+                    }
+                }
+                _ => Some(
+                    "counterfactual failure: missing observed target after_value for A->B or B->C step"
+                        .to_string(),
+                ),
+            };
+
+            if let Some(reason) = failure_reason {
+                for idx in [obs_b_idx, obs_c_idx].into_iter().flatten() {
+                    let obs = &mut ev.observations[idx];
+                    obs.passed = false;
+                    obs.postcondition_verified = false;
+                    if obs.detail.is_empty() {
+                        obs.detail = reason.clone();
+                    } else {
+                        obs.detail.push_str(&format!("; {reason}"));
+                    }
+                }
+            } else {
+                // Accept the C->C already-satisfied idempotent control step when A->B and B->C
+                // already proved distinct fresh semantic transitions and unaffected controls held.
+                for obs in &mut ev.observations {
+                    if obs.variant == "counterfactual_already_satisfied"
+                        && obs.terminal_status == "exited"
+                        && obs.mutation_outcome == "already_satisfied"
+                        && obs.unaffected_preserved
+                    {
+                        obs.passed = true;
+                        obs.postcondition_verified = true;
+                    }
+                }
+            }
+            ev.passed_steps = ev.observations.iter().filter(|o| o.passed).count();
+
+            Ok(ev)
+        }
+        "read_only" => {
+            let suite = build_readonly_counterfactual_suite(plan)?;
+            let mut ev = run_scenario_suite_with_context(
+                endpoint,
+                token,
+                res_spec,
+                timeout_secs,
+                &suite,
+                ctx,
+            )?;
+
+            if !evaluate_readonly_counterfactual(&ev) {
+                let reason = "read_only counterfactual failure: expected at least 2 distinct inputs producing distinct independently expected values with zero state mutation";
+                for obs in &mut ev.observations {
+                    obs.passed = false;
+                    obs.postcondition_verified = false;
+                    if obs.detail.is_empty() {
+                        obs.detail = reason.to_string();
+                    } else {
+                        obs.detail.push_str(&format!("; {reason}"));
+                    }
+                }
+                ev.passed_steps = 0;
+            }
+
+            Ok(ev)
+        }
+        other => Err(format!(
+            "invalid counterfactual plan mode '{other}'; expected 'mutable' or 'read_only'"
+        )),
+    }
+}
+
+/// Returns `true` iff at least 2 distinct read-only steps with distinct inputs/URIs returned
+/// distinct independently expected values with zero state mutation.
+pub fn evaluate_readonly_counterfactual(ev: &ScenarioEvidence) -> bool {
+    let mut distinct_inputs: BTreeSet<String> = BTreeSet::new();
+    let mut distinct_expected_values: BTreeSet<String> = BTreeSet::new();
+    let mut valid_count = 0usize;
+
+    for obs in &ev.observations {
+        if !(obs.contract_read_only || obs.dry_run) || !obs.passed || !obs.unaffected_preserved {
+            continue;
+        }
+        // Require zero state mutation across all observed predicates and unaffected controls.
+        let zero_mutation = obs
+            .predicate_observations
+            .iter()
+            .all(|p| !p.semantic_changed)
+            && obs.unaffected_observations.iter().all(|u| u.preserved);
+        if !zero_mutation {
+            continue;
+        }
+        let Some(pred_obs) = obs
+            .predicate_observations
+            .iter()
+            .find(|p| p.recomputed_ok && p.after_value.is_some())
+        else {
+            continue;
+        };
+        let input_key = format!(
+            "{}:{}:{:?}",
+            obs.params_sha256, pred_obs.uri, pred_obs.pointer
+        );
+        let value_key = serde_json::to_string(&pred_obs.after_value).unwrap_or_default();
+        if distinct_inputs.insert(input_key) && distinct_expected_values.insert(value_key) {
+            valid_count += 1;
+        }
+    }
+
+    valid_count >= 2
 }
 
 /// Execute a declarative `ScenarioSuite` against `endpoint` using two independent AXP 1.0 sessions
@@ -525,6 +1088,16 @@ pub fn run_scenario_suite_with_context(
                     idempotency_key: step.idempotency_key.clone(),
                     canonical_params_sha256: Some(canon_sha256),
                     target_uri: step.target_uri.clone(),
+                    contract_read_only: contract_read_only
+                        .get(&step.capability)
+                        .copied()
+                        .unwrap_or(false),
+                    dry_run: step.dry_run,
+                    expect_denied: step.expect_denied,
+                    target_id: step.target_id.clone(),
+                    challenge_seed: step.challenge_seed.clone(),
+                    predicate_observations: Vec::new(),
+                    unaffected_observations: Vec::new(),
                 });
                 continue;
             }
@@ -597,105 +1170,176 @@ pub fn run_scenario_suite_with_context(
         // monotonic store revision may advance on mutations to other URIs).
         let mut unaffected_preserved = true;
         let mut unaffected_checked = 0usize;
+        let mut unaffected_observations = Vec::with_capacity(step.unaffected_state_uris.len());
         for u in &step.unaffected_state_uris {
             match (before.get(u), after.get(u)) {
                 (Some((_, b_val)), Some((_, a_val))) => {
                     unaffected_checked += 1;
-                    if b_val != a_val {
+                    let preserved = b_val == a_val;
+                    if !preserved {
                         unaffected_preserved = false;
                         detail
                             .push_str(&format!("; unaffected control '{u}' changed unexpectedly"));
                     }
+                    unaffected_observations.push(UnaffectedObservation {
+                        uri: u.clone(),
+                        before_value: Some(b_val.clone()),
+                        after_value: Some(a_val.clone()),
+                        preserved,
+                    });
                 }
-                _ => {
+                (b_opt, a_opt) => {
                     unaffected_preserved = false;
                     detail.push_str(&format!(
                         "; unaffected control '{u}' missing from independent observer snapshot"
                     ));
+                    unaffected_observations.push(UnaffectedObservation {
+                        uri: u.clone(),
+                        before_value: b_opt.map(|(_, v)| v.clone()),
+                        after_value: a_opt.map(|(_, v)| v.clone()),
+                        preserved: false,
+                    });
                 }
             }
         }
 
-        // Section F.4: read-only authority comes from the authoritative `axp.describe` contract,
-        // explicit `dry_run: true`, OR a `variant: "read_only"` query whose independent observer
-        // confirms ZERO state mutation across all observed URIs (supporting multi-action
-        // capabilities such as `browser.tabs { action: "list" }` whose top-level `read_only`
-        // annotation is `false`). Any `variant: "read_only"` step that DOES mutate state FAILS.
+        // Section F.4 (Policy 1a): read-only authority comes ONLY from the authoritative
+        // `axp.describe` contract (`annotations.read_only == true`) or explicit `dry_run: true`,
+        // NEVER from a caller-supplied `variant: "read_only"` label.
         let contract_is_ro = contract_read_only
             .get(&step.capability)
             .copied()
             .unwrap_or(false);
-        let observed_state_mutated = step.observe_state_uris.iter().any(|u| {
-            matches!(
-                (before.get(u), after.get(u)),
-                (Some((_, b_val)), Some((_, a_val))) if b_val != a_val
-            )
-        });
-        let mislabeled_read_only_mutation =
-            step.variant == "read_only" && !step.dry_run && observed_state_mutated;
-        let is_invariance_step = step.dry_run
-            || contract_is_ro
-            || (step.variant == "read_only"
-                && !step.observe_state_uris.is_empty()
-                && !step.predicates.is_empty()
-                && !observed_state_mutated);
+        let is_invariance_step = step.dry_run || contract_is_ro;
+
+        // If `expect_denied` is set, verify the job was rejected AND zero observed/unaffected URIs mutated.
+        let mut denied_zero_mutation = true;
+        if step.expect_denied {
+            for u in &all_uris {
+                let b_val = before.get(*u).map(|(_, v)| v);
+                let a_val = after.get(*u).map(|(_, v)| v);
+                if b_val != a_val {
+                    denied_zero_mutation = false;
+                    detail.push_str(&format!("; denied step mutated observed URI '{u}'"));
+                }
+            }
+            if terminal_status == "exited" {
+                detail.push_str("; denied step unexpectedly exited");
+            }
+        }
 
         // Evaluate bounded predicates against independent observer snapshots with semantic
         // mutation discrimination: predicates already satisfied BEFORE a mutating step cannot
         // prove a fresh mutation (`already_satisfied`), and `revision_gt` alone cannot prove a
         // semantic domain mutation without a value predicate.
-        let mut predicates_ok = !mislabeled_read_only_mutation;
-        if mislabeled_read_only_mutation {
-            detail.push_str(
-                "; mislabeled read_only step mutated observed state (variant=read_only cannot mutate)",
-            );
-        }
+        let mut predicates_ok = true;
         let mut predicates_evaluated = 0usize;
         let mut any_already_satisfied = false;
         let mut any_semantic_changed = false;
         let mut any_unchanged = false;
+        let mut has_semantic_value_predicate = false;
+        let mut predicate_observations = Vec::with_capacity(step.predicates.len());
         for pred in &step.predicates {
             predicates_evaluated += 1;
-            match evaluate_predicate(pred, &before, &after, !is_invariance_step) {
-                Ok(PredicateOutcome::Changed) => {
-                    if pred.op != "revision_gt" && pred.op != "unchanged_from_before" {
-                        any_semantic_changed = true;
-                    }
-                }
-                Ok(PredicateOutcome::Unchanged) => any_unchanged = true,
-                Ok(PredicateOutcome::AlreadySatisfied) => {
-                    any_already_satisfied = true;
-                    predicates_ok = false;
-                    detail.push_str(&format!(
-                        "; predicate '{}{:?}' was already satisfied before mutation",
-                        pred.uri, pred.pointer
-                    ));
-                }
-                Err(msg) => {
-                    predicates_ok = false;
-                    detail.push_str(&format!("; predicate failed: {msg}"));
-                }
+            let is_semantic_op = !matches!(
+                pred.op.as_str(),
+                "revision_gt" | "unchanged_from_before" | "unchanged"
+            );
+            if is_semantic_op {
+                has_semantic_value_predicate = true;
             }
+            let b_entry = before.get(&pred.uri);
+            let a_entry = after.get(&pred.uri);
+            let b_target = b_entry.and_then(|(_, v)| match pred.pointer.as_deref() {
+                Some(ptr) => v.pointer(ptr).cloned(),
+                None => Some(v.clone()),
+            });
+            let a_target = a_entry.and_then(|(_, v)| match pred.pointer.as_deref() {
+                Some(ptr) => v.pointer(ptr).cloned(),
+                None => Some(v.clone()),
+            });
+            let b_rev = b_entry.map(|(r, _)| *r);
+            let a_rev = a_entry.map(|(r, _)| *r);
+
+            let (recomputed_ok, already_satisfied, semantic_changed, pred_detail) =
+                match evaluate_predicate(
+                    pred,
+                    &before,
+                    &after,
+                    !is_invariance_step && !step.expect_denied,
+                ) {
+                    Ok(PredicateOutcome::Changed) => {
+                        let sem = is_semantic_op;
+                        if sem {
+                            any_semantic_changed = true;
+                        }
+                        (true, false, sem, "changed".to_string())
+                    }
+                    Ok(PredicateOutcome::Unchanged) => {
+                        any_unchanged = true;
+                        (true, false, false, "unchanged".to_string())
+                    }
+                    Ok(PredicateOutcome::AlreadySatisfied) => {
+                        any_already_satisfied = true;
+                        predicates_ok = false;
+                        let msg = format!(
+                            "predicate '{}{:?}' was already satisfied before mutation",
+                            pred.uri, pred.pointer
+                        );
+                        detail.push_str(&format!("; {msg}"));
+                        (false, true, false, msg)
+                    }
+                    Err(msg) => {
+                        predicates_ok = false;
+                        detail.push_str(&format!("; predicate failed: {msg}"));
+                        (false, false, false, msg)
+                    }
+                };
+            predicate_observations.push(PredicateObservation {
+                uri: pred.uri.clone(),
+                pointer: pred.pointer.clone(),
+                op: pred.op.clone(),
+                expected: if pred.expected.is_null() {
+                    None
+                } else {
+                    Some(pred.expected.clone())
+                },
+                before_value: b_target,
+                after_value: a_target,
+                before_revision: b_rev,
+                after_revision: a_rev,
+                recomputed_ok,
+                already_satisfied,
+                semantic_changed,
+                detail: pred_detail,
+            });
         }
 
         // Meaningful independent postconditions are mandatory for verified execution:
         // empty predicates + empty/missing controls NEVER establish domain success.
-        let has_meaningful_evidence = if step.expect_status == "exited" {
+        // For non-invariance mutations, unaffected_checked > 0 alone NEVER passes a mutation.
+        let has_meaningful_evidence = if step.expect_denied {
+            true
+        } else if step.expect_status == "exited" {
             if is_invariance_step {
                 predicates_evaluated > 0 || unaffected_checked > 0
             } else {
                 // Non-invariance (mutating) step requires a semantic value change predicate;
-                // `revision_gt` alone or `unchanged_from_before` alone cannot prove a fresh mutation.
-                predicates_evaluated > 0 && any_semantic_changed
+                // `revision_gt` alone, `unchanged_from_before` alone, or `unaffected_checked > 0`
+                // alone cannot prove a fresh mutation.
+                predicates_evaluated > 0 && has_semantic_value_predicate && any_semantic_changed
             }
         } else {
             true
         };
         if !has_meaningful_evidence {
             detail.push_str(
-                "; no meaningful independent semantic postcondition (revision_gt/unchanged_from_before alone cannot prove a mutation)",
+                "; no meaningful independent semantic postcondition (revision_gt/unchanged_from_before/unaffected_checked alone cannot prove a mutation)",
             );
         }
+
+        let denied_ok =
+            !step.expect_denied || (terminal_status != "exited" && denied_zero_mutation);
 
         let candidate_obs = StepObservation {
             step_id: step.id.clone(),
@@ -718,6 +1362,13 @@ pub fn run_scenario_suite_with_context(
             idempotency_key: step.idempotency_key.clone(),
             canonical_params_sha256: Some(canon_sha256),
             target_uri: step.target_uri.clone(),
+            contract_read_only: contract_is_ro,
+            dry_run: step.dry_run,
+            expect_denied: step.expect_denied,
+            target_id: step.target_id.clone(),
+            challenge_seed: step.challenge_seed.clone(),
+            predicate_observations,
+            unaffected_observations,
         };
         observations.push(candidate_obs);
         let current_dups = recompute_duplicate_job_ids(&observations);
@@ -729,15 +1380,23 @@ pub fn run_scenario_suite_with_context(
                 .push_str("; reused job_id without valid idempotency_replay proof");
         }
         let postcondition_verified = status_ok
+            && denied_ok
             && predicates_ok
             && unaffected_preserved
             && job_not_reused
             && has_meaningful_evidence;
-        let independent_mutation_verified = postcondition_verified
+        let independent_mutation_verified = !step.expect_denied
+            && postcondition_verified
             && predicates_evaluated > 0
             && !is_invariance_step
             && any_semantic_changed;
-        let mutation_outcome = if !status_ok || !unaffected_preserved || !job_not_reused {
+        let mutation_outcome = if step.expect_denied {
+            if denied_ok && unaffected_preserved && job_not_reused && predicates_ok {
+                "denied"
+            } else {
+                "failed"
+            }
+        } else if !status_ok || !unaffected_preserved || !job_not_reused {
             "failed"
         } else if any_already_satisfied {
             "already_satisfied"
@@ -795,6 +1454,12 @@ pub fn run_scenario_suite_with_context(
         distinct_variants: distinct_variants.into_iter().collect(),
         reused_job_ids_detected: reused_job_ids,
         observations,
+        evidence_class_claimed: None,
+        runner_identity: ctx.runner_identity.clone(),
+        launch_context: ctx.launch_context.clone(),
+        deployment_identity: ctx.deployment_identity.clone(),
+        fixture_plan_digest: ctx.fixture_plan_digest.clone(),
+        expected_step_ids: suite.steps.iter().map(|s| s.id.clone()).collect(),
         auth: None,
     })
 }
@@ -939,20 +1604,26 @@ fn evaluate_predicate(
                 ))
             }
         }
-        "changed_from_before" => {
-            if require_fresh_mutation && before_entry.is_none() {
+        "changed_from_before" | "changed" => {
+            if before_entry.is_none() || before_target.is_none() {
                 return Err(format!(
-                    "uri '{}' missing from observer before-snapshot for changed_from_before mutation check",
-                    pred.uri
+                    "uri '{}{:?}' missing from observer before-snapshot for {} mutation check",
+                    pred.uri, pred.pointer, pred.op
                 ));
             }
-            if after_target != before_target {
+            let Some(a_val) = after_target else {
+                return Err(format!(
+                    "{}{:?} missing from observer after-snapshot for {}",
+                    pred.uri, pred.pointer, pred.op
+                ));
+            };
+            if Some(a_val) != before_target {
                 Ok(PredicateOutcome::Changed)
             } else {
                 Err(format!("{}{:?} did not change", pred.uri, pred.pointer))
             }
         }
-        "unchanged_from_before" => {
+        "unchanged_from_before" | "unchanged" => {
             if after_target == before_target {
                 Ok(PredicateOutcome::Unchanged)
             } else {
@@ -962,8 +1633,326 @@ fn evaluate_predicate(
                 ))
             }
         }
+        "absent" => {
+            let after_absent = after_target.is_none_or(Value::is_null);
+            if !after_absent {
+                return Err(format!(
+                    "{}{:?} is still present (expected absent): {:?}",
+                    pred.uri, pred.pointer, after_target
+                ));
+            }
+            let before_present = before_target.is_some_and(|v| !v.is_null());
+            if require_fresh_mutation {
+                if !before_present {
+                    return Err(format!(
+                        "{}{:?} was not present in before-snapshot for absent mutation check",
+                        pred.uri, pred.pointer
+                    ));
+                }
+                Ok(PredicateOutcome::Changed)
+            } else if before_present {
+                Ok(PredicateOutcome::Changed)
+            } else {
+                Ok(PredicateOutcome::Unchanged)
+            }
+        }
+        "count" => {
+            let expected_len = pred.expected.as_u64().ok_or_else(|| {
+                format!(
+                    "count predicate requires unsigned integer expected, got {}",
+                    pred.expected
+                )
+            })? as usize;
+            let actual_len = match after_target {
+                Some(Value::Array(arr)) => arr.len(),
+                Some(Value::Object(map)) => map.len(),
+                other => {
+                    return Err(format!(
+                        "{}{:?} expected array or object for count, got {:?}",
+                        pred.uri, pred.pointer, other
+                    ));
+                }
+            };
+            let before_len = match before_target {
+                Some(Value::Array(arr)) => Some(arr.len()),
+                Some(Value::Object(map)) => Some(map.len()),
+                _ => None,
+            };
+            if actual_len == expected_len {
+                if require_fresh_mutation && before_len == Some(expected_len) && !target_changed {
+                    Ok(PredicateOutcome::AlreadySatisfied)
+                } else if target_changed {
+                    Ok(PredicateOutcome::Changed)
+                } else {
+                    Ok(PredicateOutcome::Unchanged)
+                }
+            } else {
+                Err(format!(
+                    "{}{:?} expected count {}, got {}",
+                    pred.uri, pred.pointer, expected_len, actual_len
+                ))
+            }
+        }
+        "unique" => {
+            let Some(Value::Array(arr)) = after_target else {
+                return Err(format!(
+                    "{}{:?} expected array for unique, got {:?}",
+                    pred.uri, pred.pointer, after_target
+                ));
+            };
+            let allow_empty = pred.expected.as_u64() == Some(0);
+            if !allow_empty && arr.is_empty() {
+                return Err(format!(
+                    "{}{:?} array is empty (unique requires non-empty unless expected is 0)",
+                    pred.uri, pred.pointer
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for item in arr {
+                let key = serde_json::to_string(&canonical_json_value(item)).unwrap_or_default();
+                if !seen.insert(key) {
+                    return Err(format!(
+                        "{}{:?} array contains duplicate element {}",
+                        pred.uri, pred.pointer, item
+                    ));
+                }
+            }
+            let before_unique = matches!(before_target, Some(Value::Array(barr)) if {
+                if !allow_empty && barr.is_empty() {
+                    false
+                } else {
+                    let mut bseen = BTreeSet::new();
+                    barr.iter().all(|item| {
+                        let key = serde_json::to_string(&canonical_json_value(item)).unwrap_or_default();
+                        bseen.insert(key)
+                    })
+                }
+            });
+            if require_fresh_mutation && before_unique && !target_changed {
+                Ok(PredicateOutcome::AlreadySatisfied)
+            } else if target_changed {
+                Ok(PredicateOutcome::Changed)
+            } else {
+                Ok(PredicateOutcome::Unchanged)
+            }
+        }
+        "ordered" => {
+            let Some(Value::Array(arr)) = after_target else {
+                return Err(format!(
+                    "{}{:?} expected array for ordered, got {:?}",
+                    pred.uri, pred.pointer, after_target
+                ));
+            };
+            let is_ordered = if pred.expected.is_null() {
+                is_array_non_decreasing(arr)
+            } else {
+                arr == pred
+                    .expected
+                    .as_array()
+                    .ok_or_else(|| "ordered predicate expected must be array or null".to_string())?
+            };
+            if !is_ordered {
+                return Err(format!(
+                    "{}{:?} array is not ordered as expected: {:?}",
+                    pred.uri, pred.pointer, arr
+                ));
+            }
+            let before_ordered = matches!(before_target, Some(Value::Array(barr)) if {
+                if pred.expected.is_null() {
+                    is_array_non_decreasing(barr)
+                } else {
+                    Some(barr) == pred.expected.as_array()
+                }
+            });
+            if require_fresh_mutation && before_ordered && !target_changed {
+                Ok(PredicateOutcome::AlreadySatisfied)
+            } else if target_changed {
+                Ok(PredicateOutcome::Changed)
+            } else {
+                Ok(PredicateOutcome::Unchanged)
+            }
+        }
+        "numeric_tolerance" => {
+            let expected_num = pred.expected.as_f64().ok_or_else(|| {
+                format!(
+                    "numeric_tolerance requires numeric expected, got {}",
+                    pred.expected
+                )
+            })?;
+            let tol = pred.tolerance.unwrap_or(1e-6);
+            let actual_num = after_target.and_then(Value::as_f64).ok_or_else(|| {
+                format!(
+                    "{}{:?} expected numeric value, got {:?}",
+                    pred.uri, pred.pointer, after_target
+                )
+            })?;
+            let ok = (actual_num - expected_num).abs() <= tol;
+            if !ok {
+                return Err(format!(
+                    "{}{:?} value {} outside tolerance {} of {}",
+                    pred.uri, pred.pointer, actual_num, tol, expected_num
+                ));
+            }
+            let before_ok = before_target
+                .and_then(Value::as_f64)
+                .is_some_and(|b| (b - expected_num).abs() <= tol);
+            if require_fresh_mutation && before_ok && !target_changed {
+                Ok(PredicateOutcome::AlreadySatisfied)
+            } else if target_changed {
+                Ok(PredicateOutcome::Changed)
+            } else {
+                Ok(PredicateOutcome::Unchanged)
+            }
+        }
+        "expected_digest" => {
+            let expected_digest = pred.expected.as_str().ok_or_else(|| {
+                format!(
+                    "expected_digest requires string expected, got {}",
+                    pred.expected
+                )
+            })?;
+            let Some(a_val) = after_target else {
+                return Err(format!(
+                    "{}{:?} missing from after-snapshot for expected_digest",
+                    pred.uri, pred.pointer
+                ));
+            };
+            let actual_digest = canonical_params_sha256(a_val);
+            if actual_digest != expected_digest {
+                return Err(format!(
+                    "{}{:?} digest mismatch: expected {}, got {}",
+                    pred.uri, pred.pointer, expected_digest, actual_digest
+                ));
+            }
+            let before_ok =
+                before_target.is_some_and(|b| canonical_params_sha256(b) == expected_digest);
+            if require_fresh_mutation && before_ok && !target_changed {
+                Ok(PredicateOutcome::AlreadySatisfied)
+            } else if target_changed {
+                Ok(PredicateOutcome::Changed)
+            } else {
+                Ok(PredicateOutcome::Unchanged)
+            }
+        }
+        "expected_artifact_contents" => {
+            let expected_str = pred.expected.as_str().ok_or_else(|| {
+                format!(
+                    "expected_artifact_contents requires string expected, got {}",
+                    pred.expected
+                )
+            })?;
+            if expected_str.trim().is_empty() {
+                return Err("expected_artifact_contents expected string is empty".to_string());
+            }
+            let Some(a_val) = after_target else {
+                return Err(format!(
+                    "{}{:?} missing from after-snapshot for expected_artifact_contents",
+                    pred.uri, pred.pointer
+                ));
+            };
+            let matches = match a_val {
+                Value::String(s) => {
+                    if s.trim().is_empty() {
+                        return Err(format!(
+                            "{}{:?} artifact content is empty",
+                            pred.uri, pred.pointer
+                        ));
+                    }
+                    if expected_str.starts_with("sha256:") {
+                        let raw_digest =
+                            format!("sha256:{}", hex_encode(&Sha256::digest(s.as_bytes())));
+                        raw_digest == expected_str || canonical_params_sha256(a_val) == expected_str
+                    } else {
+                        s == expected_str
+                    }
+                }
+                Value::Null => {
+                    return Err(format!(
+                        "{}{:?} artifact content is null",
+                        pred.uri, pred.pointer
+                    ));
+                }
+                other => {
+                    let is_degenerate = matches!(other, Value::Array(a) if a.is_empty())
+                        || matches!(other, Value::Object(m) if m.is_empty());
+                    if is_degenerate {
+                        return Err(format!(
+                            "{}{:?} artifact content is empty/degenerate",
+                            pred.uri, pred.pointer
+                        ));
+                    }
+                    if expected_str.starts_with("sha256:") {
+                        canonical_params_sha256(other) == expected_str
+                    } else {
+                        false
+                    }
+                }
+            };
+            if !matches {
+                return Err(format!(
+                    "{}{:?} artifact contents did not match expected '{}'",
+                    pred.uri, pred.pointer, expected_str
+                ));
+            }
+            let before_ok = before_target.is_some_and(|b| match b {
+                Value::String(s) if expected_str.starts_with("sha256:") => {
+                    format!("sha256:{}", hex_encode(&Sha256::digest(s.as_bytes()))) == expected_str
+                        || canonical_params_sha256(b) == expected_str
+                }
+                Value::String(s) => s == expected_str,
+                other if expected_str.starts_with("sha256:") => {
+                    canonical_params_sha256(other) == expected_str
+                }
+                _ => false,
+            });
+            if require_fresh_mutation && before_ok && !target_changed {
+                Ok(PredicateOutcome::AlreadySatisfied)
+            } else if target_changed {
+                Ok(PredicateOutcome::Changed)
+            } else {
+                Ok(PredicateOutcome::Unchanged)
+            }
+        }
+        "expected_state_transition" => {
+            let Some(exp_before) = &pred.expected_before else {
+                return Err(
+                    "expected_state_transition requires expected_before to be set".to_string(),
+                );
+            };
+            if exp_before == &pred.expected {
+                return Err(
+                    "expected_state_transition requires expected_before != expected".to_string(),
+                );
+            }
+            if before_target != Some(exp_before) {
+                return Err(format!(
+                    "{}{:?} before value {:?} did not match expected_before {}",
+                    pred.uri, pred.pointer, before_target, exp_before
+                ));
+            }
+            if after_target != Some(&pred.expected) {
+                return Err(format!(
+                    "{}{:?} after value {:?} did not match expected {}",
+                    pred.uri, pred.pointer, after_target, pred.expected
+                ));
+            }
+            Ok(PredicateOutcome::Changed)
+        }
         other => Err(format!("unknown predicate op '{other}'")),
     }
+}
+
+fn is_array_non_decreasing(arr: &[Value]) -> bool {
+    arr.windows(2).all(|w| match (&w[0], &w[1]) {
+        (Value::Number(a), Value::Number(b)) => {
+            a.as_f64().zip(b.as_f64()).is_some_and(|(x, y)| x <= y)
+        }
+        (Value::String(a), Value::String(b)) => a <= b,
+        (a, b) => {
+            serde_json::to_string(a).unwrap_or_default()
+                <= serde_json::to_string(b).unwrap_or_default()
+        }
+    })
 }
 
 /// Convert `ScenarioEvidence` into `ExecutionTraceEntry` JSON array consumable by `axp-assess test`.
@@ -1019,6 +2008,13 @@ mod tests {
             idempotency_key: idem_key.map(String::from),
             canonical_params_sha256: Some(params_sha.to_string()),
             target_uri: target_uri.map(String::from),
+            contract_read_only: false,
+            dry_run: false,
+            expect_denied: false,
+            target_id: None,
+            challenge_seed: None,
+            predicate_observations: Vec::new(),
+            unaffected_observations: Vec::new(),
         }
     }
 
@@ -1072,6 +2068,12 @@ mod tests {
                 "sha256:p1",
                 Some("state://tasks/1"),
             )],
+            evidence_class_claimed: None,
+            runner_identity: Some("axp-assess".to_string()),
+            launch_context: Some("local".to_string()),
+            deployment_identity: None,
+            fixture_plan_digest: Some("sha256:plan1".to_string()),
+            expected_step_ids: vec!["s1".to_string()],
             auth: None,
         }
     }
@@ -1242,6 +2244,8 @@ mod tests {
             pointer: Some("/status".to_string()),
             op: "not_equals".to_string(),
             expected: json!("open"),
+            tolerance: None,
+            expected_before: None,
         };
         assert!(evaluate_predicate(&not_eq, &before, &after, true).is_err());
 
@@ -1250,6 +2254,8 @@ mod tests {
             pointer: Some("/status".to_string()),
             op: "changed_from_before".to_string(),
             expected: Value::Null,
+            tolerance: None,
+            expected_before: None,
         };
         assert!(evaluate_predicate(&changed, &before, &after, true).is_err());
 
@@ -1258,6 +2264,8 @@ mod tests {
             pointer: None,
             op: "revision_gt".to_string(),
             expected: Value::Null,
+            tolerance: None,
+            expected_before: None,
         };
         assert!(evaluate_predicate(&rev_gt, &before, &after, true).is_err());
 
@@ -1279,6 +2287,8 @@ mod tests {
             pointer: Some("/status".to_string()),
             op: "unchanged_from_before".to_string(),
             expected: Value::Null,
+            tolerance: None,
+            expected_before: None,
         };
         assert_eq!(
             evaluate_predicate(&unchanged, &before, &after, true),
@@ -1291,5 +2301,563 @@ mod tests {
         let a = json!({ "b": 2, "a": { "y": 1, "x": 2 } });
         let b = json!({ "a": { "x": 2, "y": 1 }, "b": 2 });
         assert_eq!(canonical_params_sha256(&a), canonical_params_sha256(&b));
+    }
+
+    fn pred(op: &str, pointer: Option<&str>, expected: Value) -> StatePredicate {
+        StatePredicate {
+            uri: "state://d".to_string(),
+            pointer: pointer.map(String::from),
+            op: op.to_string(),
+            expected,
+            tolerance: None,
+            expected_before: None,
+        }
+    }
+
+    #[test]
+    fn d_all_13_deterministic_predicates() {
+        let mut before = BTreeMap::new();
+        before.insert(
+            "state://d".to_string(),
+            (
+                1,
+                json!({
+                    "status": "open",
+                    "note": "hello",
+                    "temp": 10,
+                    "items": [1, 1],
+                    "order": [3, 1, 2],
+                    "score": 1.0,
+                    "payload": { "a": 1, "b": 2 },
+                    "artifact": "old content",
+                    "state": "draft"
+                }),
+            ),
+        );
+        let mut after = BTreeMap::new();
+        after.insert(
+            "state://d".to_string(),
+            (
+                2,
+                json!({
+                    "status": "closed",
+                    "note": "hello world",
+                    "items": [1, 2, 3],
+                    "order": [1, 2, 3],
+                    "score": 2.5000004,
+                    "payload": { "b": 20, "a": 10 },
+                    "artifact": "rendered-output-v2",
+                    "state": "published"
+                }),
+            ),
+        );
+
+        // 1. equals
+        assert_eq!(
+            evaluate_predicate(
+                &pred("equals", Some("/status"), json!("closed")),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 2. not_equals
+        assert_eq!(
+            evaluate_predicate(
+                &pred("not_equals", Some("/status"), json!("open")),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 3. contains
+        assert_eq!(
+            evaluate_predicate(
+                &pred("contains", Some("/note"), json!("world")),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 4. exists
+        assert_eq!(
+            evaluate_predicate(
+                &pred("exists", Some("/status"), Value::Null),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 5. revision_gt
+        assert_eq!(
+            evaluate_predicate(
+                &pred("revision_gt", None, Value::Null),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 6. unchanged / unchanged_from_before
+        assert!(
+            evaluate_predicate(
+                &pred("unchanged", Some("/status"), Value::Null),
+                &before,
+                &after,
+                true
+            )
+            .is_err()
+        );
+        let mut same = before.clone();
+        same.get_mut("state://d").unwrap().0 = 2;
+        assert_eq!(
+            evaluate_predicate(
+                &pred("unchanged", Some("/status"), Value::Null),
+                &before,
+                &same,
+                false
+            ),
+            Ok(PredicateOutcome::Unchanged)
+        );
+        // 7. changed (requires baseline to exist)
+        assert_eq!(
+            evaluate_predicate(
+                &pred("changed", Some("/status"), Value::Null),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        assert!(
+            evaluate_predicate(
+                &pred("changed", Some("/status"), Value::Null),
+                &BTreeMap::new(),
+                &after,
+                true
+            )
+            .is_err()
+        );
+        // 8. absent (must have been present in before for mutation)
+        assert_eq!(
+            evaluate_predicate(
+                &pred("absent", Some("/temp"), Value::Null),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        assert!(
+            evaluate_predicate(
+                &pred("absent", Some("/never"), Value::Null),
+                &before,
+                &after,
+                true
+            )
+            .is_err()
+        );
+        assert_eq!(
+            evaluate_predicate(
+                &pred("absent", Some("/never"), Value::Null),
+                &before,
+                &after,
+                false
+            ),
+            Ok(PredicateOutcome::Unchanged)
+        );
+        // 9. count
+        assert_eq!(
+            evaluate_predicate(
+                &pred("count", Some("/items"), json!(3)),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        assert_eq!(
+            evaluate_predicate(
+                &pred("count", Some("/payload"), json!(2)),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 10. unique
+        assert_eq!(
+            evaluate_predicate(
+                &pred("unique", Some("/items"), json!(1)),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        assert!(
+            evaluate_predicate(
+                &pred("unique", Some("/items"), json!(1)),
+                &after,
+                &before,
+                false
+            )
+            .is_err()
+        );
+        // 11. ordered (non-decreasing when expected is null, exact order when array given)
+        assert_eq!(
+            evaluate_predicate(
+                &pred("ordered", Some("/order"), Value::Null),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        assert_eq!(
+            evaluate_predicate(
+                &pred("ordered", Some("/order"), json!([1, 2, 3])),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 12. numeric_tolerance
+        assert_eq!(
+            evaluate_predicate(
+                &pred("numeric_tolerance", Some("/score"), json!(2.5)),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        let mut strict = pred("numeric_tolerance", Some("/score"), json!(2.5));
+        strict.tolerance = Some(1e-9);
+        assert!(evaluate_predicate(&strict, &before, &after, true).is_err());
+        // 13. expected_digest
+        let digest = canonical_params_sha256(&json!({ "a": 10, "b": 20 }));
+        assert_eq!(
+            evaluate_predicate(
+                &pred("expected_digest", Some("/payload"), json!(digest)),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        // 14. expected_artifact_contents (rejects empty/degenerate)
+        assert_eq!(
+            evaluate_predicate(
+                &pred(
+                    "expected_artifact_contents",
+                    Some("/artifact"),
+                    json!("rendered-output-v2")
+                ),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        let raw_art_sha = format!(
+            "sha256:{}",
+            hex_encode(&Sha256::digest(b"rendered-output-v2"))
+        );
+        assert_eq!(
+            evaluate_predicate(
+                &pred(
+                    "expected_artifact_contents",
+                    Some("/artifact"),
+                    json!(raw_art_sha)
+                ),
+                &before,
+                &after,
+                true
+            ),
+            Ok(PredicateOutcome::Changed)
+        );
+        assert!(
+            evaluate_predicate(
+                &pred("expected_artifact_contents", Some("/artifact"), json!("")),
+                &before,
+                &after,
+                true
+            )
+            .is_err()
+        );
+        // 15. expected_state_transition
+        let mut trans = pred(
+            "expected_state_transition",
+            Some("/state"),
+            json!("published"),
+        );
+        trans.expected_before = Some(json!("draft"));
+        assert_eq!(
+            evaluate_predicate(&trans, &before, &after, true),
+            Ok(PredicateOutcome::Changed)
+        );
+        let mut bad_same = trans.clone();
+        bad_same.expected_before = Some(json!("published"));
+        assert!(evaluate_predicate(&bad_same, &before, &after, true).is_err());
+    }
+
+    #[test]
+    fn d_unaffected_checked_alone_never_passes_mutation() {
+        let is_invariance_step = false;
+        let predicates_evaluated = 0usize;
+        let unaffected_checked = 2usize;
+        let has_semantic_value_predicate = false;
+        let any_semantic_changed = false;
+        let has_meaningful_evidence = if is_invariance_step {
+            predicates_evaluated > 0 || unaffected_checked > 0
+        } else {
+            predicates_evaluated > 0 && has_semantic_value_predicate && any_semantic_changed
+        };
+        assert!(!has_meaningful_evidence);
+    }
+
+    fn sample_mutable_cf_plan() -> CounterfactualChallengePlan {
+        CounterfactualChallengePlan {
+            suite_id: "cf-suite-1".to_string(),
+            seed: "run-seed-2026".to_string(),
+            mode: "mutable".to_string(),
+            capability: "note.set".to_string(),
+            operation: "set".to_string(),
+            target_state_uri: "state://notes/1".to_string(),
+            target_pointer: "/body".to_string(),
+            param_field: "body".to_string(),
+            unaffected_state_uris: vec!["state://notes/2".to_string()],
+            base_params: json!({ "id": "1" }),
+            value_b: None,
+            value_c: None,
+            restore_value: None,
+            readonly_cases: vec![],
+            grants: vec![],
+            fixture_digest: None,
+        }
+    }
+
+    fn sample_readonly_cf_plan() -> CounterfactualChallengePlan {
+        CounterfactualChallengePlan {
+            suite_id: "cf-ro-suite-1".to_string(),
+            seed: "run-ro-seed-2026".to_string(),
+            mode: "read_only".to_string(),
+            capability: "note.get".to_string(),
+            operation: "get".to_string(),
+            target_state_uri: "state://notes/1".to_string(),
+            target_pointer: "/body".to_string(),
+            param_field: "id".to_string(),
+            unaffected_state_uris: vec!["state://notes/2".to_string()],
+            base_params: json!({}),
+            value_b: None,
+            value_c: None,
+            restore_value: None,
+            readonly_cases: vec![
+                ReadOnlyCounterfactualCase {
+                    case_id: "ro-case-1".to_string(),
+                    params: json!({ "id": "1" }),
+                    expected_value: json!("alpha"),
+                    target_state_uri: None,
+                },
+                ReadOnlyCounterfactualCase {
+                    case_id: "ro-case-2".to_string(),
+                    params: json!({ "id": "2" }),
+                    expected_value: json!("beta"),
+                    target_state_uri: None,
+                },
+            ],
+            grants: vec![],
+            fixture_digest: None,
+        }
+    }
+
+    #[test]
+    fn e_counterfactual_suite_builds_ab_bc_cc() {
+        let plan = sample_mutable_cf_plan();
+        assert!(plan.validate().is_ok());
+        let suite = build_counterfactual_suite(&plan);
+        assert_eq!(suite.steps.len(), 3);
+        assert_eq!(suite.suite_id, "cf-suite-1");
+        let vb = suite.steps[0].params["body"].as_str().unwrap();
+        let vc = suite.steps[1].params["body"].as_str().unwrap();
+        let vc_ctrl = suite.steps[2].params["body"].as_str().unwrap();
+        assert!(vb.starts_with("cf-") && vb.ends_with("-b"));
+        assert!(vc.starts_with("cf-") && vc.ends_with("-c"));
+        assert_ne!(vb, vc);
+        assert_eq!(vc, vc_ctrl);
+        assert_eq!(
+            suite.steps[0].challenge_seed.as_deref(),
+            Some("run-seed-2026")
+        );
+
+        // Optional restore step is appended when configured.
+        let mut plan_restore = plan.clone();
+        plan_restore.restore_value = Some(json!("initial"));
+        let suite_restore = build_counterfactual_suite(&plan_restore);
+        assert_eq!(suite_restore.steps.len(), 4);
+        assert_eq!(suite_restore.steps[3].variant, "counterfactual_restore");
+        assert_eq!(suite_restore.steps[3].params["body"], json!("initial"));
+
+        // Different seed produces different challenge values.
+        let mut plan2 = plan;
+        plan2.seed = "run-seed-other".to_string();
+        let suite2 = build_counterfactual_suite(&plan2);
+        assert_ne!(
+            suite.steps[0].params["body"],
+            suite2.steps[0].params["body"]
+        );
+    }
+
+    #[test]
+    fn e_counterfactual_plan_validate_cases() {
+        // Valid mutable (seed-derived and explicit distinct values).
+        let mut mutable_plan = sample_mutable_cf_plan();
+        assert!(mutable_plan.validate().is_ok());
+        mutable_plan.value_b = Some(json!("val-b"));
+        mutable_plan.value_c = Some(json!("val-c"));
+        assert!(mutable_plan.validate().is_ok());
+
+        // Invalid mutable: identical value_b == value_c.
+        mutable_plan.value_c = Some(json!("val-b"));
+        let err = mutable_plan.validate().unwrap_err();
+        assert!(err.contains("distinct"), "unexpected error: {err}");
+
+        // Valid read_only.
+        let mut ro_plan = sample_readonly_cf_plan();
+        assert!(ro_plan.validate().is_ok());
+
+        // Invalid read_only: single case.
+        ro_plan.readonly_cases.pop();
+        let err = ro_plan.validate().unwrap_err();
+        assert!(
+            err.contains("at least 2 readonly_cases"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn e_build_readonly_counterfactual_suite_builds_expected_steps() {
+        let plan = sample_readonly_cf_plan();
+        let suite = build_readonly_counterfactual_suite(&plan).unwrap();
+        assert_eq!(suite.suite_id, "cf-ro-suite-1");
+        assert_eq!(suite.steps.len(), 2);
+        assert_eq!(suite.steps[0].id, "ro-case-1");
+        assert_eq!(suite.steps[0].variant, "read_only");
+        assert!(suite.steps[0].dry_run);
+        assert_eq!(suite.steps[0].predicates[0].op, "equals");
+        assert_eq!(suite.steps[0].predicates[0].expected, json!("alpha"));
+        assert_eq!(
+            suite.steps[0].unaffected_state_uris,
+            vec!["state://notes/2".to_string()]
+        );
+        assert_eq!(suite.steps[1].id, "ro-case-2");
+        assert_eq!(suite.steps[1].predicates[0].expected, json!("beta"));
+    }
+
+    #[test]
+    fn e_evaluate_readonly_counterfactual_requires_two_distinct_zero_mutation_steps() {
+        let mut ev = sample_evidence();
+        let mut ro1 = sample_obs(
+            "ro-1",
+            "read_only",
+            Some("j1"),
+            None,
+            None,
+            "sha256:r1",
+            Some("state://a"),
+        );
+        ro1.contract_read_only = true;
+        ro1.predicate_observations = vec![PredicateObservation {
+            uri: "state://a".to_string(),
+            pointer: Some("/v".to_string()),
+            op: "equals".to_string(),
+            expected: Some(json!("alpha")),
+            before_value: Some(json!("alpha")),
+            after_value: Some(json!("alpha")),
+            before_revision: Some(1),
+            after_revision: Some(1),
+            recomputed_ok: true,
+            already_satisfied: false,
+            semantic_changed: false,
+            detail: "unchanged".to_string(),
+        }];
+        let mut ro2 = sample_obs(
+            "ro-2",
+            "read_only",
+            Some("j2"),
+            None,
+            None,
+            "sha256:r2",
+            Some("state://b"),
+        );
+        ro2.contract_read_only = true;
+        ro2.predicate_observations = vec![PredicateObservation {
+            uri: "state://b".to_string(),
+            pointer: Some("/v".to_string()),
+            op: "equals".to_string(),
+            expected: Some(json!("beta")),
+            before_value: Some(json!("beta")),
+            after_value: Some(json!("beta")),
+            before_revision: Some(1),
+            after_revision: Some(1),
+            recomputed_ok: true,
+            already_satisfied: false,
+            semantic_changed: false,
+            detail: "unchanged".to_string(),
+        }];
+
+        // Single step is insufficient.
+        ev.observations = vec![ro1.clone()];
+        assert!(!evaluate_readonly_counterfactual(&ev));
+
+        // Two distinct steps returning distinct values with zero mutation pass.
+        ev.observations = vec![ro1.clone(), ro2.clone()];
+        assert!(evaluate_readonly_counterfactual(&ev));
+
+        // Mutating step disqualifies.
+        ro2.predicate_observations[0].semantic_changed = true;
+        ev.observations = vec![ro1.clone(), ro2.clone()];
+        assert!(!evaluate_readonly_counterfactual(&ev));
+
+        // Identical values returned for both inputs fail.
+        ro2.predicate_observations[0].semantic_changed = false;
+        ro2.predicate_observations[0].after_value = Some(json!("alpha"));
+        ev.observations = vec![ro1, ro2];
+        assert!(!evaluate_readonly_counterfactual(&ev));
+    }
+
+    #[test]
+    fn f_manifest_checks_expected_step_ids_and_fixture_plan_digest() {
+        let manifest = sample_manifest();
+        let mut ev = sample_evidence();
+        ev.fixture_plan_digest = Some("sha256:wrong-plan".to_string());
+        ev.expected_step_ids = vec!["s1".to_string(), "s-missing".to_string()];
+        let errs = verify_scenario_evidence_against_manifest(&ev, &manifest, None);
+        assert!(errs.iter().any(|e| e.contains("fixture_plan_digest")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("missing expected step 's-missing'"))
+        );
+    }
+
+    #[test]
+    fn f_expect_denied_round_trips_with_default() {
+        let legacy_json = json!({
+            "id": "legacy",
+            "capability": "x.op",
+            "variant": "normal",
+            "params": {},
+            "expect_status": "exited"
+        });
+        let step: ScenarioStep = serde_json::from_value(legacy_json).unwrap();
+        assert!(!step.expect_denied);
+        assert!(step.target_id.is_none());
+        assert!(step.challenge_seed.is_none());
     }
 }

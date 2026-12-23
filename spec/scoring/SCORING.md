@@ -85,6 +85,23 @@ Repeating the same trivial fixture does not increase independent trial count.
 | `E2` | `E1` + full advertised capability execution (`Verified Execution Coverage == 100%`) + independent `axp-assess verify` recomputation | `self_assessed` |
 | `E3` | `E2` + cryptographically verified CI OIDC/Sigstore provenance bound to commit SHA, runner digest, and canonical evidence digest | `verified` |
 
+### 6.1 Orthogonal Evidence Class Taxonomy & Assessment Context
+
+`EvidenceClass` is orthogonal to assurance levels (`E0`–`E3`) and verification levels (`V0`–`V5`):
+
+| `EvidenceClass` | Meaning |
+| --- | --- |
+| `unit_test` | Isolated in-process unit test |
+| `integration_mock` | Integration run against a mock or defective test server |
+| `live_production` | Run against a live application over AXP `1.0.0` |
+| `independent_challenge` | Independent holdout or counterfactual challenge run |
+
+`AssessmentContext` distinguishes `local_development` (local/unverified runs) from `independently_verified` (reproducible, policy-verified runs). Every verdict emits a machine-verifiable `scoring_trace` inspectable via `axp-assess explain`.
+
+### 6.2 Mutation Calibration
+
+Mutation calibration (`axp-assess calibrate-mutations`) evaluates 42 controlled defect cases and positive controls independently of structural coverage. Each case resolves to `detected`, `escaped`, `inconclusive`, or `invalid_mutant`. Any escaped defect or rejected positive control exits non-zero.
+
 ## 7. Calibration Protocol (Required Before 1.0.0 Freeze)
 
 Before freezing dimension weights $w_i$ and L4 efficiency curves (latency logistic decay, retry exponential decay, token logarithmic penalty):

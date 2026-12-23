@@ -49,3 +49,14 @@ Status legend:
 | Wilson 95% lower confidence bound | `crates/axp-assess/src/probes.rs` (`wilson_lower_bound_95`, reported in CLI summary) | `ed25519_provenance_signature_and_scoring_reference_vectors` | **Partial** (computed & printed; verdict floor awaits calibration) |
 | Efficiency decay curves (latency/retry/tokens) | `spec/scoring/SCORING.md` | — | **Deferred** (awaiting ≥4 real-app calibration datasets) |
 | Repository CI (fmt, clippy, tests, badge contracts) | `.github/workflows/ci.yml` | GitHub Actions on `push`/`pull_request` | **Implemented** |
+
+---
+
+## 4. Evidence Authority, Tamper Suite & Mutation Calibration
+
+| Requirement | Implementation Site | Regression Test / CLI | Status |
+| --- | --- | --- | --- |
+| Single evidence eligibility authority | `crates/axp-assess/src/evidence.rs` | `axp-assess` unit suite | **Implemented** |
+| 42-case mutation calibration | `crates/axp-assess/src/mutation_calibration.rs` | `axp-assess calibrate-mutations` | **Implemented** |
+| 18-field evidence-tamper suite | `crates/axp-assess/src/tamper_tests.rs` | `axp-assess` unit suite | **Implemented** |
+| Machine-verifiable `scoring_trace` explanation | `crates/axp-assess/src/main.rs` | `axp-assess explain` | **Implemented** |

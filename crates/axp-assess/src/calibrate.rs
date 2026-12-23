@@ -349,8 +349,23 @@ pub fn run_calibration(
         }
 
         let mut freeze_reasons = structural_reasons.clone();
-        if rep["conformance"]["passed"].as_bool() != Some(true) {
+        let conf_passed = rep["conformance"]["passed"].as_bool() == Some(true);
+        let conf_tool_cov = rep["conformance"]["tool_coverage"]
+            .as_str()
+            .unwrap_or("with_application_tools");
+        let conf_elig = crate::evidence::evaluate_conformance_eligibility(
+            conf_passed,
+            conf_tool_cov,
+            conf_tool_cov == "cli_attestation_only",
+            policy.is_some() && verification_status == "verified",
+        );
+        if !conf_passed {
             freeze_reasons.push("conformance.passed is not true".to_string());
+        } else if !conf_elig.eligible_for_calibration_freeze {
+            freeze_reasons.push(format!(
+                "insufficient conformance scope for calibration freeze: {}",
+                conf_elig.reason
+            ));
         }
         let scenario_counts = derive_and_validate_scenario_counts(rep);
         let (entry_sr, entry_sp) = match &scenario_counts {
@@ -827,11 +842,16 @@ mod tests {
                 "platforms": ["linux"]
             },
             "app_surfaces": surfaces,
-            "verification": { "status": "self_assessed" },
+            "verification": {
+                "status": "self_assessed",
+                "evidence_class": "live_production",
+                "assessment_context": "local_development"
+            },
             "conformance": {
                 "passed": conformance_passed,
                 "runner_version": "0.1.0",
-                "profiles_tested": ["axp.core"]
+                "profiles_tested": ["axp.core"],
+                "tool_coverage": "with_application_tools"
             },
             "platinum_invariants": {
                 "axp_conformance_pass": inv(conformance_passed),

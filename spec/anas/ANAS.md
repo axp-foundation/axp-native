@@ -271,6 +271,12 @@ Follow the pinned Platinum specification for scenario coverage, friction budgets
 
 If all available AXP observations can be fabricated by one disconnected provider, record the limitation. Add a real downstream consumer or withhold the claim. A black-box check alone cannot prove internal architecture.
 
+### 11.3 Independent outcome verification vs. external harnesses
+
+Independent outcome verification is permitted and required where state must be corroborated: the assessor observes fixture-owned consequences and validates returned artifacts locally (digest, media type, range reads, and decoded content) without driving the application outside AXP. Prohibited external application-driving harnesses are Playwright, Puppeteer, Selenium, Chrome DevTools Protocol (CDP), and OS click drivers.
+
+Read-only authority derives solely from the authoritative `axp.describe` contract (`annotations.read_only == true`) or an explicit `dry_run: true` invocation—never from caller-supplied variant labels.
+
 ## 12. Make release claims defensible
 
 **ANAS-18.** Maintain a traceable relation from operation and variant to release build, platform, mode, authority, exposure policy, test and result. Keep a sanitized record of the starting fixture, expected effect, observed effect, unchanged controls, failure cases and evidence location. Preserve failures and skipped cases alongside passes.

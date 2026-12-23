@@ -49,6 +49,125 @@ fn full_passing_self_audit() -> Value {
     })
 }
 
+pub(crate) fn full_passing_external_evidence() -> serde_json::Value {
+    let rubric = crate::trust::rubric_digest_sha256();
+    json!({
+        "schema_version": "1.0",
+        "runner_id": "axp-external-runner-v1",
+        "candidate_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "assessment_run_id": "run-regress-ext-1",
+        "rubric_digest": rubric,
+        "scenario_suite_sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "timestamp_utc": "2026-12-23T00:00:00Z",
+        "blind_agent_runs": [
+            {
+                "scenario_id": "sc-1",
+                "definition_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+                "fixture_id": "fix-1",
+                "attempt_id": "att-1",
+                "session_id": "sess-ext-1",
+                "is_retry": false,
+                "discovered_without_docs": true,
+                "contextual_next_action_used": true,
+                "independent_checker_expected": {"ok": true},
+                "independent_checker_observed": {"ok": true},
+                "jobs": [{
+                    "job_id": "j-1",
+                    "capability": "demo.doc.edit",
+                    "terminal_status": "exited",
+                    "schema_error": false,
+                    "latency_ms": 12.0,
+                    "raw_observations": [{"uri": "state://app/doc", "val": "v1"}]
+                }],
+                "claimed_passed": true
+            },
+            {
+                "scenario_id": "sc-2",
+                "definition_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000002",
+                "fixture_id": "fix-2",
+                "attempt_id": "att-2",
+                "session_id": "sess-ext-2",
+                "is_retry": false,
+                "discovered_without_docs": true,
+                "contextual_next_action_used": true,
+                "independent_checker_expected": {"ok": true},
+                "independent_checker_observed": {"ok": true},
+                "jobs": [{
+                    "job_id": "j-2",
+                    "capability": "demo.ui.inspect",
+                    "terminal_status": "exited",
+                    "schema_error": false,
+                    "latency_ms": 15.0,
+                    "raw_observations": [{"uri": "state://app/ui", "val": "v2"}]
+                }],
+                "claimed_passed": true
+            },
+            {
+                "scenario_id": "sc-3",
+                "definition_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000003",
+                "fixture_id": "fix-3",
+                "attempt_id": "att-3",
+                "session_id": "sess-ext-3",
+                "is_retry": false,
+                "discovered_without_docs": true,
+                "contextual_next_action_used": true,
+                "independent_checker_expected": {"ok": true},
+                "independent_checker_observed": {"ok": true},
+                "jobs": [{
+                    "job_id": "j-3",
+                    "capability": "demo.doc.edit",
+                    "terminal_status": "exited",
+                    "schema_error": false,
+                    "latency_ms": 18.0,
+                    "raw_observations": [{"uri": "state://app/doc", "val": "v3"}]
+                }],
+                "claimed_passed": true
+            }
+        ],
+        "gui_perception_runs": [{
+            "artifact_id": "art-gui-1",
+            "artifact_sha256": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "frame_id": "frame-1",
+            "revision": 2,
+            "observed_geometry": [{"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0}],
+            "redacted_regions_verified": true,
+            "mask_before_crop_hash_distinct": true,
+            "perception_expected": {"visible": true},
+            "perception_observed": {"visible": true},
+            "claimed_passed": true
+        }],
+        "interaction_runs": [
+            {
+                "kind": "job_lifecycle",
+                "session_id": "sess-int-1",
+                "ordered_events": [
+                    {"seq": 1, "actor": "agent", "job_id": "jl-1", "timestamp_ms": 100, "state_before": {"status": "running"}, "state_after": {"status": "running"}, "outcome": "running"},
+                    {"seq": 2, "actor": "agent", "job_id": "jl-1", "timestamp_ms": 120, "state_before": {"status": "running"}, "state_after": {"status": "exited"}, "outcome": "exited"}
+                ],
+                "claimed_passed": true
+            },
+            {
+                "kind": "concurrency",
+                "session_id": "sess-int-2",
+                "ordered_events": [
+                    {"seq": 1, "actor": "agent", "job_id": "c-1", "timestamp_ms": 200, "state_before": {"v": 1}, "state_after": {"v": 2}, "outcome": "exited"},
+                    {"seq": 2, "actor": "agent", "job_id": "c-2", "timestamp_ms": 210, "state_before": {"v": 2}, "state_after": {"v": 3}, "outcome": "exited"}
+                ],
+                "claimed_passed": true
+            },
+            {
+                "kind": "co_driving",
+                "session_id": "sess-int-3",
+                "ordered_events": [
+                    {"seq": 1, "actor": "human", "job_id": "cd-1", "timestamp_ms": 300, "state_before": {"owner": "human"}, "state_after": {"owner": "human"}, "outcome": "yielded"},
+                    {"seq": 2, "actor": "agent", "job_id": "cd-2", "timestamp_ms": 350, "state_before": {"owner": "idle"}, "state_after": {"owner": "idle"}, "outcome": "exited"}
+                ],
+                "claimed_passed": true
+            }
+        ]
+    })
+}
+
 #[test]
 fn regress_d1_all_checks_paired_positive_and_negative() {
     let sa_ok = write_temp_json("d1-sa-ok", &full_passing_self_audit());
@@ -72,11 +191,14 @@ fn regress_d1_all_checks_paired_positive_and_negative() {
         let _ = fs::set_permissions(&manifest_ok, fs::Permissions::from_mode(0o600));
     }
 
+    let ext_ok = write_temp_json("d1-ext-ok", &full_passing_external_evidence());
     // Positive baseline
     let clean = spawn_mock_axp_server(MockDefects::default());
     let mut opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
     opts.manifest_path = Some(manifest_ok.clone());
+    opts.external_evidence_path = Some(ext_ok.clone());
     let rep = run_live_probes(&opts).unwrap();
+    let _ = fs::remove_file(&ext_ok);
     assert_eq!(
         find_check_status(&rep, "D1", "d1.l0_discovery_document"),
         "pass"
@@ -147,9 +269,11 @@ fn regress_d1_all_checks_paired_positive_and_negative() {
     assert!(find_check_evidence(&r, "D1", "d1.local_endpoint_manifest").contains("0700/0600"));
     assert_eq!(
         find_check_status(&r, "D1", "d1.blind_discovery_success"),
-        "fail"
+        "unverified"
     );
-    assert!(find_check_evidence(&r, "D1", "d1.blind_discovery_success").contains("--self-audit"));
+    assert!(
+        find_check_evidence(&r, "D1", "d1.blind_discovery_success").contains("external_evidence=")
+    );
     drop(clean2);
 
     let _ = fs::remove_file(sa_ok);
@@ -159,9 +283,12 @@ fn regress_d1_all_checks_paired_positive_and_negative() {
 #[test]
 fn regress_d2_all_checks_paired_positive_and_negative() {
     let sa_ok = write_temp_json("d2-sa-ok", &full_passing_self_audit());
+    let ext_ok = write_temp_json("ext-ok-reg", &full_passing_external_evidence());
     let clean = spawn_mock_axp_server(MockDefects::default());
-    let rep =
-        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    let mut pos_opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
+    pos_opts.external_evidence_path = Some(ext_ok.clone());
+    let rep = run_live_probes(&pos_opts).unwrap();
+    let _ = fs::remove_file(&ext_ok);
     assert_eq!(
         find_check_status(&rep, "D2", "d2.typed_capability_schemas"),
         "pass"
@@ -213,10 +340,11 @@ fn regress_d2_all_checks_paired_positive_and_negative() {
     let r = run_live_probes(&base_test_opts(clean2.endpoint.clone(), None)).unwrap();
     assert_eq!(
         find_check_status(&r, "D2", "d2.semantic_execution_coverage"),
-        "fail"
+        "unverified"
     );
     assert!(
-        find_check_evidence(&r, "D2", "d2.semantic_execution_coverage").contains("--self-audit")
+        find_check_evidence(&r, "D2", "d2.semantic_execution_coverage")
+            .contains("external_evidence=")
     );
     drop(clean2);
 
@@ -226,9 +354,12 @@ fn regress_d2_all_checks_paired_positive_and_negative() {
 #[test]
 fn regress_d3_all_checks_paired_positive_and_negative() {
     let sa_ok = write_temp_json("d3-sa-ok", &full_passing_self_audit());
+    let ext_ok = write_temp_json("ext-ok-reg", &full_passing_external_evidence());
     let clean = spawn_mock_axp_server(MockDefects::default());
-    let rep =
-        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    let mut pos_opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
+    pos_opts.external_evidence_path = Some(ext_ok.clone());
+    let rep = run_live_probes(&pos_opts).unwrap();
+    let _ = fs::remove_file(&ext_ok);
     assert_eq!(
         find_check_status(&rep, "D3", "d3.state_uri_addressing"),
         "pass"
@@ -320,9 +451,12 @@ fn regress_d3_all_checks_paired_positive_and_negative() {
 #[test]
 fn regress_d4_all_checks_paired_positive_and_negative() {
     let sa_ok = write_temp_json("d4-sa-ok", &full_passing_self_audit());
+    let ext_ok = write_temp_json("ext-ok-reg", &full_passing_external_evidence());
     let clean = spawn_mock_axp_server(MockDefects::default());
-    let rep =
-        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    let mut pos_opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
+    pos_opts.external_evidence_path = Some(ext_ok.clone());
+    let rep = run_live_probes(&pos_opts).unwrap();
+    let _ = fs::remove_file(&ext_ok);
     assert_eq!(
         find_check_status(&rep, "D4", "d4.runtime_schema_introspection"),
         "pass"
@@ -392,11 +526,11 @@ fn regress_d4_all_checks_paired_positive_and_negative() {
     let r = run_live_probes(&base_test_opts(clean2.endpoint.clone(), None)).unwrap();
     assert_eq!(
         find_check_status(&r, "D4", "d4.contextual_next_actions"),
-        "fail"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&r, "D4", "d4.zero_docs_onboarding"),
-        "fail"
+        "unverified"
     );
     drop(clean2);
 
@@ -409,9 +543,12 @@ fn regress_d5_all_checks_paired_positive_and_negative() {
     // unsolicited effectful probes and self-audit booleans NEVER upgrade Unverified to Pass.
     // Full behavioural positive+negative D5 pairs are in `work_order_tests::test_section_c_*`.
     let sa_ok = write_temp_json("d5-sa-ok", &full_passing_self_audit());
+    let ext_ok = write_temp_json("ext-ok-reg", &full_passing_external_evidence());
     let clean = spawn_mock_axp_server(MockDefects::default());
-    let rep =
-        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    let mut pos_opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
+    pos_opts.external_evidence_path = Some(ext_ok.clone());
+    let rep = run_live_probes(&pos_opts).unwrap();
+    let _ = fs::remove_file(&ext_ok);
     assert_eq!(
         find_check_status(&rep, "D5", "d5.job_lifecycle_contract"),
         "pass"
@@ -439,9 +576,12 @@ fn regress_d5_all_checks_paired_positive_and_negative() {
 #[test]
 fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
     let sa_ok = write_temp_json("d678-sa-ok", &full_passing_self_audit());
+    let ext_ok = write_temp_json("ext-ok-reg", &full_passing_external_evidence());
     let clean = spawn_mock_axp_server(MockDefects::default());
-    let rep =
-        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    let mut pos_opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
+    pos_opts.external_evidence_path = Some(ext_ok.clone());
+    let rep = run_live_probes(&pos_opts).unwrap();
+    let _ = fs::remove_file(&ext_ok);
 
     // Positive D6
     assert_eq!(
@@ -475,11 +615,10 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
         find_check_status(&rep, "D7", "d7.atomic_writes_and_conflicts"),
         "unverified"
     );
-    // Mock server declares lifecycle.durable=false, so crash_safe_artifact_refs passes on digest;
-    // rollback_and_restart_audit remains `unverified` without --recovery-evidence.
+    // Amendment 8: Missing durability / recovery evidence MUST remain `unverified` (never free `pass` or forged `not_applicable`).
     assert_eq!(
         find_check_status(&rep, "D7", "d7.crash_safe_artifact_refs"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D7", "d7.rollback_and_restart_audit"),
@@ -510,15 +649,15 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
     let r_no_sa = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
     assert_eq!(
         find_check_status(&r_no_sa, "D6", "d6.frame_locked_masked_capture"),
-        "fail"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D6", "d6.deterministic_perception_metrics"),
-        "fail"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D6", "d6.independent_checker_audit"),
-        "fail"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D7", "d7.durable_session_persistence"),
@@ -530,7 +669,7 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D8", "d8.co_driving_conflict_audit"),
-        "fail"
+        "unverified"
     );
     drop(clean);
 
@@ -557,9 +696,12 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
 #[test]
 fn regress_d9_d10_all_checks_paired_positive_and_negative() {
     let sa_ok = write_temp_json("d910-sa-ok", &full_passing_self_audit());
+    let ext_ok = write_temp_json("ext-ok-reg", &full_passing_external_evidence());
     let clean = spawn_mock_axp_server(MockDefects::default());
-    let rep =
-        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    let mut pos_opts = base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()));
+    pos_opts.external_evidence_path = Some(ext_ok.clone());
+    let rep = run_live_probes(&pos_opts).unwrap();
+    let _ = fs::remove_file(&ext_ok);
 
     // Positive D9
     assert_eq!(
@@ -614,11 +756,11 @@ fn regress_d9_d10_all_checks_paired_positive_and_negative() {
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D9", "d9.mask_before_crop"),
-        "fail"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D10", "d10.friction_budgets_met"),
-        "fail"
+        "unverified"
     );
     drop(clean);
 
@@ -746,6 +888,7 @@ fn regress_semantic_mutation_already_satisfied_and_scenario_binding() {
         executable_sha256: Some(format!("sha256:{}", "e".repeat(64))),
         assessment_run_id: Some("run-fixed-001".to_string()),
         fixture_digest: None,
+        ..Default::default()
     };
     let ev = run_scenario_suite_with_context(
         &srv.endpoint,

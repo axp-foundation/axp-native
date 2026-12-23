@@ -116,6 +116,7 @@ pub struct TestOptions {
     pub trust_policy_path: Option<PathBuf>,
     pub fixture_plan_path: Option<PathBuf>,
     pub recovery_evidence_path: Option<PathBuf>,
+    pub external_evidence_path: Option<PathBuf>,
 }
 
 /// Optional 2-session Blind Agent + Independent Checker evidence file (`--self-audit`).
@@ -125,8 +126,10 @@ pub struct SelfAuditTrace {
     pub scenarios_run: u64,
     #[serde(default)]
     pub scenarios_passed: u64,
+    #[allow(dead_code)]
     #[serde(default)]
     pub total_jobs: u64,
+    #[allow(dead_code)]
     #[serde(default)]
     pub failed_jobs: u64,
     #[serde(default)]
@@ -143,6 +146,8 @@ pub struct SelfAuditTrace {
     pub ui_tree_measured: Option<bool>,
     pub capture_redacted_before_crop: Option<bool>,
     pub perception_checks_passed: Option<u64>,
+    #[allow(dead_code)]
+    // Retained for backward-compatible JSON parsing; Amendment 8 forbids trusting it.
     pub stream_resume_verified: Option<bool>,
     pub stream_checkpoint_verified: Option<bool>,
     pub job_lifecycle_verified: Option<bool>,
@@ -159,6 +164,7 @@ pub struct SelfAuditTrace {
     pub execution_traces: Option<Vec<Value>>,
     /// Legacy self-reported coherence trace (no longer earns independent HI-7 credit).
     pub coherence_trace: Option<Value>,
+    #[allow(dead_code)]
     #[serde(default)]
     pub scenario_results: Vec<crate::calibrate::ScenarioResultRecord>,
     pub verification_status: Option<String>,
@@ -1606,8 +1612,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
 
     // 7. Merge optional 2-session Self-Audit evidence
     let sa = self_audit.as_ref();
-    let retry_count = sa.map(|s| s.retry_count).unwrap_or(0);
-    let schema_errors = sa.map(|s| s.schema_errors).unwrap_or(0);
+    let _self_audit_retry_count = sa.map(|s| s.retry_count).unwrap_or(0);
+    let _self_audit_schema_errors = sa.map(|s| s.schema_errors).unwrap_or(0);
 
     let stub_count_opt = sa.and_then(|s| s.stub_count);
     let stub_count = stub_count_opt.unwrap_or(0);
@@ -1625,7 +1631,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut unknown_exercised = 0usize;
     let mut trace_supplied = false;
     let mut scenario_mutation_coherence_verified = false;
-    let mut verified_scenario_results: Vec<crate::calibrate::ScenarioResultRecord> = Vec::new();
+    let mut readonly_counterfactual_verified = false;
+    let mut derived_evidence_class = crate::evidence::EvidenceClass::IntegrationMock;
+    let mut all_required_manifest_pins_present = false;
+    let mut scenario_crypto_verified = false;
     if let Some(ref sc_path) = opts.scenario_evidence_path {
         let raw = fs::read_to_string(sc_path)
             .map_err(|e| format!("read scenario evidence '{}': {e}", sc_path.display()))?;
@@ -1681,17 +1690,35 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             binding_errors
                 .push("observer_session_id must be distinct from primary_session_id".to_string());
         }
-        // Section F1 & F2: verify ScenarioEvidence against assessor-controlled AssessmentManifest
-        // and recompute duplicate job IDs strictly (never trusting variant == "idempotency_replay" alone).
+        // Section C (Zero self-derived expected values): Under a trust policy (verified mode),
+        // missing assessor-controlled pins MUST NOT silently fall back to reading values out of `sc_ev`.
+        all_required_manifest_pins_present = opts.expected_run_id.is_some()
+            && opts.expected_scenario_suite_sha256.is_some()
+            && (opts.expected_executable_sha256.is_some() || sc_ev.deployment_identity.is_some());
+        if loaded_policy.is_some() {
+            if opts.expected_run_id.is_none() {
+                binding_errors
+                    .push("missing assessor-pinned expected_run_id under trust policy".to_string());
+            }
+            if opts.expected_scenario_suite_sha256.is_none() {
+                binding_errors.push(
+                    "missing assessor-pinned expected_scenario_suite_sha256 under trust policy"
+                        .to_string(),
+                );
+            }
+            if opts.expected_executable_sha256.is_none() && sc_ev.deployment_identity.is_none() {
+                binding_errors.push(
+                    "missing assessor-pinned expected_executable_sha256 or deployment_identity under trust policy"
+                        .to_string(),
+                );
+            }
+        }
         let manifest = crate::scenarios::AssessmentManifest {
             schema_version: "1.0".to_string(),
             candidate_app: opts.app.clone(),
             candidate_commit_sha: opts.commit_sha.clone(),
             executable_sha256: opts.expected_executable_sha256.clone(),
-            assessment_run_id: opts
-                .expected_run_id
-                .clone()
-                .unwrap_or_else(|| sc_ev.assessment_run_id.clone()),
+            assessment_run_id: opts.expected_run_id.clone().unwrap_or_default(),
             protocol_version: "1.0.0".to_string(),
             negotiated_profiles: vec![
                 "axp.core".to_string(),
@@ -1707,14 +1734,20 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             scenario_suite_sha256: opts
                 .expected_scenario_suite_sha256
                 .clone()
-                .unwrap_or_else(|| sc_ev.scenario_suite_sha256.clone()),
+                .unwrap_or_default(),
             fixture_digest: opts.expected_fixture_digest.clone(),
             exploratory: false,
         };
         for err in
             crate::scenarios::verify_scenario_evidence_against_manifest(&sc_ev, &manifest, None)
         {
-            if !binding_errors.contains(&err) {
+            // When not under a trust policy (local development), skip empty-pin mismatches
+            // for optional CLI pins, while still enforcing all present pins + duplicate recomputation.
+            let is_optional_local_empty_pin = loaded_policy.is_none()
+                && ((opts.expected_run_id.is_none() && err.contains("assessment_run_id"))
+                    || (opts.expected_scenario_suite_sha256.is_none()
+                        && err.contains("scenario_suite_sha256")));
+            if !is_optional_local_empty_pin && !binding_errors.contains(&err) {
                 binding_errors.push(err);
             }
         }
@@ -1724,13 +1757,46 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             unsigned.auth = None;
             let payload = serde_json::to_vec(&unsigned).unwrap_or_default();
             match sc_ev.auth.as_ref() {
-                Some(a) => crate::trust::verify_evidence_auth(&payload, a, pol, now_unix).is_ok(),
+                Some(a) => {
+                    let ok = crate::trust::verify_evidence_auth(&payload, a, pol, now_unix).is_ok();
+                    scenario_crypto_verified = ok;
+                    ok
+                }
                 None => false,
             }
         } else {
             true
         };
-        if !auth_ok {
+        // Amendment 3: Derive EvidenceClass strictly from validated provenance; reject promotions.
+        let claimed_ev_class = sc_ev
+            .evidence_class_claimed
+            .as_deref()
+            .and_then(|s| serde_json::from_value::<crate::evidence::EvidenceClass>(json!(s)).ok());
+        let prov_ctx = crate::evidence::ProvenanceContext {
+            runner_identity: sc_ev.runner_identity.clone(),
+            launch_context: sc_ev.launch_context.clone(),
+            deployment_identity: sc_ev.deployment_identity.clone(),
+            executable_sha256: sc_ev.executable_sha256.clone(),
+            fixture_owned_by_assessor: opts.fixture_plan_path.is_some()
+                || sc_ev.fixture_plan_digest.is_some(),
+            has_independent_challenge: sc_ev
+                .observations
+                .iter()
+                .any(|o| o.challenge_seed.is_some()),
+            has_cryptographic_trust: scenario_crypto_verified,
+        };
+        let derived_ec = crate::evidence::derive_evidence_class(&prov_ctx, claimed_ev_class);
+        derived_evidence_class = derived_ec.derived;
+        if !derived_ec.integrity_errors.is_empty() {
+            tickets.push(make_ticket(
+                "evidence_integrity",
+                "blocking",
+                "verify derived EvidenceClass matches claimed evidence_class",
+                "evidence_class derived from provenance must not be promoted by applicant JSON",
+                &derived_ec.integrity_errors.join("; "),
+                None,
+            ));
+        } else if !auth_ok {
             tickets.push(make_ticket(
                 "self_audit",
                 "blocking",
@@ -1755,55 +1821,68 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             let independent_observer = !sc_ev.primary_session_id.trim().is_empty()
                 && !sc_ev.observer_session_id.trim().is_empty()
                 && sc_ev.primary_session_id != sc_ev.observer_session_id;
+            let mut any_integrity_contradiction = false;
             for obs in &sc_ev.observations {
                 if !cap_set.contains(obs.capability.as_str()) {
                     unknown_exercised += 1;
                     continue;
                 }
-                let meaningful_postcondition =
-                    obs.predicates_evaluated > 0 || obs.unaffected_checked > 0;
-                let step_eligible = obs.terminal_status == "exited"
-                    && obs.postcondition_verified
-                    && obs.unaffected_preserved
-                    && meaningful_postcondition
-                    && obs.job_id.as_deref().is_some_and(|j| !j.trim().is_empty());
-                let step_def_digest = format!(
-                    "sha256:{}",
-                    crate::trust::hex_encode(&Sha256::digest(
-                        format!(
-                            "{}:{}:{}",
-                            sc_ev.scenario_suite_sha256, obs.step_id, obs.params_sha256
+                // Amendment 1 & 2: Single Evidence Eligibility Authority recomputes step verdict
+                // strictly from raw observations (NEVER trusting `obs.passed`, `postcondition_verified`,
+                // or `unaffected_checked > 0` alone).
+                let pred_tuples: Vec<(String, bool, bool, bool)> = obs
+                    .predicate_observations
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.op.clone(),
+                            p.recomputed_ok,
+                            p.already_satisfied,
+                            p.semantic_changed,
                         )
-                        .as_bytes()
-                    ))
-                );
-                verified_scenario_results.push(crate::calibrate::ScenarioResultRecord {
-                    scenario_id: format!("{}:{}", sc_ev.suite_id, obs.step_id),
-                    definition_digest: step_def_digest,
-                    fixture_id: sc_ev
-                        .fixture_digest
-                        .clone()
-                        .unwrap_or_else(|| sc_ev.suite_id.clone()),
-                    assessment_run_id: sc_ev.assessment_run_id.clone(),
-                    attempt_id: obs
-                        .job_id
-                        .clone()
-                        .unwrap_or_else(|| format!("step:{}", obs.step_id)),
-                    outcome: if obs.passed && step_eligible {
-                        "pass".to_string()
-                    } else {
-                        "fail".to_string()
-                    },
-                    is_retry: false,
-                    eligible: obs.passed && step_eligible,
-                    evidence_ref: Some(sc_path.display().to_string()),
-                });
-                if step_eligible {
+                    })
+                    .collect();
+                let unaf_tuples: Vec<(String, bool)> = obs
+                    .unaffected_observations
+                    .iter()
+                    .map(|u| (u.uri.clone(), u.preserved))
+                    .collect();
+                let raw_in = crate::evidence::RawStepCheckInput {
+                    terminal_status: &obs.terminal_status,
+                    job_id: obs.job_id.as_deref().unwrap_or(""),
+                    contract_read_only: obs.contract_read_only,
+                    dry_run: obs.dry_run,
+                    expect_denied: obs.expect_denied,
+                    predicate_results: &pred_tuples,
+                    unaffected_results: &unaf_tuples,
+                    claimed_passed: obs.passed,
+                    claimed_postcondition_verified: obs.postcondition_verified,
+                    claimed_independent_mutation_verified: obs.independent_mutation_verified,
+                    distinct_observer: independent_observer,
+                };
+                let recomputed = crate::evidence::recompute_step_verdict(&raw_in);
+                if !recomputed.integrity_errors.is_empty() {
+                    any_integrity_contradiction = true;
+                    tickets.push(make_ticket(
+                        "evidence_integrity",
+                        "blocking",
+                        &format!("recompute step '{}' from raw observations", obs.step_id),
+                        "submitted step claims must match recomputed raw observations",
+                        &recomputed.integrity_errors.join("; "),
+                        None,
+                    ));
+                    continue;
+                }
+                if recomputed.awards_functional_credit {
                     verified_exec_caps.insert(obs.capability.clone());
-                    if independent_observer && obs.independent_mutation_verified {
+                    if recomputed.awards_mutation_credit {
                         scenario_mutation_coherence_verified = true;
                     }
                 }
+            }
+            if !any_integrity_contradiction {
+                readonly_counterfactual_verified =
+                    crate::scenarios::evaluate_readonly_counterfactual(&sc_ev);
             }
         } else {
             tickets.push(make_ticket(
@@ -1831,32 +1910,78 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             None,
         ));
     }
-    let sc_run_from_ev = verified_scenario_results.len() as u64;
-    let sc_pass_from_ev = verified_scenario_results
-        .iter()
-        .filter(|r| r.outcome == "pass")
-        .count() as u64;
-    let scenarios_run = sa
-        .map(|s| s.scenarios_run)
-        .filter(|&v| v > 0)
-        .unwrap_or(sc_run_from_ev);
-    let scenarios_passed = sa
-        .map(|s| s.scenarios_passed)
-        .filter(|&v| v > 0)
-        .unwrap_or(sc_pass_from_ev);
-    let total_jobs = sa
-        .map(|s| s.total_jobs)
-        .filter(|&v| v > 0)
-        .unwrap_or(sc_run_from_ev);
-    let failed_jobs = sa
-        .map(|s| s.failed_jobs)
-        .unwrap_or_else(|| sc_run_from_ev.saturating_sub(sc_pass_from_ev));
-    let friction_budgets_ok = scenarios_run >= 3
-        && scenarios_passed == scenarios_run
-        && schema_errors == 0
-        && total_jobs > 0
-        && (failed_jobs as f64 / total_jobs as f64) <= 0.02
-        && (retry_count as f64 / total_jobs as f64) <= 0.10;
+    // Section A & B: Load and independently recompute ExternalAssessmentEvidence when supplied.
+    // Self-audit booleans and aggregate counters NEVER independently earn points or invariant credit.
+    let ext_verdict = if let Some(ref ext_path) = opts.external_evidence_path {
+        let raw = fs::read_to_string(ext_path)
+            .map_err(|e| format!("read external evidence {}: {e}", ext_path.display()))?;
+        let ev: crate::external_evidence::ExternalAssessmentEvidence =
+            serde_json::from_str(&raw)
+                .map_err(|e| format!("parse external evidence {}: {e}", ext_path.display()))?;
+        let expected_rubric = crate::trust::rubric_digest_sha256();
+        let verdict = crate::external_evidence::evaluate_external_evidence(
+            &ev,
+            &opts.commit_sha,
+            &expected_rubric,
+            opts.expected_run_id.as_deref(),
+            opts.expected_executable_sha256.as_deref(),
+            loaded_policy.as_ref(),
+        );
+        for err in &verdict.binding_errors {
+            tickets.push(make_ticket(
+                "evidence_integrity",
+                "blocking",
+                "validate external assessment evidence manifest bindings and trust policy",
+                "matching candidate commit, rubric digest, runner identity, and trust signature",
+                err,
+                None,
+            ));
+        }
+        for c in &verdict.contradictions {
+            tickets.push(make_ticket(
+                "evidence_integrity",
+                "blocking",
+                "recompute external assessment evidence from raw observations",
+                "submitted claims agree with raw observations",
+                c,
+                None,
+            ));
+        }
+        Some(verdict)
+    } else {
+        None
+    };
+
+    let (
+        scenarios_run,
+        scenarios_passed,
+        total_jobs,
+        failed_jobs,
+        ext_retry_count,
+        ext_schema_errors,
+        _friction_budgets_ok,
+    ) = if let Some(ref ev) = ext_verdict {
+        let f = &ev.recomputed_friction;
+        (
+            f.unique_scenarios_run,
+            f.unique_scenarios_passed,
+            f.total_jobs,
+            f.failed_jobs,
+            f.retry_count,
+            f.schema_errors,
+            f.friction_budgets_ok,
+        )
+    } else {
+        (0, 0, 0, 0, 0, 0, false)
+    };
+    let retry_count = ext_retry_count;
+    let schema_errors = ext_schema_errors;
+    let ext_outcome = |check_id: &str| -> &'static str {
+        ext_verdict
+            .as_ref()
+            .map(|v| v.outcome(check_id).as_str())
+            .unwrap_or("unverified")
+    };
 
     let exercised_in_index = if trace_supplied || !verified_exec_caps.is_empty() {
         Some(verified_exec_caps.len())
@@ -1903,8 +2028,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         .and_then(|s| s.capture_redacted_before_crop)
         .unwrap_or(false);
     let perception_checks_passed = sa.and_then(|s| s.perception_checks_passed);
-    let stream_resume_verified =
-        sse_subscribe_ok || sa.and_then(|s| s.stream_resume_verified).unwrap_or(false);
+    // Amendment 8: Never allow self-audit `stream_resume_verified` OR-fallback to rescue a failed/absent live probe.
+    let stream_resume_verified = sse_subscribe_ok;
     let stream_checkpoint_verified = sa.and_then(|s| s.stream_checkpoint_verified);
     // HI-7 MUST NOT trust self-reported `self_audit.coherence_trace.recovery_verified` booleans.
     // Independent coherence requires either live cross-session coherence (active artifact round-trip
@@ -1923,24 +2048,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             None,
         ));
     }
-    let unified_state_status = match cross_session_coherence {
-        ProbeOutcome::Fail => "fail",
-        ProbeOutcome::Unverified => "unverified",
-        ProbeOutcome::Pass => {
-            if scenario_mutation_coherence_verified || !has_gui_cap {
-                "pass"
-            } else {
-                "unverified"
-            }
-        }
-        ProbeOutcome::NotApplicable => {
-            if scenario_mutation_coherence_verified {
-                "pass"
-            } else {
-                "unverified"
-            }
-        }
-    };
+    // Amendment 5: Evaluate HI-7 via central authority without any `!has_gui_cap` bypass.
+    let (unified_state_status, unified_state_reason) = crate::evidence::evaluate_hi7_coherence(
+        has_mutations,
+        cross_session_coherence == ProbeOutcome::Pass,
+        cross_session_coherence == ProbeOutcome::Fail,
+        scenario_mutation_coherence_verified,
+        readonly_counterfactual_verified,
+    );
     let unified_state_verified = unified_state_status == "pass";
     let job_lifecycle_verified = sa.and_then(|s| s.job_lifecycle_verified).unwrap_or(false);
     let job_attach_verified = sa.and_then(|s| s.job_attach_verified).unwrap_or(false);
@@ -2002,15 +2117,15 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("{described_count}/{total_caps} capabilities described"),
         ),
     );
+    let d1_blind_status = ext_outcome("d1.blind_discovery_success");
     check_outcomes.insert(
         "d1.blind_discovery_success",
         (
-            if friction_budgets_ok { "pass" } else { "fail" },
-            if friction_budgets_ok {
-                format!("{scenarios_passed}/{scenarios_run} blind scenarios passed")
-            } else {
-                "requires --self-audit blind discovery run".into()
-            },
+            d1_blind_status,
+            format!(
+                "external_evidence={d1_blind_status} ({scenarios_passed}/{scenarios_run} unique blind scenarios); self_audit_claim={:?}",
+                sa.map(|s| (s.scenarios_passed, s.scenarios_run))
+            ),
         ),
     );
 
@@ -2037,7 +2152,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("{annotated_count}/{total_caps} annotated capabilities"),
         ),
     );
-    let d2_no_stubs_status = if read_only_probe == ProbeOutcome::Fail {
+    let d2_no_stubs_status = if read_only_probe == ProbeOutcome::Fail || unknown_exercised > 0 {
         "fail"
     } else if read_only_probe == ProbeOutcome::Unverified {
         "unverified"
@@ -2089,15 +2204,15 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             ),
         ),
     );
+    let d2_sem_status = ext_outcome("d2.semantic_execution_coverage");
     check_outcomes.insert(
         "d2.semantic_execution_coverage",
         (
-            if friction_budgets_ok { "pass" } else { "fail" },
-            if friction_budgets_ok {
-                "verified via --self-audit".into()
-            } else {
-                "requires --self-audit semantic execution run".into()
-            },
+            d2_sem_status,
+            format!(
+                "external_evidence={d2_sem_status} (unique_scenarios={scenarios_passed}/{scenarios_run}); self_audit_claim={:?}",
+                sa.map(|s| s.scenarios_passed)
+            ),
         ),
     );
 
@@ -2138,17 +2253,23 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("POST /state/subscribe SSE verified={stream_resume_verified}"),
         ),
     );
+    let ext_gui_capture = ext_outcome("d6.frame_locked_masked_capture");
+    let d3_ui_tree_status = if !has_gui_cap {
+        "not_applicable"
+    } else if ui_tree_degenerate || ext_gui_capture == "fail" {
+        "fail"
+    } else if ext_gui_capture == "pass" {
+        "pass"
+    } else {
+        "unverified"
+    };
     check_outcomes.insert(
         "d3.measured_ui_tree_projection",
         (
-            if !has_gui_cap {
-                "not_applicable"
-            } else if ui_tree_measured {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("ui_tree_measured={ui_tree_measured}"),
+            d3_ui_tree_status,
+            format!(
+                "ui_tree_degenerate={ui_tree_degenerate}, external_gui_geometry={ext_gui_capture}; self_audit_claim={ui_tree_measured}"
+            ),
         ),
     );
     check_outcomes.insert(
@@ -2185,39 +2306,38 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("{strict_schema_count} strict schemas"),
         ),
     );
+    let d4_next_status = ext_outcome("d4.contextual_next_actions");
     check_outcomes.insert(
         "d4.contextual_next_actions",
         (
-            if friction_budgets_ok { "pass" } else { "fail" },
-            if friction_budgets_ok {
-                "verified via --self-audit".into()
-            } else {
-                "requires --self-audit recovery diagnostics".into()
-            },
+            d4_next_status,
+            format!(
+                "external_evidence={d4_next_status}; self_audit_claim={:?}",
+                sa.map(|s| s.scenarios_passed)
+            ),
         ),
     );
+    let d4_zero_docs_status = ext_outcome("d4.zero_docs_onboarding");
     check_outcomes.insert(
         "d4.zero_docs_onboarding",
         (
-            if friction_budgets_ok { "pass" } else { "fail" },
-            if friction_budgets_ok {
-                "verified via --self-audit".into()
-            } else {
-                "requires --self-audit zero-docs run".into()
-            },
+            d4_zero_docs_status,
+            format!(
+                "external_evidence={d4_zero_docs_status}; self_audit_claim={:?}",
+                sa.map(|s| s.scenarios_passed)
+            ),
         ),
     );
 
     // D5
+    let d5_lifecycle_status = ext_outcome("d5.job_lifecycle_contract");
     check_outcomes.insert(
         "d5.job_lifecycle_contract",
         (
-            if job_lifecycle_verified {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("job_lifecycle_verified={job_lifecycle_verified}"),
+            d5_lifecycle_status,
+            format!(
+                "external_evidence={d5_lifecycle_status}; self_audit_claim={job_lifecycle_verified}"
+            ),
         ),
     );
     // Section E: Single explicit decision table — self-audit booleans NEVER upgrade Fail or Unverified to Pass.
@@ -2248,15 +2368,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             ),
         ),
     );
+    let d5_conc_status = ext_outcome("d5.concurrent_job_resilience");
     check_outcomes.insert(
         "d5.concurrent_job_resilience",
         (
-            if friction_budgets_ok && job_lifecycle_verified {
-                "pass"
-            } else {
-                "fail"
-            },
-            "verified via --self-audit concurrent job run".into(),
+            d5_conc_status,
+            format!(
+                "external_evidence={d5_conc_status}; self_audit_claim={job_lifecycle_verified}"
+            ),
         ),
     );
 
@@ -2279,37 +2398,45 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         ),
     );
     check_outcomes.insert("d6.artifact_offloaded_media", (if has_artifact && digest_verified && inline_base64_violations == 0 { "pass" } else { "fail" }, format!("digest_verified={digest_verified}, inline_base64_violations={inline_base64_violations}")));
+    let d6_frame_status = if !has_gui_cap {
+        "not_applicable"
+    } else if ui_tree_degenerate {
+        "fail"
+    } else {
+        ext_gui_capture
+    };
     check_outcomes.insert(
         "d6.frame_locked_masked_capture",
         (
-            if !has_gui_cap {
-                "not_applicable"
-            } else if capture_redacted_before_crop {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("capture_redacted_before_crop={capture_redacted_before_crop}"),
+            d6_frame_status,
+            format!(
+                "external_evidence={d6_frame_status}; self_audit_claim={capture_redacted_before_crop}"
+            ),
         ),
     );
+    let d6_perc_status = if !has_gui_cap {
+        "not_applicable"
+    } else {
+        ext_outcome("d6.deterministic_perception_metrics")
+    };
     check_outcomes.insert(
         "d6.deterministic_perception_metrics",
         (
-            if !has_gui_cap {
-                "not_applicable"
-            } else if perception_checks_passed.unwrap_or(0) > 0 {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("perception_checks_passed={perception_checks_passed:?}"),
+            d6_perc_status,
+            format!(
+                "external_evidence={d6_perc_status}; self_audit_claim={perception_checks_passed:?}"
+            ),
         ),
     );
+    let d6_checker_status = ext_outcome("d6.independent_checker_audit");
     check_outcomes.insert(
         "d6.independent_checker_audit",
         (
-            if friction_budgets_ok { "pass" } else { "fail" },
-            "2-session independent checker audit".into(),
+            d6_checker_status,
+            format!(
+                "external_evidence={d6_checker_status}; self_audit_claim={:?}",
+                sa.map(|s| s.scenarios_passed)
+            ),
         ),
     );
 
@@ -2433,9 +2560,9 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         (
             if !has_artifact || !digest_verified {
                 "fail"
-            } else if !lifecycle_durable
-                || (recovery_outcome == ProbeOutcome::Pass && recovery_artifact_ok)
-            {
+            } else if !lifecycle_durable {
+                "unverified"
+            } else if recovery_outcome == ProbeOutcome::Pass && recovery_artifact_ok {
                 "pass"
             } else if recovery_outcome == ProbeOutcome::Unverified {
                 "unverified"
@@ -2506,17 +2633,18 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             ),
         ),
     );
+    let d8_codrive_status = if !presence_ok {
+        "not_applicable"
+    } else {
+        ext_outcome("d8.co_driving_conflict_audit")
+    };
     check_outcomes.insert(
         "d8.co_driving_conflict_audit",
         (
-            if !presence_ok {
-                "not_applicable"
-            } else if co_driving_verified {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("co_driving_conflict_audit={co_driving_verified}"),
+            d8_codrive_status,
+            format!(
+                "external_evidence={d8_codrive_status}; self_audit_claim={co_driving_verified}"
+            ),
         ),
     );
 
@@ -2569,14 +2697,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d9.mask_before_crop",
         (
-            if !has_gui_cap {
-                "not_applicable"
-            } else if capture_redacted_before_crop {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("capture_redacted_before_crop={capture_redacted_before_crop}"),
+            d6_frame_status,
+            format!(
+                "external_evidence={d6_frame_status}; self_audit_claim={capture_redacted_before_crop}"
+            ),
         ),
     );
     check_outcomes.insert(
@@ -2628,19 +2752,33 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("describe_batch={describe_batch_ok}, state_read_batch={state_read_batch_ok}"),
         ),
     );
+    let d10_friction_status = ext_outcome("HI-8");
     check_outcomes.insert(
         "d10.friction_budgets_met",
         (
-            if friction_budgets_ok { "pass" } else { "fail" },
-            format!("scenarios={scenarios_passed}/{scenarios_run}, schema_errors={schema_errors}"),
+            d10_friction_status,
+            format!(
+                "external_evidence={d10_friction_status} (scenarios={scenarios_passed}/{scenarios_run}, schema_errors={schema_errors})"
+            ),
         ),
     );
 
     // Score D1..D10 using exact integer half-up rounding from rubric.json.
+    let assessment_context = crate::evidence::resolve_assessment_context(
+        loaded_policy.is_some(),
+        all_required_manifest_pins_present,
+        scenario_crypto_verified,
+    );
+    let assurance_level_str = match assessment_context {
+        crate::evidence::AssessmentContext::IndependentlyVerified => "E2",
+        crate::evidence::AssessmentContext::LocalDevelopment => "E1",
+    };
+
     // Fully N/A dimensions (`max_app == 0`) do NOT award free points to `total_score`.
     let mut dimensions_map = Map::new();
     let mut dim_scores: BTreeMap<String, u64> = BTreeMap::new();
     let mut dim_applicability: Vec<(u64, bool)> = Vec::new();
+    let mut scoring_trace: Vec<crate::evidence::ScoringTraceEntry> = Vec::new();
 
     for dim in rubric["dimensions"]
         .as_array()
@@ -2659,18 +2797,43 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 .get(cid)
                 .cloned()
                 .unwrap_or(("fail", "not probed".to_string()));
+            let pts_awarded = if status == "pass" { pts } else { 0 };
+            let pts_possible = if status == "not_applicable" { 0 } else { pts };
             if status != "not_applicable" {
                 max_app += pts;
                 if status == "pass" {
                     earned += pts;
                 }
             }
+            scoring_trace.push(crate::evidence::ScoringTraceEntry {
+                requirement_id: cid.to_string(),
+                dimension: dim_id.clone(),
+                applicability: if status == "not_applicable" {
+                    "not_applicable".to_string()
+                } else {
+                    "applicable".to_string()
+                },
+                evidence_refs: vec![format!("probe:{dim_id}:{cid}")],
+                evidence_class: derived_evidence_class.as_str().to_string(),
+                assurance_level: assurance_level_str.to_string(),
+                expected_predicate: chk["title"].as_str().unwrap_or(cid).to_string(),
+                observed_result: notes.clone(),
+                recomputed_verdict: status.to_string(),
+                points_earned: pts_awarded,
+                points_available: pts_possible,
+                withheld_reason: if status == "pass" || status == "not_applicable" {
+                    None
+                } else {
+                    Some(notes.clone())
+                },
+                blocking: status == "fail",
+            });
             checks_json.push(json!({
                 "id": cid,
                 "layer": layer,
                 "status": status,
-                "points_awarded": if status == "pass" { pts } else { 0 },
-                "points_possible": if status == "not_applicable" { 0 } else { pts },
+                "points_awarded": pts_awarded,
+                "points_possible": pts_possible,
                 "detail": notes,
             }));
         }
@@ -2691,48 +2854,96 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     }
     let total_score = compute_total_score_over_applicable(&dim_applicability);
 
-    // Evaluate HI-1 & HI-2 authoritatively using bound execution/CI evidence (and optional TrustPolicy).
-    let (hi_1, hi_1_ev) = if let Some(ref bin_path) = opts.conformance_bin {
-        match crate::conformance::run_pinned_conformance(
-            bin_path,
-            &opts.endpoint,
-            &opts.workspace,
-            &chosen_resources,
-            &opts.conformance_args,
-            opts.token.as_deref(),
-            &opts.commit_sha,
-            opts.timeout_secs,
-        ) {
-            Ok(ev) if ev.passed => (
-                "pass",
-                format!("executed {} sha256={}", ev.runner_binary, ev.runner_sha256),
-            ),
-            Ok(ev) => ("fail", format!("conformance exited {}", ev.exit_code)),
-            Err(e) => ("unverified", format!("conformance runner error: {e}")),
-        }
-    } else if let Some(ref ev_path) = opts.conformance_evidence_path {
-        match fs::read_to_string(ev_path)
-            .map_err(|e| e.to_string())
-            .and_then(|s| {
-                serde_json::from_str::<crate::conformance::ConformanceEvidence>(&s)
-                    .map_err(|e| e.to_string())
-            })
-            .and_then(|ev| {
-                crate::conformance::validate_conformance_evidence(
-                    &ev,
-                    &opts.commit_sha,
-                    loaded_policy.as_ref(),
-                    now_unix,
-                )
-            }) {
-            Ok(()) => ("pass", "bound conformance evidence verified".to_string()),
-            Err(e) => ("fail", format!("invalid conformance evidence: {e}")),
-        }
-    } else if opts.conformance_passed {
-        ("pass", "CLI attestation (--conformance-passed)".to_string())
-    } else {
-        ("fail", "conformance not passed".to_string())
-    };
+    // Evaluate HI-1 & HI-2 authoritatively via central `evidence::evaluate_conformance_eligibility` (Amendment 7).
+    let (raw_conf_pass, conf_tool_coverage, conf_cli_only, conf_ev_detail) =
+        if let Some(ref bin_path) = opts.conformance_bin {
+            match crate::conformance::run_pinned_conformance(
+                bin_path,
+                &opts.endpoint,
+                &opts.workspace,
+                &chosen_resources,
+                &opts.conformance_args,
+                opts.token.as_deref(),
+                &opts.commit_sha,
+                opts.timeout_secs,
+            ) {
+                Ok(ev) if ev.passed => (
+                    true,
+                    ev.tool_coverage.clone(),
+                    false,
+                    format!(
+                        "executed {} sha256={} (tool_coverage={})",
+                        ev.runner_binary, ev.runner_sha256, ev.tool_coverage
+                    ),
+                ),
+                Ok(ev) => (
+                    false,
+                    ev.tool_coverage.clone(),
+                    false,
+                    format!("conformance exited {}", ev.exit_code),
+                ),
+                Err(e) => (
+                    false,
+                    "unknown".to_string(),
+                    false,
+                    format!("conformance runner error: {e}"),
+                ),
+            }
+        } else if let Some(ref ev_path) = opts.conformance_evidence_path {
+            match fs::read_to_string(ev_path)
+                .map_err(|e| e.to_string())
+                .and_then(|s| {
+                    serde_json::from_str::<crate::conformance::ConformanceEvidence>(&s)
+                        .map_err(|e| e.to_string())
+                })
+                .and_then(|ev| {
+                    crate::conformance::validate_conformance_evidence(
+                        &ev,
+                        &opts.commit_sha,
+                        loaded_policy.as_ref(),
+                        now_unix,
+                    )
+                    .map(|()| ev)
+                }) {
+                Ok(ev) => (
+                    true,
+                    ev.tool_coverage.clone(),
+                    false,
+                    format!(
+                        "bound conformance evidence verified (tool_coverage={})",
+                        ev.tool_coverage
+                    ),
+                ),
+                Err(e) => (
+                    false,
+                    "unknown".to_string(),
+                    false,
+                    format!("invalid conformance evidence: {e}"),
+                ),
+            }
+        } else if opts.conformance_passed {
+            (
+                true,
+                "cli_attestation_only".to_string(),
+                true,
+                "CLI attestation (--conformance-passed)".to_string(),
+            )
+        } else {
+            (
+                false,
+                "unknown".to_string(),
+                false,
+                "conformance not passed".to_string(),
+            )
+        };
+    let conf_elig = crate::evidence::evaluate_conformance_eligibility(
+        raw_conf_pass,
+        &conf_tool_coverage,
+        conf_cli_only,
+        loaded_policy.is_some(),
+    );
+    let hi_1 = conf_elig.hi_1_status;
+    let hi_1_ev = format!("{conf_ev_detail}; {}", conf_elig.reason);
     let conformance_passed_authoritative = hi_1 == "pass";
 
     let (ci_wired_effective, ci_evidence) = if let Some(ref ci_path) = opts.ci_evidence_path {
@@ -2767,10 +2978,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let hi_2 = if ci_wired_effective { "pass" } else { "fail" };
     let hi_4 = if !has_gui_cap {
         "not_applicable"
-    } else if ui_tree_measured && capture_redacted_before_crop {
+    } else if d3_ui_tree_status == "pass" && d6_frame_status == "pass" {
         "pass"
-    } else {
+    } else if d3_ui_tree_status == "fail" || d6_frame_status == "fail" {
         "fail"
+    } else {
+        "unverified"
     };
     let hi_5 = if has_artifact
         && digest_verified
@@ -2789,7 +3002,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         "fail"
     };
     let hi_7 = unified_state_status;
-    let hi_8 = if friction_budgets_ok { "pass" } else { "fail" };
+    let hi_8 = ext_outcome("HI-8");
 
     let all_invariants_pass = hi_1 == "pass"
         && hi_2 == "pass"
@@ -2810,7 +3023,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     if hi_3 != "pass" {
         disqualifiers.push("HI-3: external browser/OS harness used in audit".to_string());
     }
-    if hi_4 == "fail" {
+    if hi_4 != "pass" && hi_4 != "not_applicable" {
         disqualifiers.push("HI-4: pure-AXP GUI/UI/UX audit not verified".to_string());
     }
     if hi_5 != "pass" {
@@ -2830,14 +3043,24 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         disqualifiers.push("open blocking audit ticket".to_string());
     }
 
-    // Resolve tier using the SINGLE authoritative `conformance_passed_authoritative` outcome!
-    let (tier, platinum_eligible) = resolve_tier_from_rubric(
+    // Resolve tier using the SINGLE authoritative `conformance_passed_authoritative` outcome
+    // and enforce Board Policy #2 tier cap (`protocol_only_no_tools` / CLI attestation <= compatible).
+    let (raw_tier, raw_platinum_eligible) = resolve_tier_from_rubric(
         &rubric,
         conformance_passed_authoritative,
         total_score,
         &dim_scores,
         all_invariants_pass && disqualifiers.is_empty(),
     );
+    let tier = crate::evidence::apply_tier_cap(raw_tier, conf_elig.max_permitted_tier);
+    let platinum_eligible =
+        raw_platinum_eligible && conf_elig.max_permitted_tier == "platinum" && tier == "platinum";
+    if raw_tier != tier {
+        disqualifiers.push(format!(
+            "HI-1 tier cap: {} capped to {} ({})",
+            raw_tier, tier, conf_elig.reason
+        ));
+    }
 
     // Local `axp-assess test` has no cryptographic OIDC/Sigstore signature verifier yet,
     // so it MUST NOT mint `"verified"` from unverified JSON metadata.
@@ -2856,7 +3079,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     }
     let provenance_opt = sa.and_then(|s| s.provenance.as_ref());
     let verification_status = "self_assessed".to_string();
-    let mut verification_obj = json!({ "status": verification_status });
+    let mut verification_obj = json!({
+        "status": verification_status,
+        "evidence_class": derived_evidence_class.as_str(),
+        "assessment_context": match assessment_context {
+            crate::evidence::AssessmentContext::LocalDevelopment => "local_development",
+            crate::evidence::AssessmentContext::IndependentlyVerified => "independently_verified",
+        },
+    });
     if let Some(prov) = provenance_opt {
         verification_obj["provenance"] = prov.clone();
     }
@@ -2891,13 +3121,13 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         if let Some(v) = sa.time_budget_s {
             friction_obj["time_budget_s"] = json!(v);
         }
-        if !sa.scenario_results.is_empty() {
-            friction_obj["scenario_results"] = json!(sa.scenario_results);
-        } else if !verified_scenario_results.is_empty() {
-            friction_obj["scenario_results"] = json!(verified_scenario_results);
-        }
-    } else if !verified_scenario_results.is_empty() {
-        friction_obj["scenario_results"] = json!(verified_scenario_results);
+    }
+    if let Some(ref ev) = ext_verdict
+        && !ev.recomputed_friction.scenario_results.is_empty()
+    {
+        friction_obj["scenario_results"] = json!(ev.recomputed_friction.scenario_results);
+        friction_obj["median_latency_ms"] = json!(round1(ev.recomputed_friction.median_latency_ms));
+        friction_obj["p95_latency_ms"] = json!(round1(ev.recomputed_friction.p95_latency_ms));
     }
 
     let mut report = json!({
@@ -2920,6 +3150,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             "passed": conformance_passed_authoritative,
             "runner_version": env!("CARGO_PKG_VERSION"),
             "profiles_tested": profiles,
+            "tool_coverage": conf_tool_coverage,
         },
         "platinum_invariants": {
             "axp_conformance_pass": { "status": hi_1, "evidence": hi_1_ev },
@@ -2942,7 +3173,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     None => format!("no_stubs_verified={no_stubs_verified}, stub_count={stub_count}, exercised=unreported/{total_caps}"),
                 },
             },
-            "unified_state_coherence": { "status": hi_7, "evidence": format!("unified_state_verified={unified_state_verified}") },
+            "unified_state_coherence": { "status": hi_7, "evidence": format!("unified_state_verified={unified_state_verified}; {unified_state_reason}") },
             "blind_agent_self_audit_pass": { "status": hi_8, "evidence": format!("scenarios={scenarios_passed}/{scenarios_run}, schema_errors={schema_errors}") },
         },
         "dimensions": Value::Object(dimensions_map),
@@ -2984,7 +3215,9 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             "total_score": total_score,
             "platinum_eligible": platinum_eligible,
             "disqualifiers": disqualifiers,
+            "max_permitted_tier": conf_elig.max_permitted_tier,
         },
+        "scoring_trace": scoring_trace,
     });
 
     if let Some(vu) = sa.and_then(|s| s.valid_until.clone()) {
@@ -4709,6 +4942,7 @@ pub(crate) mod tests {
             trust_policy_path: None,
             fixture_plan_path: None,
             recovery_evidence_path: None,
+            external_evidence_path: None,
         }
     }
 
@@ -4991,7 +5225,11 @@ pub(crate) mod tests {
                     "variant": "read_only",
                     "params": {},
                     "expect_status": "exited",
-                    "unaffected_state_uris": ["state://host/presence"]
+                    "observe_state_uris": ["state://host/presence"],
+                    "unaffected_state_uris": ["state://host/presence"],
+                    "predicates": [
+                        { "uri": "state://host/presence", "pointer": "/actor", "op": "exists" }
+                    ]
                 },
                 {
                     "id": "s2",
@@ -5000,7 +5238,11 @@ pub(crate) mod tests {
                     "params": { "dry_run": true },
                     "dry_run": true,
                     "expect_status": "exited",
-                    "unaffected_state_uris": ["state://host/presence"]
+                    "observe_state_uris": ["state://host/presence"],
+                    "unaffected_state_uris": ["state://host/presence"],
+                    "predicates": [
+                        { "uri": "state://host/presence", "pointer": "/actor", "op": "exists" }
+                    ]
                 }
             ]
         }))
@@ -5010,6 +5252,7 @@ pub(crate) mod tests {
             executable_sha256: None,
             assessment_run_id: Some("run-clean-test".to_string()),
             fixture_digest: None,
+            ..Default::default()
         };
         let sc_ev = crate::scenarios::run_scenario_suite_with_context(
             &clean.endpoint,
@@ -5037,11 +5280,23 @@ pub(crate) mod tests {
             .unwrap(),
         )
         .unwrap();
+        let ext_path = std::env::temp_dir().join(format!(
+            "axp-assess-defective-ext-{}.json",
+            std::process::id()
+        ));
+        fs::write(
+            &ext_path,
+            serde_json::to_string(&crate::rubric_regressions::full_passing_external_evidence())
+                .unwrap(),
+        )
+        .unwrap();
         let mut clean_opts = base_test_opts(clean.endpoint.clone(), Some(sa_path.clone()));
         clean_opts.scenario_evidence_path = Some(sc_path.clone());
         clean_opts.fixture_plan_path = Some(fp_path.clone());
+        clean_opts.external_evidence_path = Some(ext_path.clone());
         let rep = run_live_probes(&clean_opts).unwrap();
         let _ = fs::remove_file(&sc_path);
+        let _ = fs::remove_file(&ext_path);
         assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
         assert_eq!(
             find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
@@ -5225,12 +5480,22 @@ pub(crate) mod tests {
         let async_sc_path =
             std::env::temp_dir().join(format!("axp-async-scenarios-{}.json", std::process::id()));
         fs::write(&async_sc_path, serde_json::to_string(&async_ev).unwrap()).unwrap();
+        let ext_async =
+            std::env::temp_dir().join(format!("axp-assess-async-ext-{}.json", std::process::id()));
+        fs::write(
+            &ext_async,
+            serde_json::to_string(&crate::rubric_regressions::full_passing_external_evidence())
+                .unwrap(),
+        )
+        .unwrap();
         let mut async_opts = base_test_opts(async_ok.endpoint.clone(), Some(sa_path.clone()));
         async_opts.scenario_evidence_path = Some(async_sc_path.clone());
         async_opts.fixture_plan_path = Some(fp_path.clone());
+        async_opts.external_evidence_path = Some(ext_async.clone());
         let rep = run_live_probes(&async_opts).unwrap();
         let _ = fs::remove_file(&async_sc_path);
         let _ = fs::remove_file(&fp_path);
+        let _ = fs::remove_file(&ext_async);
         assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
         drop(async_ok);
 

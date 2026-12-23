@@ -32,10 +32,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --workspace
-      - name: Verify embedded rubric, ledger, and CLI smoke
+      - name: Run axp-assess without default features
+        run: cargo test --no-default-features -p axp-assess
+      - name: Verify embedded rubric, ledger, mutation calibration, and CLI smoke
         run: |
           cargo run --bin axp-assess -- rubric --json > /dev/null
           cargo run --bin axp-assess -- check-ledger --ledger spec/ledger.json --repo .
+          cargo run --bin axp-assess -- calibrate-mutations
 
   badges:
     name: Hosted Badge Contract Tests

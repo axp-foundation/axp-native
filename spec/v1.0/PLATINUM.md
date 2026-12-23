@@ -69,7 +69,12 @@ Breaking any applicable rule below blocks **AXP Native Platinum**, even with a s
 | `HI-7` | `unified_state_coherence` | Always | Drift or echo loops between AXP backend, live GUI view, and saved files on disk. |
 | `HI-8` | `blind_agent_self_audit_pass` | Always | Blind-agent self-audit fails, runs fewer than 3 scenarios, or breaks friction budgets. |
 
-### 2.1 Action and Discovery Rules
+### 2.1 Policy Notes: `HI-1` (Board Policy #2) and `HI-7` (Amendment 5)
+
+- **`HI-1` (Board Policy #2):** `protocol_only_no_tools` (`--no-tools`) conformance runs and CLI `--conformance-passed` attestations are capped at `compatible` and excluded from normative calibration freeze. Bronze through Platinum require `with_application_tools` conformance.
+- **`HI-7` (Amendment 5):** Mutable applications require independent cross-session mutation proof. Read-only/immutable headless applications require cross-session consistency plus read-only counterfactual verification; there is no `!has_gui_cap` bypass.
+
+### 2.2 Action and Discovery Rules
 
 - Follow RFC 0000 discovery layers. Unauthenticated `GET <base>` returns only the basic `DiscoveryDocument` and never exposes profiles, tools, or auth posture.
 - Local desktop apps write a `LocalEndpointManifest` with `0700` directory and `0600` file permissions.

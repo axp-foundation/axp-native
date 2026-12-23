@@ -1387,6 +1387,13 @@ fn test_section_f2_forged_idempotency_replay_label_rejected_in_probes() {
                 idempotency_key: Some("idem-1".into()),
                 canonical_params_sha256: None,
                 target_uri: Some("state://app/doc".into()),
+                contract_read_only: false,
+                dry_run: false,
+                expect_denied: false,
+                target_id: None,
+                challenge_seed: None,
+                predicate_observations: vec![],
+                unaffected_observations: vec![],
             },
             crate::scenarios::StepObservation {
                 step_id: "step-2-forged".into(),
@@ -1410,9 +1417,22 @@ fn test_section_f2_forged_idempotency_replay_label_rejected_in_probes() {
                 idempotency_key: None,
                 canonical_params_sha256: None,
                 target_uri: Some("state://app/doc".into()),
+                contract_read_only: false,
+                dry_run: false,
+                expect_denied: false,
+                target_id: None,
+                challenge_seed: None,
+                predicate_observations: vec![],
+                unaffected_observations: vec![],
             },
         ],
         auth: None,
+        evidence_class_claimed: None,
+        runner_identity: None,
+        launch_context: None,
+        deployment_identity: None,
+        fixture_plan_digest: None,
+        expected_step_ids: vec![],
     };
     let sc_path = write_tmp("sec-f2-ev", &serde_json::to_value(&ev).unwrap());
     o.scenario_evidence_path = Some(sc_path.clone());
@@ -1533,11 +1553,11 @@ fn test_section_h_recovery_evidence_d7_integration_and_h_neg_08() {
 }
 
 #[test]
-fn test_fix_1_default_discovery_omits_capabilities_and_fix_2_multi_action_read_only() {
+fn test_default_discovery_omits_capabilities_and_variant_read_only_never_overrides_contract() {
     use crate::scenarios::{ScenarioRunContext, ScenarioSuite, run_scenario_suite_with_context};
 
-    // Fix #1: Default session.open with no explicit grants must omit `capabilities` rather than
-    // sending `["artifact.read(*)"]` (which narrows AXP 1.0 sessions to 0/0 tools).
+    // Genuine Fix #1: Default session.open with no explicit grants must omit `capabilities` rather
+    // than sending `["artifact.read(*)"]` (which narrows AXP 1.0 sessions to 0/0 tools).
     let srv = spawn_strict_axp_server(StrictServerConfig::default());
     let mut opts = valid_test_opts(srv.endpoint.clone(), None);
     opts.grants = Vec::new();
@@ -1549,17 +1569,15 @@ fn test_fix_1_default_discovery_omits_capabilities_and_fix_2_multi_action_read_o
         "default discovery must enumerate advertised capabilities without narrowing to 0/0"
     );
 
-    // Fix #2: Multi-action capability (`annotations.read_only == false`) with `variant: "read_only"`:
-    // - Positive: no-op/list query (state unchanged) passes `exists` + `unchanged_from_before`
-    //   and records `mutation_outcome == "unchanged"`, `independent_mutation_verified == false`.
-    // - Negative: mutating action labeled `variant: "read_only"` MUST FAIL.
-    let suite_ro_ok: ScenarioSuite = serde_json::from_value(json!({
+    // Policy 1a: Caller-supplied `variant: "read_only"` MUST NEVER override a capability whose
+    // authoritative `axp.describe` contract does not declare `annotations.read_only == true`.
+    let suite_ro_bypass: ScenarioSuite = serde_json::from_value(json!({
         "schema_version": "1.0",
-        "suite_id": "multi-action-ro-ok",
+        "suite_id": "variant-ro-must-not-override-contract",
         "fixture_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "grants": [],
         "steps": [{
-            "id": "tabs-list-read-only",
+            "id": "non-ro-cap-labeled-readonly",
             "capability": "fix.doc.undo",
             "operation": "fix.doc.list",
             "variant": "read_only",
@@ -1577,66 +1595,22 @@ fn test_fix_1_default_discovery_omits_capabilities_and_fix_2_multi_action_read_o
     let ctx = ScenarioRunContext {
         candidate_commit_sha: Some("b".repeat(40)),
         executable_sha256: None,
-        assessment_run_id: Some("run-ro-ok".to_string()),
+        assessment_run_id: Some("run-ro-strict".to_string()),
         fixture_digest: None,
+        ..Default::default()
     };
-    let ev_ok = run_scenario_suite_with_context(
+    let ev = run_scenario_suite_with_context(
         &srv.endpoint,
         Some("strict-token"),
         &SessionResourceSpec::ResourceFree,
         5,
-        &suite_ro_ok,
+        &suite_ro_bypass,
         &ctx,
     )
     .unwrap();
     assert_eq!(
-        ev_ok.passed_steps, 1,
-        "read_only invariance step with unchanged state must pass: {:?}",
-        ev_ok.observations[0].detail
-    );
-    assert_eq!(ev_ok.observations[0].mutation_outcome, "unchanged");
-    assert!(!ev_ok.observations[0].independent_mutation_verified);
-
-    // Negative: same `variant: "read_only"` label on a step that ACTUALLY mutates state MUST FAIL.
-    let suite_ro_mut: ScenarioSuite = serde_json::from_value(json!({
-        "schema_version": "1.0",
-        "suite_id": "multi-action-ro-mut",
-        "fixture_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "grants": [],
-        "steps": [{
-            "id": "mislabeled-mutate",
-            "capability": "fix.doc.edit",
-            "operation": "fix.doc.edit",
-            "variant": "read_only",
-            "params": { "value": "mutated-secretly" },
-            "expect_status": "exited",
-            "observe_state_uris": ["state://app/doc"],
-            "unaffected_state_uris": ["state://app/unaffected"],
-            "predicates": [
-                { "uri": "state://app/doc", "pointer": "/text", "op": "exists" }
-            ]
-        }]
-    }))
-    .unwrap();
-    let ev_mut = run_scenario_suite_with_context(
-        &srv.endpoint,
-        Some("strict-token"),
-        &SessionResourceSpec::ResourceFree,
-        5,
-        &suite_ro_mut,
-        &ctx,
-    )
-    .unwrap();
-    assert_eq!(
-        ev_mut.passed_steps, 0,
-        "mislabeled read_only step that mutates state MUST fail"
-    );
-    assert!(
-        ev_mut.observations[0]
-            .detail
-            .contains("mislabeled read_only step mutated observed state"),
-        "expected mislabeled read_only mutation detail, got: {}",
-        ev_mut.observations[0].detail
+        ev.passed_steps, 0,
+        "variant=read_only must NEVER grant read-only invariance to a capability without contract read_only=true"
     );
 
     drop(srv);
