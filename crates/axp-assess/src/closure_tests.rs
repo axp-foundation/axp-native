@@ -64,14 +64,34 @@ fn write_temp_json(label: &str, value: &Value) -> TempFileGuard {
 }
 
 fn axp_assess_bin() -> PathBuf {
+    static BUILD_ONCE: std::sync::Once = std::sync::Once::new();
     let exe = std::env::current_exe().expect("current_exe");
-    if let Some(dir) = exe.parent().and_then(|p| p.parent()) {
-        let candidate = dir.join(format!("axp-assess{}", std::env::consts::EXE_SUFFIX));
-        if candidate.exists() {
-            return candidate;
-        }
+    let dir_candidate = exe
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|d| d.join(format!("axp-assess{}", std::env::consts::EXE_SUFFIX)));
+    if let Some(ref c) = dir_candidate
+        && c.exists()
+    {
+        return c.clone();
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/axp-assess")
+    BUILD_ONCE.call_once(|| {
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "axp-assess", "--bin", "axp-assess"])
+            .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .status()
+            .expect("invoke cargo build for axp-assess");
+        assert!(status.success(), "cargo build -p axp-assess failed");
+    });
+    if let Some(c) = dir_candidate
+        && c.exists()
+    {
+        return c;
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/debug/axp-assess{}",
+        std::env::consts::EXE_SUFFIX
+    ))
 }
 
 fn test_key_and_policy() -> (String, TrustPolicy) {

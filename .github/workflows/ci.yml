@@ -30,6 +30,9 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build axp-assess binary for CLI tests
+        run: cargo build -p axp-assess --bin axp-assess
+
       - name: Run workspace tests
         run: cargo test --workspace
       - name: Run axp-assess without default features
