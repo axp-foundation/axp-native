@@ -372,6 +372,75 @@ reason = "Prohibited from agent access"
 }
 
 /// Case 10: Introduce unresolved dynamic dispatch -> Unknown.
+/// Case 11: Wired `.capability_with_meta` handler clears expected_inventory; bare `CapSpec` stub stays Candidate/Uncovered.
+#[test]
+fn calib_11_wired_registration_vs_unwired_stub_with_expected_inventory() {
+    let repo = TempRepo::new("c11");
+    repo.write(
+        "src/caps.rs",
+        r#"
+pub const DEMO_REAL_OP: &str = "demo.core.real_op";
+pub const DEMO_STUB_OP: &str = "demo.core.stub_op";
+"#,
+    );
+    repo.write(
+        "src/engine.rs",
+        r#"
+pub fn handle_real_op(_params: &str) {}
+"#,
+    );
+    repo.write(
+        "src/axp/provider.rs",
+        r#"
+use crate::caps::{DEMO_REAL_OP, DEMO_STUB_OP};
+use crate::engine::handle_real_op;
+
+pub fn register(builder: &mut Builder) {
+    builder.capability_with_meta(
+        DEMO_REAL_OP,
+        "Real operation",
+        schema,
+        None,
+        None,
+        |params, _| handle_real_op(params),
+    );
+    let _stub = CapSpec {
+        name: DEMO_STUB_OP,
+        description: "Unwired stub",
+    };
+}
+"#,
+    );
+    repo.write(
+        "inventory/core.toml",
+        r#"
+module = "core"
+
+[[operations]]
+id = "demo.core.real_op"
+policy = "expose"
+
+[[operations]]
+id = "demo.core.stub_op"
+policy = "expose"
+"#,
+    );
+    let mut policy = ExposurePolicy::default();
+    policy.coverage.expected_inventory = Some("inventory".into());
+    let rep = analyze_repository(repo.path(), &policy, &opts()).unwrap();
+    let real_op = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "demo.core.real_op")
+        .unwrap();
+    assert_eq!(real_op.status, OperationStatus::Covered);
+    assert!(!real_op.domain_handlers.is_empty());
+
+    assert_eq!(rep.summary.counts.covered, 1);
+    assert_eq!(rep.summary.counts.uncovered, 1);
+    assert_eq!(rep.summary.counts.missing, 1);
+}
+
 #[test]
 fn calib_10_unresolved_dynamic_dispatch_is_unknown() {
     let repo = TempRepo::new("c10");

@@ -1,0 +1,72 @@
+# AXP Native Scoring Specification
+
+**Draft 1.0.0-draft · Pre-v1 specification**
+
+> This document specifies the multilayer scoring model for AXP Native `1.0` alongside [`../v1.0/rubric.json`](../v1.0/rubric.json). Coefficients marked *uncalibrated* MUST be empirically calibrated across real applications before freezing `1.0.0`.
+
+## 1. Design Principles
+
+1. **Evidence integrity precedes math.** No curve can rescue unverified or fabricated evidence. Hard integrity gates and live black-box probes come first.
+2. **No silent compensation.** Excellence in discoverability MUST NOT mask defects in security, state coherence, or execution correctness.
+3. **Never reward missing or skipped probes.** Every probe yields one of four explicit outcomes: `pass`, `fail`, `unverified`, or `not_applicable`. Only `pass` earns credit; `not_applicable` is excluded from denominators; `unverified` and `fail` earn `0`.
+4. **Separate quality, breadth, and execution coverage.** Report all three independently so narrow high-quality apps and broad stubbed apps are never conflated.
+5. **Anti-Goodharting.** Every known failure mode (no-op stubs, shadow stores, degenerate artifacts, fixed UI boxes, partial execution, tampered reports) MUST have a permanent defective-server regression test in `axp-assess`.
+
+## 2. Three Independent Public Measurements
+
+| Measurement | Definition | Role |
+| --- | --- | --- |
+| **AXP Native Quality** (`0.00..=100.00`) | Weighted geometric mean across applicable quality dimensions, gated by hard integrity invariants | Determines certification tier |
+| **AXP Functional Coverage** (`0.0..=100.0%`) | Confirmed domain-wired operations reachable via AXP (`spec/coverage/COVERAGE.md`) | Independent breadth metric |
+| **Verified Execution Coverage** (`0.0..=100.0%`) | `exercised_and_verified_caps / advertised_caps` observed in independent live execution | Measures how much of `axp.index` was actually proven live |
+
+## 3. Multilayer Architecture
+
+| Layer | Question | Mechanism |
+| --- | --- | --- |
+| **L1 — Integrity** | Is the implementation genuine? | Hard gates (`HI-1`..`HI-8`); any applicable `fail` or `unverified` blocks Platinum |
+| **L2 — Quality** | How well does it work across dimensions? | Weighted geometric mean over applicable dimensions |
+| **L3 — Reliability** | How consistently does it work under repeated trials? | 95% Wilson lower confidence bound |
+| **L4 — Efficiency** | How efficiently can agents operate it? | Calibrated nonlinear decay curves (latency, retries, tokens) |
+| **L5 — Evidence Assurance** | How strongly was the run verified? | Assurance levels `E0`..`E3` |
+
+## 4. Weighted Geometric Mean (L2)
+
+For applicable dimensions $i \in A$ with normalized scores $D_i \in [0, 100]$ and weights $w_i > 0$ normalized so $\sum_{i \in A} w_i = 1$:
+
+$$Q = 100 \prod_{i \in A} \left(\frac{D_i}{100}\right)^{w_i}$$
+
+- A dimension whose checks are all `not_applicable` is omitted from $A$ and its weight is redistributed proportionally across $A$. It NEVER awards free points.
+- Any applicable dimension at $D_i = 0$ collapses $Q$ to $0$.
+
+## 5. Statistical Reliability (L3)
+
+For $k$ independent, representative passing trials out of $n$ total trials ($\hat{p} = k / n$, $z = 1.96$ for 95% confidence), report the Wilson lower bound:
+
+$$W_{95}(k, n) = \frac{\hat{p} + \frac{z^2}{2n} - z\sqrt{\frac{\hat{p}(1-\hat{p})}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}$$
+
+| Trials ($k/n$) | Observed Rate | 95% Wilson Lower Bound |
+| --- | ---: | ---: |
+| `3/3` | `100.0%` | `43.9%` |
+| `10/10` | `100.0%` | `72.2%` |
+| `100/100` | `100.0%` | `96.3%` |
+| `1,000/1,000` | `100.0%` | `99.6%` |
+
+Repeating the same trivial fixture does not increase independent trial count.
+
+## 6. Evidence Assurance Levels (L5)
+
+| Level | Meaning | Max Claimable Status |
+| --- | --- | --- |
+| `E0` | Self-attested CLI flags or unverified JSON assertions | `self_assessed` only |
+| `E1` | Live black-box `axp-assess` run with 4-state probes + cross-session coherence | `self_assessed` |
+| `E2` | `E1` + full advertised capability execution (`Verified Execution Coverage == 100%`) + independent `axp-assess verify` recomputation | `self_assessed` |
+| `E3` | `E2` + cryptographically verified CI OIDC/Sigstore provenance bound to commit SHA, runner digest, and canonical evidence digest | `verified` |
+
+## 7. Calibration Protocol (Required Before 1.0.0 Freeze)
+
+Before freezing dimension weights $w_i$ and L4 efficiency curves (latency logistic decay, retry exponential decay, token logarithmic penalty):
+
+1. Collect live `axp-assess` traces from at least 4 distinct real-world applications spanning GUI, headless, media, and browser surfaces.
+2. Verify every curve against the defective-server regression suite so no known stub or bypass gains score.
+3. Publish calibration datasets and freeze `1.0.0` scoring coefficients in `spec/v1.0/rubric.json`.

@@ -539,12 +539,27 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
         ));
     }
 
-    if instance["verification"]["status"].as_str() == Some("verified")
-        && !probes::has_valid_provenance(&instance["verification"]["provenance"])
-    {
-        errors.push(
-            "/verification: status `verified` requires complete valid provenance".to_string(),
-        );
+    if instance["verification"]["status"].as_str() == Some("verified") {
+        let prov = &instance["verification"]["provenance"];
+        if !probes::has_valid_provenance(prov) {
+            errors.push(
+                "/verification: status `verified` requires complete valid provenance".to_string(),
+            );
+        } else {
+            let app_sha = instance["app"]["commit_sha"].as_str().unwrap_or("");
+            let prov_sha = prov["commit_sha"].as_str().unwrap_or("");
+            if !app_sha.is_empty() && prov_sha != app_sha {
+                errors.push(format!(
+                    "/verification/provenance/commit_sha: `{prov_sha}` does not match app commit_sha `{app_sha}`"
+                ));
+            }
+            let issuer = prov["issuer"].as_str().unwrap_or("");
+            if !probes::is_trusted_oidc_issuer(issuer) {
+                errors.push(format!(
+                    "/verification/provenance/issuer: untrusted OIDC issuer `{issuer}`"
+                ));
+            }
+        }
     }
 
     if claimed_plat {

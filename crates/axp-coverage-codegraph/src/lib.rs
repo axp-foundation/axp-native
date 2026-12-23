@@ -1834,8 +1834,8 @@ fn scan_name_field_arg(code: &str) -> Option<String> {
     None
 }
 
-/// Scan up to 20 lines inside a `.capability_with_meta(...)` / `.capability(...)` call
-/// for an invoked handler function (e.g. `handle_open(&state, params)`).
+/// Scan inside a balanced `.capability_with_meta(...)` / `.capability(...)` call
+/// (bounded by closing `)` or 80 lines) for an invoked handler function (e.g. `handle_open(&state, params)`).
 fn scan_registration_handler_target(lines: &[(u32, &str)], start_idx: usize) -> Option<String> {
     const IGNORED_HELPERS: &[&str] = &[
         "capability_with_meta",
@@ -1857,7 +1857,7 @@ fn scan_registration_handler_target(lines: &[(u32, &str)], start_idx: usize) -> 
         "to_string",
         "into",
     ];
-    let end = (start_idx + 20).min(lines.len());
+    let end = (start_idx + 80).min(lines.len());
     let mut paren_depth: i32 = 0;
     let mut started = false;
     let mut preferred: Option<String> = None;

@@ -808,7 +808,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 }
                 if uri.contains("/ui") {
                     let val = res.get("value").unwrap_or(res);
-                    let (total_boxes, nonzero_boxes) = inspect_ui_tree_bounds(val);
+                    let (total_boxes, nonzero_boxes, all_identical_fixed) =
+                        inspect_ui_tree_bounds(val);
                     if total_boxes > 0 && nonzero_boxes == 0 {
                         ui_tree_degenerate = true;
                         tickets.push(make_ticket(
@@ -817,6 +818,18 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                             &format!("state.read {uri}"),
                             "non-zero measured bounding boxes",
                             &format!("all {total_boxes} UI bounding boxes are zero-area"),
+                            None,
+                        ));
+                    } else if all_identical_fixed {
+                        ui_tree_degenerate = true;
+                        tickets.push(make_ticket(
+                            "ui_tree",
+                            "blocking",
+                            &format!("state.read {uri}"),
+                            "distinct measured element bounding boxes",
+                            &format!(
+                                "all {total_boxes} UI controls report identical fixed bounding box"
+                            ),
                             None,
                         ));
                     }
@@ -965,6 +978,42 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
         if dry_run_probe != ProbeOutcome::Fail && dry_run_executed > 0 {
             dry_run_probe = ProbeOutcome::Pass;
+        }
+    }
+
+    // 4c. Live Cross-Session State Coherence Probe (HI-7):
+    // Open an independent second AXP session and confirm it observes matching state:// revisions.
+    let mut cross_session_coherence_ok = true;
+    if has_state && !state_uris.is_empty() {
+        let rev_sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
+        let revs_s1 = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
+        let s2_grants: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
+        if !revs_s1.is_empty()
+            && let Ok((_, s2_body)) =
+                client.open_session(&opts.workspace, chosen_tier.as_deref(), &s2_grants, true)
+            && let (Some(s2_id), Some(s2_tok)) = (
+                s2_body
+                    .get("result")
+                    .and_then(|r| r.get("session_id"))
+                    .and_then(Value::as_str),
+                s2_body
+                    .get("result")
+                    .and_then(|r| r.get("cap_token"))
+                    .and_then(Value::as_str),
+            )
+        {
+            let revs_s2 = read_state_revisions(&mut client, &rev_sample, s2_tok, s2_id);
+            if revs_s2 != revs_s1 {
+                cross_session_coherence_ok = false;
+                tickets.push(make_ticket(
+                    "state_coherence",
+                    "blocking",
+                    "compare state.read revisions across two independent AXP sessions",
+                    &format!("matching revisions {revs_s1:?}"),
+                    &format!("session 2 observed divergent revisions {revs_s2:?}"),
+                    None,
+                ));
+            }
         }
     }
 
@@ -1186,9 +1235,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stream_resume_verified =
         sse_subscribe_ok || sa.and_then(|s| s.stream_resume_verified).unwrap_or(false);
     let stream_checkpoint_verified = sa.and_then(|s| s.stream_checkpoint_verified);
-    let unified_state_verified = sa
-        .and_then(|s| s.unified_state_verified)
-        .unwrap_or(!has_gui_cap && state_reads_ok > 0);
+    let unified_state_verified = cross_session_coherence_ok
+        && sa
+            .and_then(|s| s.unified_state_verified)
+            .unwrap_or(!has_gui_cap && state_reads_ok > 0);
     let job_lifecycle_verified = sa.and_then(|s| s.job_lifecycle_verified).unwrap_or(false);
     let job_attach_verified = sa.and_then(|s| s.job_attach_verified).unwrap_or(false);
     let idempotency_verified = sa.and_then(|s| s.idempotency_verified).unwrap_or(false);
@@ -2304,6 +2354,17 @@ fn evaluate_no_stubs_verified(
         && unknown_exercised == 0
 }
 
+pub fn is_trusted_oidc_issuer(issuer: &str) -> bool {
+    const TRUSTED_ISSUERS: &[&str] = &[
+        "https://token.actions.githubusercontent.com",
+        "https://gitlab.com",
+        "https://accounts.google.com",
+        "https://agent.buildkite.com",
+    ];
+    let normalized = issuer.trim_end_matches('/');
+    TRUSTED_ISSUERS.contains(&normalized)
+}
+
 pub fn has_valid_provenance(prov: &Value) -> bool {
     let Some(obj) = prov.as_object() else {
         return false;
@@ -2377,18 +2438,26 @@ pub fn compute_total_score_over_applicable(dim_results: &[(u64, bool)]) -> u64 {
         .unwrap_or(0)
 }
 
-/// Inspect a live `state://*/ui*` JSON payload and count `(total_boxes, nonzero_boxes)`
-/// so degenerate all-zero bounding boxes fail `HI-4` even if self-attested.
-fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize) {
-    let mut total = 0usize;
+/// Inspect a live `state://*/ui*` JSON payload and return
+/// `(total_boxes, nonzero_boxes, all_identical_fixed)` so both all-zero boxes and
+/// fabricated identical fixed fallback boxes (e.g. every control at `[0,0,1280,800]`) fail `HI-4`.
+fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize, bool) {
+    let mut boxes: Vec<(i64, i64, i64, i64)> = Vec::new();
     let mut nonzero = 0usize;
-    fn walk(v: &Value, total: &mut usize, nonzero: &mut usize) {
+    fn walk(v: &Value, boxes: &mut Vec<(i64, i64, i64, i64)>, nonzero: &mut usize) {
         match v {
             Value::Object(map) => {
                 let w = map.get("width").and_then(Value::as_f64);
                 let h = map.get("height").and_then(Value::as_f64);
                 if let (Some(wv), Some(hv)) = (w, h) {
-                    *total += 1;
+                    let xv = map.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                    let yv = map.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                    boxes.push((
+                        (xv * 100.0) as i64,
+                        (yv * 100.0) as i64,
+                        (wv * 100.0) as i64,
+                        (hv * 100.0) as i64,
+                    ));
                     if wv > 0.0 && hv > 0.0 {
                         *nonzero += 1;
                     }
@@ -2396,28 +2465,43 @@ fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize) {
                 for key in ["bounds", "rect", "bbox"] {
                     if let Some(arr) = map.get(key).and_then(Value::as_array)
                         && arr.len() == 4
-                        && let (Some(wv), Some(hv)) = (arr[2].as_f64(), arr[3].as_f64())
+                        && let (Some(xv), Some(yv), Some(wv), Some(hv)) = (
+                            arr[0].as_f64(),
+                            arr[1].as_f64(),
+                            arr[2].as_f64(),
+                            arr[3].as_f64(),
+                        )
                     {
-                        *total += 1;
+                        boxes.push((
+                            (xv * 100.0) as i64,
+                            (yv * 100.0) as i64,
+                            (wv * 100.0) as i64,
+                            (hv * 100.0) as i64,
+                        ));
                         if wv > 0.0 && hv > 0.0 {
                             *nonzero += 1;
                         }
                     }
                 }
                 for val in map.values() {
-                    walk(val, total, nonzero);
+                    walk(val, boxes, nonzero);
                 }
             }
             Value::Array(arr) => {
                 for item in arr {
-                    walk(item, total, nonzero);
+                    walk(item, boxes, nonzero);
                 }
             }
             _ => {}
         }
     }
-    walk(v, &mut total, &mut nonzero);
-    (total, nonzero)
+    walk(v, &mut boxes, &mut nonzero);
+    let total = boxes.len();
+    let all_identical_fixed = total >= 3
+        && boxes
+            .first()
+            .is_some_and(|first| boxes.iter().all(|b| b == first));
+    (total, nonzero, all_identical_fixed)
 }
 
 /// Inspect `.github/workflows/*.{yml,yaml}` for a blocking `axp-conformance` CI step.
@@ -2834,7 +2918,16 @@ mod tests {
                 { "id": "b", "bounds": [0, 0, 0, 0] }
             ]
         });
-        assert_eq!(inspect_ui_tree_bounds(&zero_tree), (2, 0));
+        assert_eq!(inspect_ui_tree_bounds(&zero_tree), (2, 0, false));
+
+        let fixed_tree = json!({
+            "controls": [
+                { "id": "a", "bounds": [0, 0, 1280, 800] },
+                { "id": "b", "bounds": [0, 0, 1280, 800] },
+                { "id": "c", "bounds": [0, 0, 1280, 800] }
+            ]
+        });
+        assert_eq!(inspect_ui_tree_bounds(&fixed_tree), (3, 3, true));
 
         let real_tree = json!({
             "controls": [
@@ -2842,7 +2935,7 @@ mod tests {
                 { "id": "b", "bounds": [10, 20, 80, 24] }
             ]
         });
-        assert_eq!(inspect_ui_tree_bounds(&real_tree), (2, 2));
+        assert_eq!(inspect_ui_tree_bounds(&real_tree), (2, 2, false));
     }
 
     #[test]
@@ -2879,6 +2972,8 @@ mod tests {
         accept_unknown_params: bool,
         return_1x1_png_artifact: bool,
         zero_area_ui_tree: bool,
+        identical_fixed_ui_tree: bool,
+        cross_session_state_drift: bool,
     }
 
     struct MockServer {
@@ -2908,6 +3003,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
         let state_rev = Arc::new(AtomicU64::new(1));
+        let session_counter = Arc::new(AtomicU64::new(0));
         let artifacts: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let handle = std::thread::spawn(move || {
@@ -2933,6 +3029,7 @@ mod tests {
                 let mut content_len: usize = 0;
                 let mut range_hdr: Option<String> = None;
                 let mut auth_hdr: Option<String> = None;
+                let mut session_hdr: Option<String> = None;
                 loop {
                     let mut hline = String::new();
                     if reader.read_line(&mut hline).unwrap_or(0) == 0 {
@@ -2951,6 +3048,8 @@ mod tests {
                             range_hdr = Some(val);
                         } else if kl == "authorization" {
                             auth_hdr = Some(val);
+                        } else if kl == "x-axp-session-id" {
+                            session_hdr = Some(val);
                         }
                     }
                 }
@@ -3017,12 +3116,13 @@ mod tests {
                                     .as_array()
                                     .map(|a| a.len())
                                     .unwrap_or(0);
+                                let sid_num = session_counter.fetch_add(1, Ordering::Relaxed) + 1;
                                 let tok = if grants == 0 { "tok-nogrant" } else { "tok-ok" };
                                 json!({
                                     "jsonrpc": "2.0",
                                     "id": id,
                                     "result": {
-                                        "session_id": "sess-1",
+                                        "session_id": format!("sess-{sid_num}"),
                                         "cap_token": tok,
                                         "profiles": ["axp.core", "axp.execution", "axp.state", "axp.artifact"],
                                         "sandbox": { "enforced_by": "process" }
@@ -3084,7 +3184,17 @@ mod tests {
                             }),
                             "state.read" => {
                                 let uri = params["uri"].as_str().unwrap_or("");
-                                let rev = state_rev.load(Ordering::Relaxed);
+                                let base_rev = state_rev.load(Ordering::Relaxed);
+                                let rev = if defects.cross_session_state_drift {
+                                    let sid_offset = session_hdr
+                                        .as_deref()
+                                        .and_then(|s| s.strip_prefix("sess-"))
+                                        .and_then(|n| n.parse::<u64>().ok())
+                                        .unwrap_or(0);
+                                    base_rev + sid_offset
+                                } else {
+                                    base_rev
+                                };
                                 if uri == "state://host/presence" {
                                     json!({
                                         "jsonrpc": "2.0",
@@ -3094,6 +3204,12 @@ mod tests {
                                 } else {
                                     let controls = if defects.zero_area_ui_tree {
                                         json!([{ "id": "btn", "bounds": [0, 0, 0, 0] }])
+                                    } else if defects.identical_fixed_ui_tree {
+                                        json!([
+                                            { "id": "a", "bounds": [0, 0, 1280, 800] },
+                                            { "id": "b", "bounds": [0, 0, 1280, 800] },
+                                            { "id": "c", "bounds": [0, 0, 1280, 800] }
+                                        ])
                                     } else {
                                         json!([{ "id": "btn", "bounds": [10, 20, 120, 32] }])
                                     };
@@ -3361,6 +3477,40 @@ mod tests {
         );
         assert_eq!(rep["computed_verdict"]["platinum_eligible"], false);
         drop(zero_ui);
+
+        // 7. Identical fixed 1280x800 UI boxes MUST override self-attested ui_tree_measured: true and fail HI-4.
+        let fixed_ui = spawn_mock_axp_server(MockDefects {
+            identical_fixed_ui_tree: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            fixed_ui.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            rep["platinum_invariants"]["pure_axp_gui_ux_audit"]["status"],
+            "fail"
+        );
+        assert_eq!(rep["computed_verdict"]["platinum_eligible"], false);
+        drop(fixed_ui);
+
+        // 8. Cross-session state drift MUST override self-attested unified_state_verified: true and fail HI-7.
+        let drift = spawn_mock_axp_server(MockDefects {
+            cross_session_state_drift: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            drift.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            rep["platinum_invariants"]["unified_state_coherence"]["status"],
+            "fail"
+        );
+        assert_eq!(rep["computed_verdict"]["platinum_eligible"], false);
+        drop(drift);
 
         let _ = fs::remove_file(&sa_path);
     }
