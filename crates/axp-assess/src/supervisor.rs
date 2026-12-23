@@ -182,7 +182,8 @@ fn wait_for_endpoint_ready(
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     while Instant::now() < deadline {
         if let Ok(mut client) = AxpClient::new(endpoint, token, 2)
-            && matches!(client.get_bytes("/.well-known/axp", &[]), Ok((200, _)))
+            && (matches!(client.get_bytes("/", &[]), Ok((200, _)))
+                || matches!(client.get_bytes("/.well-known/axp", &[]), Ok((200, _))))
         {
             return Ok(());
         }
@@ -296,7 +297,11 @@ pub fn run_supervised_restart_probe(
 
     let mut actor_grants = vec!["artifact.read(*)".to_string()];
     if let Some(cap) = &spec.mutate_capability {
-        actor_grants.push(cap.clone());
+        if cap.starts_with("tool:") {
+            actor_grants.push(cap.clone());
+        } else {
+            actor_grants.push(format!("tool:{cap}"));
+        }
     }
 
     // Actor session 1
