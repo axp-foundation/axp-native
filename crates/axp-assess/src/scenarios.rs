@@ -593,14 +593,15 @@ pub fn run_scenario_suite_with_context(
         };
 
         // Check unaffected controls: EVERY declared control MUST be independently observed in both
-        // BEFORE and AFTER snapshots and remain completely identical (revision + value).
+        // BEFORE and AFTER snapshots and preserve identical semantic values (a server's global
+        // monotonic store revision may advance on mutations to other URIs).
         let mut unaffected_preserved = true;
         let mut unaffected_checked = 0usize;
         for u in &step.unaffected_state_uris {
             match (before.get(u), after.get(u)) {
-                (Some(b), Some(a)) => {
+                (Some((_, b_val)), Some((_, a_val))) => {
                     unaffected_checked += 1;
-                    if b != a {
+                    if b_val != a_val {
                         unaffected_preserved = false;
                         detail
                             .push_str(&format!("; unaffected control '{u}' changed unexpectedly"));

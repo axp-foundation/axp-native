@@ -817,7 +817,10 @@ pub fn run_authorized_behavioural_probes(
         );
         let lr_jid = start_lr.ok().and_then(|(st, b)| {
             validate_rpc_ok_result(st, &b, None).ok().and_then(|r| {
-                let status = r.get("status").and_then(Value::as_str);
+                let status = r.get("status").and_then(|s| {
+                    s.as_str()
+                        .or_else(|| s.get("status").and_then(Value::as_str))
+                });
                 if matches!(status, Some("running") | Some("pending")) {
                     r.get("job_id").and_then(Value::as_str).map(String::from)
                 } else {
@@ -846,7 +849,11 @@ pub fn run_authorized_behavioural_probes(
         );
         let ap_info = start_ap.ok().and_then(|(st, b)| {
             validate_rpc_ok_result(st, &b, None).ok().and_then(|r| {
-                if r.get("status").and_then(Value::as_str) == Some("awaiting_approval") {
+                if r.get("status").and_then(|s| {
+                    s.as_str()
+                        .or_else(|| s.get("status").and_then(Value::as_str))
+                }) == Some("awaiting_approval")
+                {
                     let jid = r.get("job_id").and_then(Value::as_str)?.to_string();
                     let aid = r.get("approval_id").and_then(Value::as_str)?.to_string();
                     let summary = r.get("summary").and_then(Value::as_str)?;
@@ -881,7 +888,9 @@ pub fn run_authorized_behavioural_probes(
                         .ok()
                         .is_some_and(|r| {
                             matches!(
-                                r.get("status").and_then(Value::as_str),
+                                r.get("status").and_then(|s| s
+                                    .as_str()
+                                    .or_else(|| s.get("status").and_then(Value::as_str))),
                                 Some("running") | Some("pending")
                             )
                         })
@@ -943,7 +952,10 @@ pub fn run_authorized_behavioural_probes(
                         "2.0",
                     ) && let Ok(r) = validate_rpc_ok_result(st, &b, Some(&jid))
                     {
-                        match r.get("status").and_then(Value::as_str) {
+                        match r.get("status").and_then(|s| {
+                            s.as_str()
+                                .or_else(|| s.get("status").and_then(Value::as_str))
+                        }) {
                             Some("killed") => {
                                 reached_killed = r.get("output").is_none() || r["output"].is_null();
                                 break;
@@ -1170,9 +1182,12 @@ pub fn run_authorized_behavioural_probes(
             } else {
                 // Baseline without human contention: fixture must succeed.
                 let baseline_ok = resp.ok().is_some_and(|(s, b)| {
-                    validate_rpc_ok_result(s, &b, None)
-                        .ok()
-                        .is_some_and(|r| r.get("status").and_then(Value::as_str) == Some("exited"))
+                    validate_rpc_ok_result(s, &b, None).ok().is_some_and(|r| {
+                        r.get("status").and_then(|s| {
+                            s.as_str()
+                                .or_else(|| s.get("status").and_then(Value::as_str))
+                        }) == Some("exited")
+                    })
                 });
                 results.human_priority = if baseline_ok {
                     ProbeOutcome::Unverified
@@ -1236,7 +1251,10 @@ pub fn run_authorized_behavioural_probes(
 
         if let Ok((st, b)) = r_stage
             && let Ok(res) = validate_rpc_ok_result(st, &b, None)
-            && res.get("status").and_then(Value::as_str) == Some("awaiting_approval")
+            && res.get("status").and_then(|s| {
+                s.as_str()
+                    .or_else(|| s.get("status").and_then(Value::as_str))
+            }) == Some("awaiting_approval")
             && let (Some(jid), Some(aid), Some(summary)) = (
                 res.get("job_id").and_then(Value::as_str),
                 res.get("approval_id").and_then(Value::as_str),
@@ -1355,9 +1373,12 @@ pub fn run_authorized_behavioural_probes(
                 )
                 .ok()
                 .is_some_and(|(s, b)| {
-                    validate_rpc_ok_result(s, &b, None)
-                        .ok()
-                        .is_some_and(|r| r.get("status").and_then(Value::as_str) == Some("exited"))
+                    validate_rpc_ok_result(s, &b, None).ok().is_some_and(|r| {
+                        r.get("status").and_then(|s| {
+                            s.as_str()
+                                .or_else(|| s.get("status").and_then(Value::as_str))
+                        }) == Some("exited")
+                    })
                 });
             let replaced_ok = client
                 .rpc_call(
@@ -1467,9 +1488,12 @@ pub fn run_authorized_behavioural_probes(
                 )
                 .ok()
                 .is_some_and(|(s, b)| {
-                    validate_rpc_ok_result(s, &b, None)
-                        .ok()
-                        .is_some_and(|r| r.get("status").and_then(Value::as_str) == Some("exited"))
+                    validate_rpc_ok_result(s, &b, None).ok().is_some_and(|r| {
+                        r.get("status").and_then(|s| {
+                            s.as_str()
+                                .or_else(|| s.get("status").and_then(Value::as_str))
+                        }) == Some("exited")
+                    })
                 });
             let after_a = read_state_snapshots(
                 client,
@@ -1557,9 +1581,12 @@ pub fn run_authorized_behavioural_probes(
             )
             .ok()
             .is_some_and(|(s, b)| {
-                validate_rpc_ok_result(s, &b, None)
-                    .ok()
-                    .is_some_and(|r| r.get("status").and_then(Value::as_str) == Some("exited"))
+                validate_rpc_ok_result(s, &b, None).ok().is_some_and(|r| {
+                    r.get("status").and_then(|s| {
+                        s.as_str()
+                            .or_else(|| s.get("status").and_then(Value::as_str))
+                    }) == Some("exited")
+                })
             });
         let snap_b = read_state_snapshots(client, &uris, cap_token, session_id);
         let undo_ok = if mut_ok {
@@ -1580,9 +1607,12 @@ pub fn run_authorized_behavioural_probes(
                 )
                 .ok()
                 .is_some_and(|(s, b)| {
-                    validate_rpc_ok_result(s, &b, None)
-                        .ok()
-                        .is_some_and(|r| r.get("status").and_then(Value::as_str) == Some("exited"))
+                    validate_rpc_ok_result(s, &b, None).ok().is_some_and(|r| {
+                        r.get("status").and_then(|s| {
+                            s.as_str()
+                                .or_else(|| s.get("status").and_then(Value::as_str))
+                        }) == Some("exited")
+                    })
                 })
         } else {
             false

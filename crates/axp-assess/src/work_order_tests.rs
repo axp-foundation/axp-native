@@ -671,7 +671,16 @@ fn full_fixture_plan() -> BehaviouralFixturePlan {
     BehaviouralFixturePlan {
         schema_version: "1.0".into(),
         isolated_resource_scope: "disposable-test".into(),
-        allowed_grants: vec!["tool:fix.*".into()],
+        allowed_grants: vec![
+            "tool:fix.long.work".into(),
+            "tool:fix.approval.op".into(),
+            "tool:fix.stream.work".into(),
+            "tool:fix.idem.op".into(),
+            "tool:fix.doc.edit".into(),
+            "tool:fix.doc.undo".into(),
+            "tool:fix.ui.act".into(),
+            "tool:fix.ui.replace_view".into(),
+        ],
         authorized_probe_caps: Vec::new(),
         long_running: Some(LongRunningFixture {
             capability: "fix.long.work".into(),

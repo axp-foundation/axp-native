@@ -662,6 +662,13 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     };
 
     let mut primary_grants: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
+    if let Some(ref plan) = loaded_fixture_plan {
+        for g in &plan.allowed_grants {
+            if !primary_grants.contains(&g.as_str()) {
+                primary_grants.push(g.as_str());
+            }
+        }
+    }
     if !primary_grants.contains(&"artifact.read(*)") {
         primary_grants.push("artifact.read(*)");
     }
@@ -1590,18 +1597,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
 
     // 7. Merge optional 2-session Self-Audit evidence
     let sa = self_audit.as_ref();
-    let scenarios_run = sa.map(|s| s.scenarios_run).unwrap_or(0);
-    let scenarios_passed = sa.map(|s| s.scenarios_passed).unwrap_or(0);
-    let total_jobs = sa.map(|s| s.total_jobs).unwrap_or(0);
-    let failed_jobs = sa.map(|s| s.failed_jobs).unwrap_or(0);
     let retry_count = sa.map(|s| s.retry_count).unwrap_or(0);
     let schema_errors = sa.map(|s| s.schema_errors).unwrap_or(0);
-    let friction_budgets_ok = scenarios_run >= 3
-        && scenarios_passed == scenarios_run
-        && schema_errors == 0
-        && total_jobs > 0
-        && (failed_jobs as f64 / total_jobs as f64) <= 0.02
-        && (retry_count as f64 / total_jobs as f64) <= 0.10;
 
     let stub_count_opt = sa.and_then(|s| s.stub_count);
     let stub_count = stub_count_opt.unwrap_or(0);
@@ -1619,6 +1616,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut unknown_exercised = 0usize;
     let mut trace_supplied = false;
     let mut scenario_mutation_coherence_verified = false;
+    let mut verified_scenario_results: Vec<crate::calibrate::ScenarioResultRecord> = Vec::new();
     if let Some(ref sc_path) = opts.scenario_evidence_path {
         let raw = fs::read_to_string(sc_path)
             .map_err(|e| format!("read scenario evidence '{}': {e}", sc_path.display()))?;
@@ -1755,12 +1753,43 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 }
                 let meaningful_postcondition =
                     obs.predicates_evaluated > 0 || obs.unaffected_checked > 0;
-                if obs.terminal_status == "exited"
+                let step_eligible = obs.terminal_status == "exited"
                     && obs.postcondition_verified
                     && obs.unaffected_preserved
                     && meaningful_postcondition
-                    && obs.job_id.as_deref().is_some_and(|j| !j.trim().is_empty())
-                {
+                    && obs.job_id.as_deref().is_some_and(|j| !j.trim().is_empty());
+                let step_def_digest = format!(
+                    "sha256:{}",
+                    crate::trust::hex_encode(&Sha256::digest(
+                        format!(
+                            "{}:{}:{}",
+                            sc_ev.scenario_suite_sha256, obs.step_id, obs.params_sha256
+                        )
+                        .as_bytes()
+                    ))
+                );
+                verified_scenario_results.push(crate::calibrate::ScenarioResultRecord {
+                    scenario_id: format!("{}:{}", sc_ev.suite_id, obs.step_id),
+                    definition_digest: step_def_digest,
+                    fixture_id: sc_ev
+                        .fixture_digest
+                        .clone()
+                        .unwrap_or_else(|| sc_ev.suite_id.clone()),
+                    assessment_run_id: sc_ev.assessment_run_id.clone(),
+                    attempt_id: obs
+                        .job_id
+                        .clone()
+                        .unwrap_or_else(|| format!("step:{}", obs.step_id)),
+                    outcome: if obs.passed && step_eligible {
+                        "pass".to_string()
+                    } else {
+                        "fail".to_string()
+                    },
+                    is_retry: false,
+                    eligible: obs.passed && step_eligible,
+                    evidence_ref: Some(sc_path.display().to_string()),
+                });
+                if step_eligible {
                     verified_exec_caps.insert(obs.capability.clone());
                     if independent_observer && obs.independent_mutation_verified {
                         scenario_mutation_coherence_verified = true;
@@ -1793,6 +1822,33 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             None,
         ));
     }
+    let sc_run_from_ev = verified_scenario_results.len() as u64;
+    let sc_pass_from_ev = verified_scenario_results
+        .iter()
+        .filter(|r| r.outcome == "pass")
+        .count() as u64;
+    let scenarios_run = sa
+        .map(|s| s.scenarios_run)
+        .filter(|&v| v > 0)
+        .unwrap_or(sc_run_from_ev);
+    let scenarios_passed = sa
+        .map(|s| s.scenarios_passed)
+        .filter(|&v| v > 0)
+        .unwrap_or(sc_pass_from_ev);
+    let total_jobs = sa
+        .map(|s| s.total_jobs)
+        .filter(|&v| v > 0)
+        .unwrap_or(sc_run_from_ev);
+    let failed_jobs = sa
+        .map(|s| s.failed_jobs)
+        .unwrap_or_else(|| sc_run_from_ev.saturating_sub(sc_pass_from_ev));
+    let friction_budgets_ok = scenarios_run >= 3
+        && scenarios_passed == scenarios_run
+        && schema_errors == 0
+        && total_jobs > 0
+        && (failed_jobs as f64 / total_jobs as f64) <= 0.02
+        && (retry_count as f64 / total_jobs as f64) <= 0.10;
+
     let exercised_in_index = if trace_supplied || !verified_exec_caps.is_empty() {
         Some(verified_exec_caps.len())
     } else {
@@ -2828,7 +2884,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
         if !sa.scenario_results.is_empty() {
             friction_obj["scenario_results"] = json!(sa.scenario_results);
+        } else if !verified_scenario_results.is_empty() {
+            friction_obj["scenario_results"] = json!(verified_scenario_results);
         }
+    } else if !verified_scenario_results.is_empty() {
+        friction_obj["scenario_results"] = json!(verified_scenario_results);
     }
 
     let mut report = json!({
@@ -3126,6 +3186,15 @@ pub(crate) fn read_state_snapshots_pub(
     read_state_snapshots(client, uris, cap_token, session_id)
 }
 
+/// Extract the job status discriminator from either AXP 1.0's tagged `job_status` object
+/// (`{"status": "exited", "code": 0}`) or a flat string (`"exited"`).
+pub(crate) fn extract_job_status_str(res: &Value) -> Option<&str> {
+    res.get("status").and_then(|s| {
+        s.as_str()
+            .or_else(|| s.get("status").and_then(Value::as_str))
+    })
+}
+
 /// Invoke an AXP 1.0 capability via `job.start` and poll `job.status` until terminal completion.
 /// Only terminal `status == "exited"` counts as a completed execution.
 fn run_capability_to_terminal(
@@ -3174,11 +3243,7 @@ fn run_capability_to_terminal(
     else {
         return TerminalJobOutcome::Failed("missing job_id".into());
     };
-    let mut status = res
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("pending")
-        .to_string();
+    let mut status = extract_job_status_str(res).unwrap_or("pending").to_string();
 
     if status == "exited" {
         return TerminalJobOutcome::Exited(body);
@@ -3203,10 +3268,7 @@ fn run_capability_to_terminal(
             Some(cap_token),
             Some(session_id),
             "2.0",
-        ) && let Some(st_str) = st_body
-            .get("result")
-            .and_then(|r| r.get("status"))
-            .and_then(Value::as_str)
+        ) && let Some(st_str) = st_body.get("result").and_then(extract_job_status_str)
         {
             status = st_str.to_string();
             if status == "exited" {
@@ -3234,7 +3296,7 @@ fn job_start_succeeded(resp: &Value) -> bool {
         .get("job_id")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.is_empty());
-    let is_exited = res.get("status").and_then(Value::as_str) == Some("exited");
+    let is_exited = extract_job_status_str(res) == Some("exited");
     has_job_id && is_exited
 }
 

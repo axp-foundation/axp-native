@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "isolated_resource_scope": "workspace:disposable-zenith",
+  "allowed_grants": [
+    "artifact.read(*)",
+    "tool:zenith.doc.inspect",
+    "tool:zenith.doc.validate",
+    "tool:zenith.doc.tokens",
+    "tool:zenith.editor.sessions"
+  ],
+  "authorized_probe_caps": [
+    "zenith.doc.inspect",
+    "zenith.doc.validate",
+    "zenith.doc.tokens",
+    "zenith.editor.sessions"
+  ]
+}

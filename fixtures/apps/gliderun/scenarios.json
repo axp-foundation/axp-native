@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "suite_id": "gliderun-disposable-v1",
+  "fixture_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "grants": [
+    "tool:gliderun.status",
+    "tool:gliderun.doctor",
+    "tool:gliderun.config",
+    "tool:gliderun.voice_status"
+  ],
+  "steps": [
+    {
+      "id": "gliderun-status-readonly",
+      "capability": "gliderun.status",
+      "operation": "gliderun.status",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["gliderun://status"],
+      "unaffected_state_uris": ["gliderun://status"],
+      "predicates": [
+        { "uri": "gliderun://status", "pointer": "/state", "op": "equals", "expected": "idle" }
+      ]
+    },
+    {
+      "id": "gliderun-doctor-readonly",
+      "capability": "gliderun.doctor",
+      "operation": "gliderun.doctor",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["gliderun://status"],
+      "unaffected_state_uris": ["gliderun://status"],
+      "predicates": [
+        { "uri": "gliderun://status", "pointer": "/live_active", "op": "equals", "expected": false }
+      ]
+    },
+    {
+      "id": "gliderun-config-readonly",
+      "capability": "gliderun.config",
+      "operation": "gliderun.config",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["gliderun://config"],
+      "unaffected_state_uris": ["gliderun://config"],
+      "predicates": [
+        { "uri": "gliderun://config", "pointer": "/config_path", "op": "exists" }
+      ]
+    },
+    {
+      "id": "gliderun-voice-status-readonly",
+      "capability": "gliderun.voice_status",
+      "operation": "gliderun.voice_status",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["gliderun://status"],
+      "unaffected_state_uris": ["gliderun://status"],
+      "predicates": [
+        { "uri": "gliderun://status", "pointer": "/version", "op": "exists" }
+      ]
+    }
+  ]
+}

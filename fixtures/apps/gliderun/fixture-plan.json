@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "isolated_resource_scope": "resource_free:disposable-gliderun",
+  "allowed_grants": [
+    "artifact.read(*)",
+    "tool:gliderun.status",
+    "tool:gliderun.doctor",
+    "tool:gliderun.config",
+    "tool:gliderun.voice_status"
+  ],
+  "authorized_probe_caps": [
+    "gliderun.status",
+    "gliderun.doctor",
+    "gliderun.config",
+    "gliderun.voice_status"
+  ]
+}

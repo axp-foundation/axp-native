@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "suite_id": "axp-browser-disposable-v1",
+  "fixture_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  "grants": [
+    "tool:browser.bookmarks",
+    "tool:browser.open",
+    "tool:browser.settings"
+  ],
+  "steps": [
+    {
+      "id": "browser-bookmarks-add-first",
+      "capability": "browser.bookmarks",
+      "operation": "browser.bookmarks.add",
+      "variant": "mutation",
+      "params": { "action": "add", "title": "AXP Native", "url": "https://axp.dev" },
+      "expect_status": "exited",
+      "observe_state_uris": ["state://browser/bookmarks"],
+      "unaffected_state_uris": ["state://browser/tabs"],
+      "predicates": [
+        { "uri": "state://browser/bookmarks", "pointer": "/total_count", "op": "equals", "expected": 1 }
+      ]
+    },
+    {
+      "id": "browser-bookmarks-add-second",
+      "capability": "browser.bookmarks",
+      "operation": "browser.bookmarks.add",
+      "variant": "mutation",
+      "params": { "action": "add", "title": "AXP Spec", "url": "https://axp.dev/spec" },
+      "expect_status": "exited",
+      "observe_state_uris": ["state://browser/bookmarks"],
+      "unaffected_state_uris": ["state://browser/tabs"],
+      "predicates": [
+        { "uri": "state://browser/bookmarks", "pointer": "/total_count", "op": "equals", "expected": 2 }
+      ]
+    },
+    {
+      "id": "browser-bookmarks-add-third",
+      "capability": "browser.bookmarks",
+      "operation": "browser.bookmarks.add",
+      "variant": "mutation",
+      "params": { "action": "add", "title": "AXP Docs", "url": "https://axp.dev/docs" },
+      "expect_status": "exited",
+      "observe_state_uris": ["state://browser/bookmarks"],
+      "unaffected_state_uris": ["state://browser/tabs"],
+      "predicates": [
+        { "uri": "state://browser/bookmarks", "pointer": "/total_count", "op": "equals", "expected": 3 }
+      ]
+    }
+  ]
+}

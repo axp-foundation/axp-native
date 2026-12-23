@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0",
+  "isolated_resource_scope": "resource_free:disposable-axp-browser",
+  "allowed_grants": [
+    "artifact.read(*)",
+    "tool:browser.bookmarks",
+    "tool:browser.tabs",
+    "tool:browser.settings"
+  ],
+  "authorized_probe_caps": [
+    "browser.bookmarks",
+    "browser.tabs",
+    "browser.settings"
+  ],
+  "idempotency": {
+    "capability": "browser.bookmarks",
+    "params": { "action": "add", "title": "Idem Bookmark", "url": "https://idem.example" },
+    "conflict_params": { "action": "add", "title": "Conflict Bookmark", "url": "https://conflict.example" },
+    "observe_state_uri": "state://browser/bookmarks",
+    "effect_count_pointer": "/total_count",
+    "cleanup": {
+      "capability": "browser.bookmarks",
+      "params": { "action": "list" }
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "suite_id": "zenith-disposable-v1",
+  "fixture_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "grants": [
+    "tool:zenith.doc.inspect",
+    "tool:zenith.doc.validate",
+    "tool:zenith.doc.tokens",
+    "tool:zenith.editor.sessions"
+  ],
+  "steps": [
+    {
+      "id": "zenith-doc-inspect-readonly",
+      "capability": "zenith.doc.inspect",
+      "operation": "zenith.doc.inspect",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["state://document/diagnostics"],
+      "unaffected_state_uris": ["state://document/diagnostics", "state://document/tokens"],
+      "predicates": [
+        { "uri": "state://document/diagnostics", "pointer": "/valid", "op": "equals", "expected": true }
+      ]
+    },
+    {
+      "id": "zenith-doc-validate-readonly",
+      "capability": "zenith.doc.validate",
+      "operation": "zenith.doc.validate",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["state://document/diagnostics"],
+      "unaffected_state_uris": ["state://document/diagnostics"],
+      "predicates": [
+        { "uri": "state://document/diagnostics", "pointer": "/parsed", "op": "equals", "expected": true }
+      ]
+    },
+    {
+      "id": "zenith-doc-tokens-readonly",
+      "capability": "zenith.doc.tokens",
+      "operation": "zenith.doc.tokens",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["state://document/tokens"],
+      "unaffected_state_uris": ["state://document/tokens"],
+      "predicates": [
+        { "uri": "state://document/tokens", "pointer": "/parsed", "op": "equals", "expected": true }
+      ]
+    },
+    {
+      "id": "zenith-editor-sessions-readonly",
+      "capability": "zenith.editor.sessions",
+      "operation": "zenith.editor.sessions",
+      "variant": "read_only",
+      "params": {},
+      "expect_status": "exited",
+      "observe_state_uris": ["state://document/outline"],
+      "unaffected_state_uris": ["state://document/outline"],
+      "predicates": [
+        { "uri": "state://document/outline", "pointer": "/page_count", "op": "equals", "expected": 1 }
+      ]
+    }
+  ]
+}
