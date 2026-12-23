@@ -1040,6 +1040,38 @@ fn section_h_cli_cross_entry_point_consistency() {
         String::from_utf8_lossy(&explain_out.stderr)
     );
 
+    // Engineering references accompany both scoring trace and invariant evidence.
+    for check in ["d2.no_noop_stubs", "HI-6"] {
+        let output = Command::new(&bin)
+            .args([
+                "explain",
+                report_file.0.to_str().unwrap(),
+                "--check",
+                check,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(diagnostic["guidance"]["status"], "draft");
+        assert_eq!(diagnostic["guidance"]["subject"], check);
+        assert!(
+            diagnostic["guidance"]["requirements"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+        );
+        if check == "HI-6" {
+            assert!(diagnostic["invariant"]["observed"]["status"].is_string());
+        } else {
+            assert_eq!(diagnostic["scoring_trace"][0]["requirement_id"], check);
+        }
+    }
+
     // 4. `calibrate report.json` parses exact same report bytes and reports consistent counts
     let cal_out = Command::new(&bin)
         .args(["calibrate", report_file.0.to_str().unwrap()])

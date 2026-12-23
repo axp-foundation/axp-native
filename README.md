@@ -57,3 +57,26 @@ An app earns the highest tier whose minimum score, area floors, and required rul
 2. **Phase 2: `axp-assess` CLI (next):** Build the command-line tool that runs Platinum checks and scores apps.
 3. **Phase 3: Badges, Seals, and Hosted Contract (done):** Lustre hexagons, light/dark compact pills, seals, and `badges/hosted/` contract tests.
 4. **Phase 4: Registry and CI Action (planned):** Launch the public app directory and GitHub Action for automated checks.
+
+## ANAS draft
+
+Start with the [textbook](spec/anas/ANAS.md), [atomic requirements](spec/anas/RULES.md), [failure catalogue](spec/anas/FAILURES.md) and [adoption templates](spec/anas/GUIDE.md). The CLI embeds the [registry](spec/anas/requirements.json) for offline use.
+
+```sh
+axp-assess explain ANAS-19.08
+axp-assess explain AF-004 --json
+axp-assess explain surface:gui
+axp-assess explain audit-report.json --check HI-6 --json
+```
+
+For standards changes, edit the rule and failure entries and the verification method table in the guide. Update the engineering map in [the ledger](spec/ledger.json) and keep [rule IDs](spec/anas/ids.json) stable. Regenerate the index with `python3 scripts/standards.py --write`. Rebuild the binary after regeneration. CI uses Python 3.12 with jsonschema 4.23.0.
+
+```sh
+cargo build -p axp-assess --bin axp-assess
+target/debug/axp-assess check-ledger --ledger spec/ledger.json --repo .
+target/debug/axp-assess calibrate-mutations --output target/calibration.json
+python3 scripts/standards.py --calibration target/calibration.json
+python3 -B scripts/test_standards.py
+```
+
+The Rust ledger check covers assessor rows and test references. The complementary Python check covers the ANAS graph and compares the recorded calibration mapping with the run. Reviewers still assess meaning, evidence independence, scope and the relevance of each mapping. A green standards check establishes structural consistency only.

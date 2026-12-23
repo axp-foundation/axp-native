@@ -1,5 +1,7 @@
 # AXP Native Scoring Specification
 
+See [authority and conflict resolution](../anas/AUTHORITY.md) for the relationship with [ANAS](../anas/ANAS.md), the rubric, scoring, governance and optional Coverage.
+
 **Draft 1.0.0-draft · Pre-v1 specification**
 
 > This document specifies the multilayer scoring model for AXP Native `1.0` alongside [`../v1.0/rubric.json`](../v1.0/rubric.json). Coefficients marked *uncalibrated* MUST be empirically calibrated across real applications before freezing `1.0.0`.
@@ -16,7 +18,7 @@
 
 | Measurement | Definition | Role |
 | --- | --- | --- |
-| **AXP Native Quality** (`0.00..=100.00`) | Weighted geometric mean across applicable quality dimensions, gated by hard integrity invariants | Determines certification tier |
+| **AXP Native Quality** (`0.00..=100.00`) | Weighted geometric mean across applicable quality dimensions, gated by hard integrity invariants | Draft quality model pending rubric adoption |
 | **AXP Functional Coverage** (`0.0..=100.0%`) | Confirmed domain-wired operations reachable via AXP (`spec/coverage/COVERAGE.md`) | Independent breadth metric |
 | **Verified Execution Coverage** (`0.0..=100.0%`) | `exercised_and_verified_caps / advertised_caps` observed in independent live execution | Measures how much of `axp.index` was actually proven live |
 

@@ -1,11 +1,24 @@
 # AXP Native Application Standard (ANAS)
 
-**Mandatory Implementation Standard · Draft 0.2.0 · 23 December 2026**  
-Applies to all applications, developers, maintainers, and AI coding agents targeting Agent Execution Protocol (AXP) 1.0.0 and AXP Native 1.0. Compliance with ANAS is mandatory for AXP Native engineering; this standard confers no certification badge on its own.
+**Mandatory Implementation Standard · Current draft**
+
+ANAS applies to developers, maintainers, reviewers and coding agents building applications for Agent Execution Protocol (AXP) 1.0.0 and AXP Native 1.0.
+
+Following ANAS is mandatory for engineering. Certification is a separate assessment.
 
 > When an agent opens a tab, the browser must be able to navigate it. When a person closes that tab, the agent must see it disappear. When either saves the page, the other must be able to open the result.
 
-This is the basic design test for an AXP Native application. A person and an agent can use different controls, receive different permissions and see different amounts of information. Within the same authorized session, they operate on the same application objects. A completed action means the application did the work it promised.
+A person and an agent can have different permissions and controls. When they work in the same authorized session, they use the same application objects.
+
+**How do you know the operation finished?** Check whether another authorized user or service can use the result.
+
+[Atomic obligations](RULES.md) · [Verification and adoption](GUIDE.md) · [Operation challenges](OPERATIONS.md) · [Failure catalogue](FAILURES.md) · [Who decides what](AUTHORITY.md)
+
+## Where to start
+
+- **Building a feature?** Describe what the user will see in [the workflow](#2-decide-what-the-application-promises), then follow [one operation](#4-build-one-operation-end-to-end) through the application.
+- **Reviewing a change?** Use the [pull request checklist](#162-pull-request-checklist-mandatory) and choose a [test for the operation](OPERATIONS.md).
+- **Investigating a failure?** Find the symptom in the [failure catalogue](FAILURES.md). Each entry links to the rule, a way to reproduce the defect and the evidence needed to close it.
 
 ## Contents
 
@@ -29,7 +42,9 @@ This is the basic design test for an AXP Native application. A person and an age
 
 ## 1. Scope and authority
 
-ANAS is the **mandatory engineering standard** governing application developers, maintainers, coding agents, and reviewers from feature design through release. Every repository building an AXP Native application MUST adopt ANAS in its developer and coding-agent instructions (`AGENTS.md` / `CONTRIBUTING.md`) and enforce its pull-request and CI gates. It applies to a new product, an existing application adopting AXP, or a provider backed by another service, independent of language or framework.
+ANAS covers new applications, existing products adopting AXP and providers backed by another service. It applies regardless of language or framework.
+
+Every application repository MUST include ANAS in its developer and coding-agent instructions (`AGENTS.md` and `CONTRIBUTING.md`). Enforce the review checklist in pull requests and CI. [01.04](RULES.md#anas-01.04) [18.15](RULES.md#anas-18.15)
 
 | Document | Decision it owns |
 | --- | --- |
@@ -39,9 +54,24 @@ ANAS is the **mandatory engineering standard** governing application developers,
 | This draft | How a team designs, implements, tests and releases real application behaviour |
 | Product contract | Which tasks, platforms, modes and handoffs the product promises to users |
 
-**MUST** marks a requirement for following this draft. **SHOULD** permits an alternative when the team records its rationale and equivalent protection. **MAY** marks an option. Examples, suggested filenames and pseudocode are informative. Requirements apply to the surfaces and behaviours described in each clause. Sections 2–12 define the engineering requirements. The remaining sections show how to apply them.
+### How to read a rule
 
-The upstream documents control their respective decisions. ANAS adds engineering checks inside a project. It does not add wire fields, change the Coverage formulas, award badges or make source inspection a condition of black-box certification. When documents disagree, preserve the upstream contract, record the conflict and withhold the disputed claim until resolved.
+| Word | What to do |
+| --- | --- |
+| **MUST** | Follow the rule whenever its stated conditions apply. |
+| **MUST NOT** | Reject the prohibited behaviour. |
+| **SHOULD** | Follow the recommendation or document why another approach provides equivalent protection. |
+| **MAY** | Choose whether to use the option. |
+
+The [rulebook](RULES.md) gives each requirement an ID. For example, ANAS-19 covers tests that vary the input. [ANAS-19.07](RULES.md#anas-19.07) explains how to test a read-only operation.
+
+Each chapter explains the rules under its heading. Examples, suggested filenames and pseudocode are illustrative. The [pull request checklist](#162-pull-request-checklist-mandatory) and [repository instructions](#163-mandatory-instructions-for-developers-and-coding-agents) are mandatory.
+
+### When two documents disagree
+
+Use the [authority guide](AUTHORITY.md) to find which document governs the decision. Record the conflict and withhold the disputed claim until it is resolved.
+
+ANAS leaves wire fields, Coverage formulas and badge decisions to their respective standards. Black-box certification does not require source access.
 
 A narrowly scoped product can implement its selected operations well. A product promising full human parity takes on an additional obligation to account for every user-facing operation. A tier alone cannot establish that promise.
 
@@ -49,15 +79,36 @@ A narrowly scoped product can implement its selected operations well. A product 
 
 ### 2.1 Define workflows before capabilities
 
-**ANAS-01.** The team MUST describe each supported workflow in terms a user can verify. Record the starting state, actor, target, permitted actions, completion condition, failure condition and what remains after closing or restarting. Include recovery paths that users depend on.
+<a id="anas-01"></a>
 
-For example, “download a report” ends when the authorized recipient can retrieve the requested report and open its contents. “Start a download” ends earlier, when the real transfer service accepts the job and provides an identity that can be monitored. These are different promises.
+**[ANAS-01](RULES.md#anas-01-workflow-contracts).** The team MUST describe each workflow in terms a user can verify. [01.01](RULES.md#anas-01.01) [01.02](RULES.md#anas-01.02)
 
-Declare supported platforms, build features, deployment configurations and which workflows work headlessly, graphically or across a live handoff. Identify required services and devices. A server with no GUI has no obligation to invent a window. A desktop application running without a visible window still has the graphical obligations of its declared product.
+- Who acts, on what target, and from what starting state?
+- Which actions are allowed? How can the user tell whether the operation succeeded or failed?
+- What survives closing or restarting? Which recovery paths does the user rely on?
+
+Consider two promises that sound similar.
+
+| Promise | When the work is complete |
+| --- | --- |
+| Start a download | The transfer service accepts the job and returns an ID the user can monitor. |
+| Download a report | The intended recipient can retrieve and open the requested report. |
+
+Declare supported platforms, build features, deployment configurations and which workflows work headlessly, graphically or across a live handoff. Identify required services and devices.
+
+A server with no GUI has no obligation to invent a window. A desktop application running without a visible window still has the graphical obligations of its declared product.
 
 ### 2.2 Inventory the application independently
 
-**ANAS-02.** Derive the inventory from user entry points and the commands they invoke. Inspect menus, shortcuts, context actions, gestures, toolbars, dialogs, accessibility actions, preferences, CLI commands, public APIs and extension surfaces where supported. Include conditional actions that appear only with a selection, a specific role or a failed job. Compare the result with actual user workflows and the product roadmap.
+<a id="anas-02"></a>
+
+**[ANAS-02](RULES.md#anas-02-operation-inventory).** Start with the controls people use. Follow each control to the command it runs.
+
+- Inspect menus, shortcuts, context actions, gestures, toolbars, dialogs, accessibility actions and preferences.
+- Check CLI commands, public APIs and extensions where supported.
+- Look for actions that appear only after a selection, role change or failed job.
+
+Compare the inventory with actual workflows and the product roadmap.
 
 Keep three lists distinguishable even when stored together.
 
@@ -67,19 +118,35 @@ Keep three lists distinguishable even when stored together.
 | Planned operations | Desired behaviour missing from the product or a target mode | Work remaining against the product promise |
 | Published AXP surface | What a particular build and authorized session can discover and invoke | What that client is offered |
 
-Map each entry point to an operation and each operation to its AXP route, including required parameters. Count aliases once. Keep distinct effects separate even when they share a function. “Close tab” and “close other tabs” have different targets and consequences. A single typed dispatcher can implement both.
+Map each entry point to an operation and each operation to its AXP route, including required parameters. Count aliases once. Keep distinct effects separate even when they share a function.
 
-Record the exposure decision, rationale, accountable owner and test for each operation. Review exclusions whenever an entry point changes. An unavailable implementation MUST remain a gap. It cannot become human-only, internal or inapplicable merely because it is difficult. A policy that reserves final approval for a person can still allow the agent to prepare and monitor the work.
+“Close tab” and “close other tabs” have different targets and consequences. A single typed dispatcher can implement both.
+
+For each operation, record who owns it, whether agents can use it, why and how to test it. Revisit exclusions when an entry point changes. [02.05](RULES.md#anas-02.05)
+
+An unavailable implementation MUST remain a gap. Difficulty alone cannot justify marking it human-only, internal or inapplicable. [02.06](RULES.md#anas-02.06)
+
+For example, policy may reserve final approval for a person while still letting an agent prepare and monitor the work.
 
 ### 2.3 Define full parity precisely
 
-**ANAS-03.** A full-parity claim MUST name the reference build, platforms, roles and modes. Every in-scope user operation, meaningful option, target and supported recovery path MUST have a demonstrated equivalent outcome. Every interactive control on a claimed graphical surface MUST be discoverable and operable in its relevant state, or explicitly disclosed as an exception. Include transient surfaces such as popovers and permission prompts.
+<a id="anas-03"></a>
 
-Report missing product functionality separately. Parity with an incomplete browser says nothing about compatibility with every website. Where an external authority reserves an action for a person, publish the boundary and qualify the claim. Never count a successful handoff as autonomous completion.
+**[ANAS-03](RULES.md#anas-03-full-parity).** A full-parity claim makes three commitments.
+
+1. **Scope.** You MUST name the reference build, platforms, roles and modes. [03.01](RULES.md#anas-03.01)
+2. **Outcomes.** You MUST demonstrate equivalent results for every in-scope operation, meaningful option, target and supported recovery path. [03.02](RULES.md#anas-03.02)
+3. **Controls.** Every interactive control MUST be discoverable and usable in its relevant state, or listed as an exception. Include popovers and permission prompts. [03.03](RULES.md#anas-03.03)
+
+Report missing product functionality separately. Parity with an incomplete browser says nothing about compatibility with every website.
+
+Where an external authority reserves an action for a person, publish the boundary and qualify the claim. Never count a successful handoff as autonomous completion.
 
 ## 3. Design one application
 
-**ANAS-04.** Assign one authority for each fact. Identify who decides whether an operation succeeded, who owns its objects, and how other components learn about changes.
+<a id="anas-04"></a>
+
+**[ANAS-04](RULES.md#anas-04-domain-architecture).** Assign one authority for each fact. Identify who decides whether an operation succeeded, who owns its objects, and how other components learn about changes.
 
 | Component | Responsibility | Example |
 | --- | --- | --- |
@@ -89,30 +156,46 @@ Report missing product functionality separately. Parity with an incomplete brows
 | Projection | Present an authorized, versioned view of authoritative facts | Tab strip, state resource, search index |
 | Persistence | Retain the facts covered by the durability contract | Saved document, session snapshot, receipt log |
 
-The same application operation MUST enforce the same domain invariants through every interface. Prefer a shared command service. Existing applications may use an established command bus, UI-thread dispatcher, library or remote API. A separate process is acceptable when it invokes the authority and observes its outcome. The architecture need not use a single database, thread or language.
+Every interface MUST enforce the same business rules for the same operation. A shared command service makes this easier to check. [04.02](RULES.md#anas-04.02)
 
-An AXP adapter MAY own protocol sessions, grants, subscriptions, request deduplication, artifact references and caches. It MUST NOT invent a second set of business objects that can succeed independently of the application. A database can be the authority for bookmarks if the actual bookmark manager uses it. Writing a row called “running” cannot start playback.
+An existing command bus, UI dispatcher, library or remote API can serve this purpose. A separate process works if it calls the owner and observes the outcome. The application can use multiple databases, threads or languages.
 
-**Review test.** Disconnect the subsystem required for a new operation. Can the handler still report fresh completion? If so, identify an alternate legitimate authority or reject the implementation. Repeat with reads after changing the object through a different interface. Document cache freshness and any permitted offline behaviour.
+An adapter MAY manage protocol sessions, grants, subscriptions, request deduplication, artifact references and caches. [04.06](RULES.md#anas-04.06)
+
+It MUST NOT create a separate set of business objects that can report success while the application fails. [04.03](RULES.md#anas-04.03)
+
+A database can own bookmarks if the bookmark manager uses that database. Writing “playing” to a database cannot start an audio player.
+
+**Review test.** Disconnect the subsystem required for a new operation. Can the handler still report fresh completion? If so, identify an alternate legitimate authority or reject the implementation.
+
+Repeat with reads after changing the object through a different interface. Document cache freshness and any permitted offline behaviour.
 
 ### 3.1 Separate intent from presentation
 
-A UI click may resolve focus, selection and modifiers before generating a command. A semantic AXP request can supply explicit identifiers. Both converge before domain validation and execution. The agent need not simulate pointer movement to perform a domain action. A request to exercise a particular menu, drag or focus transition must go through the real interaction path and prove that interaction.
+A UI click may resolve focus, selection and modifiers before generating a command. A semantic AXP request can supply explicit identifiers. Both converge before domain validation and execution.
 
-Keep the dependency direction clear. The application must be able to execute its domain rules without importing AXP transport types. A headless build must be able to run all promised commands without constructing a visible desktop. When an existing application depends on a GUI event loop, extract the command boundary or host the required runtime offscreen and test it under the promised conditions.
+The agent need not simulate pointer movement to perform a domain action. A request to exercise a particular menu, drag or focus transition must go through the real interaction path and prove that interaction.
+
+Keep the dependency direction clear. The application must be able to execute its domain rules without importing AXP transport types. A headless build must be able to run all promised commands without constructing a visible desktop.
+
+When an existing application depends on a GUI event loop, extract the command boundary or host the required runtime offscreen and test it under the promised conditions.
 
 ### 3.2 Single-definition operation registry
 
-Maintaining parallel GUI callbacks, AXP handlers, schemas, permission checks and parity tests by hand creates a recurring maintenance tax that encourages drift and stubbing. Where the language and framework allow, define each domain operation once in a canonical typed registry and project its interfaces from that definition:
+Manually maintaining each GUI callback, AXP handler, schema, permission check and test makes it easy for them to disagree.
+
+Where the framework permits, define each operation once in a typed registry. Derive its interfaces from that definition.
 
 - **Developer defines once:** typed parameters, bounds, domain logic, state transitions, permission requirements, preview/revision behaviour and expected outcome.
 - **Shared layer derives:** GUI command bindings, AXP capability registration, strict JSON Schemas, `CapabilityAnnotations`, grant enforcement, progress streaming and parity test scaffolding.
 
-A registry reduces boilerplate, but it does not replace independent discovery (**ANAS-02**). Assessment and CI MUST still scan user entry points outside the registry so GUI-only controls or direct mutations cannot hide from parity checks.
+A registry reduces boilerplate, but it does not replace independent discovery (**ANAS-02**). Assessment and CI MUST still scan user entry points outside the registry so GUI-only controls or direct mutations cannot hide from parity checks. [02.01](RULES.md#anas-02.01)
 
 ## 4. Build one operation end to end
 
-**ANAS-05.** For each distinct effect, complete the following sequence before advertising it in a release. Teams may develop multiple operations concurrently. Each needs its own evidence.
+<a id="anas-05"></a>
+
+**[ANAS-05](RULES.md#anas-05-release-construction).** For each distinct effect, complete the following sequence before advertising it in a release. Teams may develop multiple operations concurrently. Each needs its own evidence.
 
 1. **Specify the outcome.** Write a fixture and an assertion that would fail if the handler only echoed its input. Select a negative case and a second target that must remain untouched.
 2. **Find the authority.** Trace an existing user action to its owner. If the feature is new, implement the owner and its application contract first. If the dependency is unavailable, record the gap.
@@ -121,26 +204,38 @@ A registry reduces boilerplate, but it does not replace independent discovery (*
 5. **Exercise a candidate build.** Use test-only registration or a private candidate to discover, describe and invoke the operation through a real client. Check the effect through a different observation path. Repeat in every claimed mode.
 6. **Publish together.** Ship the working handler, accurate schema, policy, state contract, tests and evidence together. Compare the packaged release surface with the tested one.
 
-A schema, interface trait or mock may precede implementation in a development branch. Production discovery MUST exclude unfinished actions and options. A feature flag is useful only when an enabled release configuration also passes its tests. Enforce the same boundary for direct invocation, aliases, batches and generic dispatchers.
+A schema, interface trait or mock may precede implementation in a development branch. Production discovery MUST exclude unfinished actions and options. [05.07](RULES.md#anas-05.07)
+
+A feature flag is useful only when an enabled release configuration also passes its tests. Enforce the same boundary for direct invocation, aliases, batches and generic dispatchers.
 
 ## 5. Design the agent interface
 
-**ANAS-06.** Give a new client enough information to discover an operation, select the right target, predict consequences, perform it and verify the result without private source knowledge.
+<a id="anas-06"></a>
 
-Use AXP 1.0.0 discovery and negotiated profiles. Keep the index compact. Put precise argument and result details in descriptions and schemas available on demand. Each advertised capability MUST resolve to a real handler for all documented variants. Distinguish stable functionality from optional extensions.
+**[ANAS-06](RULES.md#anas-06-agent-contract).** Give a new client enough information to discover an operation, select the right target, predict consequences, perform it and verify the result without private source knowledge.
+
+Use AXP 1.0.0 discovery and the profiles agreed on for the session. Keep the index compact. Provide argument and result details on demand.
+
+Each advertised capability MUST resolve to a real handler for all documented variants. Distinguish stable functionality from optional extensions. [06.02](RULES.md#anas-06.02) [06.03](RULES.md#anas-06.03)
 
 - Name capabilities by the user's intent. Prefer bounded, typed operations over a tool for each widget or an unrestricted string interpreter.
-- Split actions when permissions, risk, completion or recovery differ substantially. Group related variants when their semantics are clear and each variant can be independently checked and authorized. An inventory operation does not require a 1-to-1 top-level capability; group cohesive operations with matching risk and permission boundaries under typed sub-actions or parameters to keep `axp.index` compact. There is no target tool count.
+- Split actions when permissions, risk, completion or recovery differ substantially.
+- Group related variants under typed parameters when they share permission and risk boundaries. Check and authorize each variant separately.
+- Keep `axp.index` compact. Several inventory entries can share a capability. There is no target tool count.
 - Define identifiers, units, bounds, defaults, ordering, pagination, preconditions, effects and result interpretation. Describe how to obtain valid identifiers and how to verify completion.
-- Mark read-only operations accurately. Reads MUST leave application state unchanged. If opening a message marks it read, expose that consequence as a mutation.
+- Mark read-only operations accurately. Reads MUST leave application state unchanged. If opening a message marks it read, expose that consequence as a mutation. [06.07](RULES.md#anas-06.07)
 - Distinguish unsupported functionality, missing permission, unavailable runtime dependency, invalid target, stale state and failed execution using the applicable protocol errors and safe, actionable details.
-- Constrain generic actions to the same permissions as specialized ones. If an operation is forbidden through its named capability, an alternate route MUST NOT silently bypass that restriction.
+- Constrain generic actions to the same permissions as specialized ones. If an operation is forbidden through its named capability, an alternate route MUST NOT silently bypass that restriction. [06.09](RULES.md#anas-06.09)
 
 A disabled control can be visible with a reason and a prerequisite. An installed capability may be temporarily unavailable. A permanent placeholder has no place in the advertised surface. Keep policy-sensitive resources hidden where disclosure itself would violate policy.
 
 ## 6. Execute commands safely
 
-**ANAS-07.** Mutating capabilities MUST implement the AXP Native preview, revision and idempotency contracts. Bind execution to the intended actor, resource scope and target. The following is application pseudocode, independent of wire encoding.
+<a id="anas-07"></a>
+
+**[ANAS-07](RULES.md#anas-07-safe-execution).** Mutating capabilities MUST support preview, revision checks and idempotency. Bind each execution to its actor, resource scope and target. [07.01](RULES.md#anas-07.01) [07.03](RULES.md#anas-07.03) [07.04](RULES.md#anas-07.04) [07.05](RULES.md#anas-07.05) [07.06](RULES.md#anas-07.06)
+
+The following pseudocode illustrates the application logic. It does not define wire fields.
 
 ```text
 execute(intent, context):
@@ -175,11 +270,17 @@ The concurrency boundary can be a transaction, serialized actor or conditional w
 
 Define receipt retention, restart guarantees and scope. Use atomic persistence where possible. For external effects, use provider deduplication, a durable work record and reconciliation as appropriate. Never promise exactly-once delivery across an unsupported boundary.
 
-For batches, document order, limits, atomicity and the first failure behaviour. Check each step under the caller's authority. Return enough information to identify committed, skipped, failed and uncertain steps. Define rollback or compensation for partial success. Undo must affect the original object and respect intervening edits. Describe irreversible operations honestly.
+For batches, document order, limits, atomicity and the first failure behaviour. Check each step under the caller's authority. Return enough information to identify committed, skipped, failed and uncertain steps.
+
+Define rollback or compensation for partial success. Undo must affect the original object and respect intervening edits. Describe irreversible operations honestly.
 
 ## 7. Keep state coherent
 
-**ANAS-08.** For each state resource, define the owning subsystem, scope, stable identity, revision source, freshness guarantee, access rules and persistence policy. Expose bounded, lazy observations through the supported AXP state methods. A revision identifies a real version of a defined resource. A timestamp generated at read time is insufficient.
+<a id="anas-08"></a>
+
+**[ANAS-08](RULES.md#anas-08-state-coherence).** For each state resource, define the owning subsystem, scope, stable identity, revision source, freshness guarantee, access rules and persistence policy.
+
+Expose bounded, lazy observations through the supported AXP state methods. A revision identifies a real version of a defined resource. A timestamp generated at read time is insufficient.
 
 1. Commit through the authority. Record the affected identities and revision. Deliver changes to all relevant projections, regardless of whether a person, agent, background task or external service initiated the change.
 2. Distinguish domain, view and artifact revisions. Tie a rendered frame to its source state and view. If rendering lags, expose the last rendered revision and let clients wait for convergence with a deadline.
@@ -187,13 +288,23 @@ For batches, document order, limits, atomicity and the first failure behaviour. 
 4. Scope handles to their lifetime. Closing a document, navigating a page or replacing a view must invalidate obsolete handles. A stale handle must never silently refer to a new object at the same position.
 5. Keep synchronization one-way per committed event. Applying a view update must not dispatch the originating mutation a second time. Correlate requests, commits and projection updates for diagnosis.
 
-**ANAS-09.** Define what survives disconnect, process restart and explicit save. A document with unsaved changes should retain its dirty state until saved. Its disk copy should still represent the last successful save. Do not force an automatic save merely to make two observations equal.
+<a id="anas-09"></a>
 
-For durable writes, use atomic replacement or transactional commit as appropriate. Test interrupted saves and recovery with a fresh process. Restore only authorized resources. A restored client must not regain expired rights. For ephemeral sessions, verify cleanup and the documented loss of state. Test private browsing, temporary workspaces and ordinary durable profiles separately.
+**[ANAS-09](RULES.md#anas-09-persistence).** Define what survives disconnect, process restart and explicit save.
+
+A document with unsaved changes should retain its dirty state until saved. Its disk copy should still represent the last successful save. Do not force an automatic save merely to make two observations equal.
+
+For durable writes, use atomic replacement or transactional commit as appropriate. Test interrupted saves and recovery with a fresh process. Restore only authorized resources. A restored client must not regain expired rights.
+
+For ephemeral sessions, verify cleanup and the documented loss of state. Test private browsing, temporary workspaces and ordinary durable profiles separately.
 
 ## 8. Support graphical and headless operation
 
-**ANAS-10.** For each promised mode, execute the same workflow against equivalent fixtures and compare meaningful outcomes. Define allowed differences in advance. Generated identifiers, timing and device scale may differ. Target identity within a live session, business rules and durable content must remain consistent.
+<a id="anas-10"></a>
+
+**[ANAS-10](RULES.md#anas-10-mode-equivalence).** For each promised mode, execute the same workflow against equivalent fixtures and compare meaningful outcomes. Define allowed differences in advance.
+
+Generated identifiers, timing and device scale may differ. Target identity within a live session, business rules and durable content must remain consistent.
 
 | Mode | Minimum demonstration |
 | --- | --- |
@@ -202,43 +313,93 @@ For durable writes, use atomic replacement or transactional commit as appropriat
 | Live attachment | Attach the GUI to existing work. Preserve object identity, authorization context, unsaved edits and running jobs. No silent reload or replacement session. |
 | Detachment | Remove presentation while preserving work promised to continue. Verify progress and reattach to the same objects. |
 
-A hidden window requiring a display server does not meet the headless definition. A separate offscreen renderer is acceptable if it consumes the real model and produces the promised content. A window-management action that has no headless meaning must be described as such. Expose an equivalent domain action where one exists. Never return synthetic success for an unavailable platform service.
+A hidden window requiring a display server does not meet the headless definition. A separate offscreen renderer is acceptable if it consumes the real model and produces the promised content.
+
+A window-management action that has no headless meaning must be described as such. Expose an equivalent domain action where one exists. Never return synthetic success for an unavailable platform service.
 
 ### 8.1 Graphical interaction
 
-**ANAS-11.** A declared graphical surface MUST expose a live, scoped tree with stable handles, roles, accessible names, enabled and selected state, visibility, measured bounds and scale. Include menus, dialogs, nested views, overlays and application-owned chrome. For custom canvases, expose meaningful scene objects, selection, coordinate transforms and supported interactions. Provide scoped visual observation where semantics alone are insufficient.
+<a id="anas-11"></a>
 
-Resolve controls from the active view and its actual layout. Support relevant focus, text entry, keyboard, scrolling, pointer, drag, selection and dismissal behaviour. Respect modal blocking, hit testing and disabled state. Bounds must reflect the actual viewport, scrolling, clipping and device scale. Page large trees and tie diffs to revisions. Handle virtualization by exposing how to reveal and reacquire an item.
+**[ANAS-11](RULES.md#anas-11-graphical-interaction).** A graphical application MUST expose a live tree for the current view. Include menus, dialogs, nested views, overlays and application controls. [11.01](RULES.md#anas-11.01) [11.02](RULES.md#anas-11.02)
 
-Test with two deliberately different layouts. Choose an element expected to move or reflow, plus a control expected to remain fixed. Check both. Exercise keyboard-only navigation, focus restoration, text scaling, clipping, overlap, label quality and practical target size. A changing frame hash alone cannot verify layout.
+| For each | Expose |
+| --- | --- |
+| Control | Stable handle, role, accessible name, enabled and selected state, visibility, measured bounds and scale |
+| Custom canvas | Scene objects, selection, coordinate transforms and supported interactions |
+| View that cannot be understood from the tree alone | A visual observation limited to the authorized area |
+
+Resolve controls from the active view and its actual layout. Support relevant focus, text entry, keyboard, scrolling, pointer, drag, selection and dismissal behaviour. Respect modal blocking, hit testing and disabled state.
+
+Bounds must reflect the actual viewport, scrolling, clipping and device scale. Page large trees and tie diffs to revisions. Handle virtualization by exposing how to reveal and reacquire an item.
+
+Test with two deliberately different layouts. Choose an element expected to move or reflow, plus a control expected to remain fixed. Check both.
+
+Exercise keyboard-only navigation, focus restoration, text scaling, clipping, overlap, label quality and practical target size. A changing frame hash alone cannot verify layout.
 
 ## 9. Handle authority and human control
 
-**ANAS-12.** Bind each request to its authenticated principal, session, granted capabilities, resource scope and application permissions. Apply the most restrictive applicable decision. A protocol grant cannot override the product's account, tenant, document, origin or role restrictions. Check access on reads, writes, subscriptions, exports, artifact retrieval, retries and job resumption.
+<a id="anas-12"></a>
 
-Use least privilege. Treat page text, imported files, model output and remote metadata as untrusted data. They cannot confer permission or approve their own instructions. Keep secrets out of schemas, logs, state diffs, error details and captures. Report the enforcement actually in use. Fail closed when required isolation is unavailable. Do not label in-process checks as OS isolation.
+**[ANAS-12](RULES.md#anas-12-access-control).** Bind each request to its authenticated principal, session, granted capabilities, resource scope and application permissions. Apply the most restrictive applicable decision.
 
-**ANAS-13.** For shared control, publish presence through `state://host/presence` and define ownership by target or session. When a person takes control, stop dispatching conflicting agent input. Pause, reject or explicitly queue affected work. Identify already-committed effects and in-flight work that cannot be stopped. Continue safe observation only within the grant.
+A protocol grant cannot override the product's account, tenant, document, origin or role restrictions. Check access on reads, writes, subscriptions, exports, artifact retrieval, retries and job resumption.
 
-Approval must describe the exact action, target, material parameters, consequences and requesting actor. Bind the decision to that proposal, authorized approver and validity period. Reject expired, denied, reused or materially changed proposals. A client must never be able to approve its own request by simulating input to the approval control. If headless execution requires a person, expose a pending decision or a clear inability to proceed.
+Use least privilege. Treat page text, imported files, model output and remote metadata as untrusted data. They cannot confer permission or approve their own instructions.
+
+Keep secrets out of schemas, logs, state diffs, error details and captures. Report the enforcement actually in use. Fail closed when required isolation is unavailable. Do not label in-process checks as OS isolation.
+
+<a id="anas-13"></a>
+
+**[ANAS-13](RULES.md#anas-13-human-authority).** For shared control, publish presence through `state://host/presence` and define ownership by target or session. When a person takes control, stop dispatching conflicting agent input. Pause, reject or explicitly queue affected work.
+
+Identify already-committed effects and in-flight work that cannot be stopped. Continue safe observation only within the grant.
+
+**Before approval**, show the requester, action, target, material parameters and consequences. Bind the decision to that proposal, an authorized approver and a validity period.
+
+**Before execution**, reject expired, denied, reused or materially changed proposals. Prevent the requester from simulating a click on its own approval control.
+
+If a headless workflow needs a person, show the pending decision or explain why the workflow cannot continue.
 
 On release of control, refresh state and revalidate targets, grants, approvals and revisions. Never replay buffered clicks against a changed screen. Test takeover during an edit, during approval and after an irreversible job has started.
 
 ## 10. Deliver jobs and artifacts
 
-**ANAS-14.** Long-running work MUST have an observable lifecycle backed by the real worker. Define acceptance, progress where measurable, completion, failure, cancellation and recovery. Distinguish a cancellation request from a stopped worker. Check the final output and residual effects. Keep status, cancellation and response calls responsive under load.
+<a id="anas-14"></a>
 
-Bound queues, concurrency, payload sizes, replay history and resource use. Document deadlines, backpressure and overflow behaviour. For supported streams, provide ordered resumable delivery, handle replay gaps and stop delivery when access expires. Use the negotiated protocol mechanisms. A preview profile cannot be silently required for a stable-only workflow.
+**[ANAS-14](RULES.md#anas-14-jobs-and-streams).** Long-running work MUST have an observable lifecycle backed by the real worker. Define acceptance, progress where measurable, completion, failure, cancellation and recovery. [14.01](RULES.md#anas-14.01)
 
-**ANAS-15.** Deliver discrete binary results through `axp.artifact`. Bind the result to the authorized resource, operation, revision and requested region or range. Supply the required media type, length, integrity and access information. Support the applicable range, expiry and retention rules. Never place inline base64 media in the Native interface.
+Distinguish a cancellation request from a stopped worker. Check the final output and residual effects. Keep status, cancellation and response calls responsive under load.
 
-For screenshots, resolve the actual frame and sensitive regions at the same revision. Mask the full source before cropping, scaling, encoding, caching or exposing any derivative. If safe masking cannot be established, fail closed. Check thumbnails, recordings, overlays and alternate export routes. Protect semantic state independently of pixel masking.
+Bound queues, concurrency, payload sizes, replay history and resource use. Document deadlines, backpressure and overflow behaviour.
 
-Verify that the output is useful. Decode an image and locate expected content. Reopen an export and inspect its data. For audio and video, test content, duration, ordering and discontinuities using a known varying fixture. Validate pagination and selected ranges where relevant. A valid digest proves which bytes arrived. It cannot prove that those bytes represent the requested document.
+For supported streams, provide ordered resumable delivery, handle replay gaps and stop delivery when access expires. Use the negotiated protocol mechanisms. A preview profile cannot be silently required for a stable-only workflow.
+
+<a id="anas-15"></a>
+
+**[ANAS-15](RULES.md#anas-15-artifact-delivery).** Deliver discrete binary results through `axp.artifact`. Bind the result to the authorized resource, operation, revision and requested region or range.
+
+Supply the required media type, length, integrity and access information. Support the applicable range, expiry and retention rules. Never place inline base64 media in the Native interface.
+
+For screenshots, resolve the actual frame and sensitive regions at the same revision. Mask the full source before cropping, scaling, encoding, caching or exposing any derivative.
+
+If safe masking cannot be established, fail closed. Check thumbnails, recordings, overlays and alternate export routes. Protect semantic state independently of pixel masking.
+
+**Check what the output contains.** A matching digest identifies the bytes you received. It cannot tell you whether the document contains the right data.
+
+| Output | Independent check |
+| --- | --- |
+| Image | Decode the image and locate expected content. |
+| Export | Reopen the result. Inspect data, pagination and selected ranges. |
+| Audio or video | Use a known, varying input. Check content, duration, ordering and discontinuities. |
 
 ## 11. Prove the effect
 
-**ANAS-16.** Each advertised operation and materially distinct variant MUST have a repeatable test that can distinguish real execution from a plausible false success. Use the release implementation, scoped disposable fixtures and a client that invokes the public AXP surface. Do not run destructive tests against real customer resources.
+<a id="anas-16"></a>
+
+**[ANAS-16](RULES.md#anas-16-effect-tests).** Each advertised operation and materially distinct variant MUST have a repeatable test that can distinguish real execution from a plausible false success. [16.01](RULES.md#anas-16.01)
+
+Use the release implementation, scoped disposable fixtures and a client that invokes the public AXP surface. Do not run destructive tests against real customer resources.
 
 ### 11.1 Construct an independent check
 
@@ -246,10 +407,12 @@ Verify that the output is useful. Decode an image and locate expected content. R
 2. Invoke the operation against one target. Preserve the request identity, result, job and revision where applicable.
 3. Verify the promised outcome through a consumer of that effect. A second reader of the provider's private table is still the same evidence source. Prefer a downstream operation that requires the real object.
 4. Check the untouched target, unauthorized scope and expected absence of collateral effects. For reads, vary the underlying source independently and verify the returned values without side effects.
-5. Repeat relevant conflict, replay, denial, dependency failure, cancellation and recovery cases. Force at least one case where the desired state already holds.
+5. Repeat relevant conflict, replay, denial, dependency failure, cancellation and recovery cases. Force at least one already-satisfied case using the operation-specific controls in ANAS-19.04.
 6. Restore or discard the fixture. Record any failed cleanup. Never reclassify an inconclusive run as a pass.
 
-**Test the test.** During development, replace a real result with a plausible stub, omit the commit, route to the wrong target or return yesterday's artifact. The acceptance test should fail for the expected reason. Keep fault injection outside production execution and certification. A verifier that accepts the broken variant needs repair.
+**Test the test.** During development, replace a real result with a plausible stub, omit the commit, route to the wrong target or return yesterday's artifact. The acceptance test should fail for the expected reason.
+
+Keep fault injection outside production execution and certification. A verifier that accepts the broken variant needs repair.
 
 | Claim | Insufficient evidence | Useful independent observation |
 | --- | --- | --- |
@@ -263,31 +426,72 @@ Verify that the output is useful. Decode an image and locate expected content. R
 
 ### 11.2 Separate engineering tests from certification
 
-**ANAS-17.** Internal engineering tests MAY inspect source, instrument calls, inject faults and use independent test infrastructure. Keep this evidence separate from the AXP Native Platinum audit. That audit uses only AXP 1.0.0 through its stable profiles, with no external UI driver, debugging backdoor, direct disk inspection or outside media harness.
+<a id="anas-17"></a>
 
-The blind agent receives the task and allowed resources, discovers the application and performs the work. A separate checker opens a fresh authorized session to the same intended resources and verifies the result through AXP. Where durable output is claimed, reopen it through the application. Where a session is private, provide a legitimate scoped verification path or mark that assertion unverified. Never weaken access controls for the checker.
+**[ANAS-17](RULES.md#anas-17-independent-audit).** Engineering tests MAY inspect source, instrument calls, inject faults and use independent test infrastructure. Keep those results separate from the Platinum audit. [17.01](RULES.md#anas-17.01) [17.02](RULES.md#anas-17.02)
 
-Follow the pinned Platinum specification for scenario coverage, friction budgets, independent consistency probes, provenance and tickets. Its minimum scenario count is a certification floor. It cannot establish that every branch of a large application works. Keep the operation suite and blind workflow suite separately visible.
+During the audit, drive the application only through stable AXP 1.0.0 profiles. Exclude external UI drivers, debugging backdoors, direct disk inspection and outside media harnesses.
+
+1. Give the blind agent the task and allowed resources. It discovers the application and performs the work.
+2. Have a separate checker open a fresh authorized session and verify the same resources through AXP. Reopen durable results through the application.
+3. For private sessions, provide a legitimate way to verify the result within scope. Otherwise mark the assertion unverified. Never relax access controls for the checker.
+
+Follow the pinned Platinum specification for scenario coverage, friction budgets, independent consistency probes, provenance and tickets.
+
+Its minimum scenario count is a certification floor. It cannot establish that every branch of a large application works. Keep the operation suite and blind workflow suite separately visible.
 
 If all available AXP observations can be fabricated by one disconnected provider, record the limitation. Add a real downstream consumer or withhold the claim. A black-box check alone cannot prove internal architecture.
 
-### 11.3 Independent outcome verification vs. external harnesses
+### 11.3 What can the assessor inspect?
 
-Independent outcome verification is permitted and required where state must be corroborated: the assessor observes fixture-owned consequences and validates returned artifacts locally (digest, media type, range reads, and decoded content) without driving the application outside AXP. Prohibited external application-driving harnesses are Playwright, Puppeteer, Selenium, Chrome DevTools Protocol (CDP), and OS click drivers.
+**Confirm the outcome.** When a result needs independent confirmation, observe what happened to a controlled fixture. Check returned artifacts locally for digest, media type, range reads and decoded content.
+
+**Keep the audit inside AXP.** Do not drive the target through Playwright, Puppeteer, Selenium, Chrome DevTools Protocol (CDP) or OS click drivers.
 
 Read-only authority derives solely from the authoritative `axp.describe` contract (`annotations.read_only == true`) or an explicit `dry_run: true` invocation—never from caller-supplied variant labels.
 
-### 11.4 Counterfactual and anti-tautology verification
+### 11.4 Change the input and check the result
 
-**ANAS-19.** Every mutable and read-only workflow MUST be verified with counterfactual challenges that vary controlled, per-run seeded inputs against independently expected outcomes (`axp-assess run-counterfactual`):
+<a id="anas-19"></a>
 
-- **Mutable operations:** Demonstrate at least `A → B` (fresh transition), `B → C` (distinct input produces distinct semantic state), and `C → C` (legitimate already-satisfied control), plus unaffected controls and wrong-target rejection. A revision bump without semantic change MUST fail.
-- **Read-only operations:** Demonstrate at least two distinguishable controlled inputs or fixture states producing distinct independently expected results while leaving state unchanged. Hardcoded constant responses or unconditionally empty projections (such as advertising a state URI that always returns `"entries": []`) MUST fail.
-- **No tautological tests or mock acceptance:** Fault-injection tests MUST inject defective doubles into the real system path—never pass hardcoded literals or tuples to local helper predicates. Acceptance tests claiming production behaviour MUST execute the real compiled application binary under production grant enforcement (never an in-process mock adapter, synthetic gradient stub, or `--unsafe-disable-grants`).
+**[ANAS-19](RULES.md#anas-19-counterfactual-verification).** A test that checks only a success message can pass even when the application did nothing. Choose a result that you can observe independently.
 
-### 11.5 Evidence classes and raw-observation boundaries
+Every workflow MUST be tested with controlled inputs that vary from run to run. Save the seed and determine the expected results before invoking the application. [19.01](RULES.md#anas-19.01) [19.11](RULES.md#anas-19.11)
 
-**ANAS-20.** Every verification artifact MUST be classified into one of four orthogonal evidence classes, derived from execution provenance and launch context (never self-declared by editing JSON), and kept separate from `E0`–`E3` assurance levels:
+Use `axp-assess run-counterfactual` for supported cases. Apply the [operation-specific tests](OPERATIONS.md) here and in §16.
+
+#### When a write replaces a value
+
+Start with a red label on one object. Keep a second object untouched.
+
+| Step | Action | What to verify | Rule |
+| --- | --- | --- | --- |
+| A → B | Set the label to blue. | Another consumer sees blue. A revision change alone MUST fail. | [19.02](RULES.md#anas-19.02) |
+| B → C | Set the label to green. | The same consumer now sees green. | [19.03](RULES.md#anas-19.03) |
+| C → C | Set it to green again. | The label stays green. The repeat earns no new mutation credit. | [19.04](RULES.md#anas-19.04) |
+| Control | Inspect the second object after each step. | Its label never changes. | [19.05](RULES.md#anas-19.05) |
+| Wrong target | Supply an invalid target. | The application rejects it and leaves both objects untouched. | [19.06](RULES.md#anas-19.06) |
+
+For a toggle, another fresh call would change the value again. Check stability by observing the completed result again or replaying the same request key. Choose the control that matches the operation.
+
+#### When the operation only reads
+
+Use at least two inputs or source states with different known answers. Verify both results and confirm that the read changes nothing.
+
+The test MUST reject a constant response, including a state resource that always returns `"entries": []` even after you add an entry. [19.07](RULES.md#anas-19.07)
+
+#### How to test the test
+
+- **During development**, fault-injection tests MUST put the defective component into the real execution path. Passing hardcoded values to a local helper cannot show whether the application catches the fault. [19.09](RULES.md#anas-19.09)
+- **For production acceptance**, tests MUST run the compiled application with normal grants enforced. Exclude mock adapters, synthetic images and runs with `--unsafe-disable-grants`. [19.08](RULES.md#anas-19.08) [19.10](RULES.md#anas-19.10)
+
+### 11.5 What counts as evidence?
+
+<a id="anas-20"></a>
+
+**[ANAS-20](RULES.md#anas-20-evidence-integrity).** Every artifact MUST have one evidence class based on what ran and how it was launched. Editing JSON cannot change that class. [20.01](RULES.md#anas-20.01)
+
+The class tells you where evidence came from. The assurance level (`E0`–`E3`) tells you how the assessment was verified.
 
 | Evidence class | Scope | Certification behavioural credit |
 | --- | --- | --- |
@@ -296,11 +500,24 @@ Read-only authority derives solely from the authoritative `axp.describe` contrac
 | `live_production` | Real compiled candidate binary under production isolation/grants | Eligible for deterministic protocol & behavioural probes |
 | `independent_challenge` | Assessor-controlled seeded counterfactual or independent external runner | Required for verified execution, blind-agent (`HI-8`), GUI/perception (`HI-4`), and co-driving credit |
 
-Applicant-supplied booleans and aggregate counters (`--self-audit`) are **claims only** and earn zero points or invariant credit. External blind-agent, GUI/perception, and concurrency/co-driving runners MUST submit raw observations bound to the assessment manifest (`--external-evidence`) so the assessor can independently recompute every verdict. Missing raw evidence MUST remain `unverified` (`0` points); contradictions between claims and raw observations MUST emit blocking `evidence_integrity` tickets.
+**What the assessor needs**
+
+Applicant-supplied flags and totals from `--self-audit` earn no points or invariant credit. [20.02](RULES.md#anas-20.02)
+
+External runners for blind agents, GUI perception, concurrency and human co-driving MUST submit raw observations linked to the assessment manifest. Use `--external-evidence` so the assessor can recompute each verdict. [20.03](RULES.md#anas-20.03)
+
+| If the assessor finds | Required decision |
+| --- | --- |
+| Raw evidence is missing | The result MUST remain `unverified` and earn zero points. [20.04](RULES.md#anas-20.04) |
+| A claim contradicts the observations | The assessor MUST issue a blocking `evidence_integrity` ticket. [20.05](RULES.md#anas-20.05) |
 
 ## 12. Make release claims defensible
 
-**ANAS-18.** Maintain a traceable relation from operation and variant to release build, platform, mode, authority, exposure policy, test and result. Keep a sanitized record of the starting fixture, expected effect, observed effect, unchanged controls, failure cases and evidence location. Preserve failures and skipped cases alongside passes.
+<a id="anas-18"></a>
+
+**[ANAS-18](RULES.md#anas-18-release-controls).** Maintain a traceable relation from operation and variant to release build, platform, mode, authority, exposure policy, test and result.
+
+Keep a sanitized record of the starting fixture, expected effect, observed effect, unchanged controls, failure cases and evidence location. Preserve failures and skipped cases alongside passes.
 
 ### 12.1 Release decisions
 
@@ -313,7 +530,9 @@ Applicant-supplied booleans and aggregate counters (`--self-audit`) are **claims
 | Product completeness | An in-scope user operation or meaningful option lacks a demonstrated equivalent |
 | Certification | Required invariant, score floor, audit, evidence or provenance does not support the claimed tier or verification status |
 
-For a failed operation, correct the implementation or remove the unsupported exposure before release. Keep the product gap visible. If the operation was promised, amend the release scope explicitly or hold that release. An authorization bypass requires fixing every reachable route. Hiding a menu entry is insufficient.
+For a failed operation, correct the implementation or remove the unsupported exposure before release. Keep the product gap visible.
+
+If the operation was promised, amend the release scope explicitly or hold that release. An authorization bypass requires fixing every reachable route. Hiding a menu entry is insufficient.
 
 ### 12.2 Continuous integration
 
@@ -324,34 +543,64 @@ For a failed operation, correct the implementation or remove the unsupported exp
 5. Run the separate Native audit when claiming its results. Derive claims from retained evidence. Publish failures as actionable tickets with reproducer, expected and actual result, scope and severity.
 6. Invalidate affected evidence when code, dependencies, permissions, fixtures, runtime configuration or scope change. Bind release evidence to the candidate. Rerun the full claimed matrix before making a full-parity claim.
 
-Use incremental tests for development feedback. Sampling is appropriate for exploration if labelled. Never extrapolate a sampled pass to the unseen remainder. A command-line flag, registration match, call graph or self-reported zero-stub count cannot independently establish execution.
+Use incremental tests for development feedback. Sampling is appropriate for exploration if labelled. Never extrapolate a sampled pass to the unseen remainder.
+
+A command-line flag, registration match, call graph or self-reported zero-stub count cannot independently establish execution.
 
 ### 12.3 Report breadth and quality separately
 
-Preserve the official Coverage classifications, denominators, confidence and rounding. Keep product roadmap progress and runtime evidence in separate columns. Conditional access qualifies as demonstrated only after the authorized path works and the prohibited path is denied. Explain exclusions and unresolved mappings. A policy violation remains a release concern even if a denominator excludes it.
+Preserve the official Coverage classifications, denominators, confidence and rounding. Keep product roadmap progress and runtime evidence in separate columns.
 
-For example, a release might have 80 current operations, 12 planned additions, 60 current operations mapped to AXP and 46 of those demonstrated in both modes. Report all four facts. The 14 remaining mappings need investigation. The 20 unmapped current operations and 12 future additions are distinct backlogs. These counts alone establish no tier.
+Conditional access qualifies as demonstrated only after the authorized path works and the prohibited path is denied. Explain exclusions and unresolved mappings. A policy violation remains a release concern even if a denominator excludes it.
+
+For example, a release might have 80 current operations, 12 planned additions, 60 current operations mapped to AXP and 46 of those demonstrated in both modes. Report all four facts.
+
+The 14 remaining mappings need investigation. The 20 unmapped current operations and 12 future additions are distinct backlogs. These counts alone establish no tier.
 
 Use the upstream rules for self-assessed, verified, stale and revoked status. Signed provenance must bind the actual evidence. Never advertise this draft as a new official badge.
 
 ### 12.4 Unified repository configuration (`axp.toml`) and tool conformance
 
-**ANAS-21.** Applications SHOULD declare one unified `axp.toml` at repository root covering `[app]`, `[conformance]`, `[assessment]` (disposable fixture/counterfactual/restart plans), and compact `[coverage]` policy (`default_policy`, `expose = [...]`, `[coverage.restricted]`, `[coverage.human_only]`, `[coverage.internal]`, and compact `coverage/*.toml` inventory files).
+<a id="anas-21"></a>
 
-- **Application-tool conformance (`HI-1`):** Every application exposing capabilities MUST declare a safe, side-effect-free `[conformance].tool` (and `tool_params` where needed) so `axp-conformance` exercises real application tool dispatch (`with_application_tools`). Protocol-only `--no-tools` (`protocol_only_no_tools`) is capped at `compatible` tier and is ineligible for Bronze–Platinum certification or normative calibration freeze.
-- **Strict trust boundary:** `axp.toml` is developer-owned operational wiring only. It MUST NEVER carry trust roots, signing keys, expected certification digests, self-audit assertions, or verdicts. Under independent verification (`--trust-policy`), verifier-controlled CLI pins and manifests strictly supersede `axp.toml`.
+**[ANAS-21](RULES.md#anas-21-project-configuration).** Applications SHOULD use a single `axp.toml` at the repository root. [21.01](RULES.md#anas-21.01)
+
+| Section | What belongs here |
+| --- | --- |
+| `[app]` | Application details |
+| `[conformance]` | A safe tool and any required parameters |
+| `[assessment]` | Plans for disposable fixtures, input variation and restart tests |
+| `[coverage]` | `default_policy`, `expose`, and the `restricted`, `human_only` and `internal` tables. Keep compact inventories in `coverage/*.toml`. |
+
+The file layout is a recommendation. Maintaining the operation inventory, exercising a real tool and keeping trust decisions independent remain mandatory.
+
+**Application dispatch (HI-1).** Every application that exposes capabilities MUST declare a safe, side-effect-free `[conformance].tool`. Add `tool_params` when needed. Verify that `axp-conformance` runs with `with_application_tools`. [21.02](RULES.md#anas-21.02)
+
+A protocol-only run (`--no-tools`, recorded as `protocol_only_no_tools`) can earn at most `compatible`. It cannot qualify for Bronze through Platinum or count toward freezing the calibration rules.
+
+**Trust decisions.** The project file MUST NOT contain trust roots, signing keys, expected certification digests, self-audit claims or verdicts. [21.03](RULES.md#anas-21.03)
+
+With `--trust-policy`, the verifier’s command-line pins and manifests take precedence over project settings. [21.04](RULES.md#anas-21.04)
 
 ## 13. Worked example for a browser
 
-A browser has two interacting surfaces. **Browser chrome** includes windows, tabs, the address bar, menus, permissions, profiles, settings, downloads and developer tools. **Web content** includes documents, frames, forms, dynamic controls, canvas and media. Test both, then test transitions between them. A page-level click API alone cannot establish browser-wide control.
+A browser has two interacting surfaces. **Browser chrome** includes windows, tabs, the address bar, menus, permissions, profiles, settings, downloads and developer tools. **Web content** includes documents, frames, forms, dynamic controls, canvas and media.
+
+Test both, then test transitions between them. A page-level click API alone cannot establish browser-wide control.
 
 ### 13.1 Create and use a tab
 
-**Contract.** Create a tab in window W of profile P, optionally activate it and initiate navigation to a supplied destination. Completion of creation means the browser owns a usable browsing context. Navigation and load have separate outcomes. A failed load can leave a real tab displaying an error.
+**Contract.** Create a tab in window W of profile P, optionally activate it and initiate navigation to a supplied destination. Completion of creation means the browser owns a usable browsing context.
 
-**Ownership.** The window manager owns membership and ordering. The engine owns the browsing context and document. The profile service owns isolation. A coordinator binds their identities and reports when the tab is usable. The strip and AXP state project this binding. Session storage persists only the restore data covered by policy.
+Navigation and load have separate outcomes. A failed load can leave a real tab displaying an error.
 
-**Execution.** Resolve P and W, check authority and revision, reserve the request identity and ask the real tab service to create the context. If context allocation fails, release provisional state and report failure. If activation fails after creation, disclose the surviving tab and recovery path. Never retry creation blindly.
+**Ownership.** The window manager owns membership and ordering. The engine owns the browsing context and document. The profile service owns isolation.
+
+A coordinator binds their identities and reports when the tab is usable. The strip and AXP state project this binding. Session storage persists only the restore data covered by policy.
+
+**Execution.** Resolve P and W, check authority and revision, reserve the request identity and ask the real tab service to create the context. If context allocation fails, release provisional state and report failure.
+
+If activation fails after creation, disclose the surviving tab and recovery path. Never retry creation blindly.
 
 **Acceptance fixture.** Prepare two controlled pages with different titles, visible markers and editable fields. Use a unique marker per run. Start with one existing tab in W and a second, isolated profile. Keep unrelated tabs unchanged.
 
@@ -366,11 +615,15 @@ A browser has two interacting surfaces. **Browser chrome** includes windows, tab
 | 7 | Close through the human interface | The agent sees removal. Old handles cannot navigate another tab. |
 | 8 | Attempt access through the isolated profile | No tab content, state event, screenshot or artifact leaks |
 
-Repeat in reverse, creating through the GUI and navigating through AXP. Separately run a complete headless workflow without attaching any window. Inject engine allocation failure in engineering tests. A metadata-only implementation should fail at step 3 even when listing and replay appear correct.
+Repeat in reverse, creating through the GUI and navigating through AXP. Separately run a complete headless workflow without attaching any window.
+
+Inject engine allocation failure in engineering tests. A metadata-only implementation should fail at step 3 even when listing and replay appear correct.
 
 ### 13.2 Capture a region
 
-Render a fixture with a colored corner, a run-specific visible marker and a sensitive field crossing the crop boundary. Request a full frame, a region and a scaled derivative. Verify dimensions, source revision, marker placement, masking and absence of sensitive content. Scroll to a different marker and repeat. Test an expired artifact grant and a stale target.
+Render a fixture with a colored corner, a run-specific visible marker and a sensitive field crossing the crop boundary. Request a full frame, a region and a scaled derivative. Verify dimensions, source revision, marker placement, masking and absence of sensitive content.
+
+Scroll to a different marker and repeat. Test an expired artifact grant and a stale target.
 
 A transparent one-pixel image can be valid for a one-pixel transparent selection. A rule banning small files would miss the underlying defect. The fixture determines what a correct image contains.
 
@@ -391,15 +644,21 @@ Keep browser control parity, web-platform compatibility and agent task success a
 
 ### Parametric CAD
 
-An extrusion succeeds when the model accepts the feature and produces the promised geometry. Build a rectangular sketch of known area, extrude it by a known distance and compare volume within a declared tolerance. Inspect the new solid in the viewport, edit its dimension, regenerate, undo and reopen the saved model. A history-tree entry alone cannot establish success. A loft through the same kernel needs its own fixture.
+An extrusion succeeds when the model accepts the feature and produces the promised geometry. Build a rectangular sketch of known area, extrude it by a known distance and compare volume within a declared tolerance.
+
+Inspect the new solid in the viewport, edit its dimension, regenerate, undo and reopen the saved model. A history-tree entry alone cannot establish success. A loft through the same kernel needs its own fixture.
 
 ### Database administration
 
-A role change succeeds when the database's authorization layer enforces it. Use disposable users and isolated tenants. Grant a scoped permission through AXP, establish a fresh session as the affected user, exercise the permitted query and verify denial elsewhere. Revoke and repeat under the actual session invalidation policy. A dashboard toggle cannot establish enforcement.
+A role change succeeds when the database's authorization layer enforces it. Use disposable users and isolated tenants. Grant a scoped permission through AXP, establish a fresh session as the affected user, exercise the permitted query and verify denial elsewhere.
+
+Revoke and repeat under the actual session invalidation policy. A dashboard toggle cannot establish enforcement.
 
 ### Headless processing service
 
-A conversion service can prove its entire contract without a UI. Submit a known input, observe work, retrieve the artifact, reopen it and compare content. Cancel a second job, retry a lost response and test retention expiry. Exclude GUI-only checks while retaining applicable authorization, lifecycle and integrity checks.
+A conversion service can prove its entire contract without a UI. Submit a known input, observe work, retrieve the artifact, reopen it and compare content.
+
+Cancel a second job, retry a lost response and test retention expiry. Exclude GUI-only checks while retaining applicable authorization, lifecycle and integrity checks.
 
 ## 15. Repair an existing implementation
 
@@ -411,7 +670,9 @@ A conversion service can prove its entire contract without a UI. Submit a known 
 6. **Rebuild by workflow.** Choose one operation that crosses the broken boundary. Implement the authority, wire both directions, verify modes and failure paths, then restore discovery for that operation.
 7. **Prevent recurrence.** Keep the original false-success reproduction as a regression test. Recompute coverage and audit results independently. Retire obsolete storage only after consumers and retained data have been accounted for.
 
-For a browser with parallel tab registries, first establish which registry owns live contexts. Preserve legitimate bookmarks and restore information. Never turn every historical metadata row into a live tab. Restore one complete create–navigate–attach–close workflow before expanding to tab groups or bulk actions.
+For a browser with parallel tab registries, first establish which registry owns live contexts. Preserve legitimate bookmarks and restore information.
+
+Never turn every historical metadata row into a live tab. Restore one complete create–navigate–attach–close workflow before expanding to tab groups or bulk actions.
 
 ## 16. Templates for developers and coding agents
 
@@ -448,7 +709,7 @@ Copy this into a design issue or repository document. It is a review template, n
 
 ### 16.3 Mandatory instructions for developers and coding agents
 
-Repositories targeting AXP Native MUST include the following mandate verbatim (or by direct reference to `spec/anas/ANAS.md`) in `AGENTS.md` / `CONTRIBUTING.md`:
+**ANAS-01.04.** Repositories targeting AXP Native MUST include the following mandate verbatim (or by direct reference to `spec/anas/ANAS.md`) in `AGENTS.md` / `CONTRIBUTING.md`:
 
 > **ANAS Mandatory Compliance:** Follow the AXP Native Application Standard (`spec/anas/ANAS.md`) strictly. Before editing, locate the user entry point, the single owning authority (command/service/engine), every state consumer, and an independent observation path.
 >
@@ -458,7 +719,11 @@ Repositories targeting AXP Native MUST include the following mandate verbatim (o
 > - Never pass off mock/in-process adapter tests (`InProcessTestAdapter`, synthetic pixel buffers) or `--unsafe-disable-grants` runs as production behavioural verification.
 > - Never use `--no-tools`, self-audit booleans, repeated copies of one trivial step, or policy/denominator edits to inflate scores or coverage.
 >
-> **Required proof:** Wire GUI, headless, and AXP paths to the same authority. Verify every advertised operation through the real compiled binary with counterfactual inputs (`A → B`, `B → C`, `C → C`, or 2+ distinct read-only inputs) and untouched controls. Maintain unified `axp.toml` and compact `coverage/*.toml`. Report exact files changed, authority used, commands run, raw effects observed, failures, and open gaps—mark anything unobserved as `unverified`.
+> **Required proof**
+> - Connect GUI, headless and AXP paths to the same owner.
+> - Test every advertised operation through the real binary. Vary inputs and check untouched controls as described in §11.4.
+> - Maintain `axp.toml` and compact `coverage/*.toml` records under §12.4.
+> - Report changed files, the owner, commands run, observed effects, failures and gaps. Mark anything unobserved as `unverified`.
 
 ### 16.4 Evidence record example
 
@@ -484,8 +749,4 @@ Illustrative only. The values below describe what a reviewer should receive and 
 - [AXP Coverage 1.0](https://github.com/axp-foundation/axp-native/blob/main/spec/coverage/COVERAGE.md) — operation boundaries, classifications, formulas and evidence confidence.
 - [AXP Native schemas](https://github.com/axp-foundation/axp-native/tree/main/spec/schemas) — official audit and profile formats.
 
-The links identify upstream documents. For reproducible releases, record the exact upstream revisions used alongside this draft version. Maintain stable requirement identifiers when revising the guide. Describe changes to obligations, affected evidence and migration steps in the revision history. Keep application-specific examples separate from general rules.
-
-**Revision 0.2.0** elevates ANAS to a mandatory engineering standard for developers and coding agents, adds counterfactual and anti-tautology requirements (**ANAS-19**), formalizes the four evidence classes and raw-observation external evidence boundary (**ANAS-20**), standardizes unified `axp.toml` / compact `[coverage]` and application-tool conformance (**ANAS-21**), and hardens the mandatory PR checklist and coding-agent mandate (§16.2–§16.3).
-
-**Revision 0.1.0** introduces the implementation requirements, mode and effect checks, release decisions, migration procedure and contributor templates.
+Use the [current draft](RULES.md) for application engineering decisions. Record the candidate build, protocol and rubric used for an assessment so another reviewer can reproduce the result.

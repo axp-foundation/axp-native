@@ -22,6 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install jsonschema==4.23.0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -41,7 +47,18 @@ jobs:
         run: |
           cargo run --bin axp-assess -- rubric --json > /dev/null
           cargo run --bin axp-assess -- check-ledger --ledger spec/ledger.json --repo .
-          cargo run --bin axp-assess -- calibrate-mutations
+          cargo run --bin axp-assess -- calibrate-mutations --output target/calibration.json
+      - name: Validate ANAS registry, IDs, mappings and negative fixtures
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          ids=()
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE:spec/anas/ids.json" 2>/dev/null; then
+            git show "$BASE:spec/anas/ids.json" > target/previous-ids.json
+            ids=(--previous-ids target/previous-ids.json)
+          fi
+          python scripts/standards.py --calibration target/calibration.json "${ids[@]}"
+          python -B scripts/test_standards.py
 
   badges:
     name: Hosted Badge Contract Tests

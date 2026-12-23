@@ -1,0 +1,7 @@
+{
+  "parent": "ANAS-99",
+  "strength": "optional",
+  "remediation_ref": "spec/anas/RULES.md#missing",
+  "failures": ["AF-999"],
+  "enforcement": "automatic"
+}

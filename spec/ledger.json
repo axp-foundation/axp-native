@@ -1,10 +1,10 @@
 {
   "schema_version": "1.0",
-  "baseline_commit": "d8dfc590b50f9c43f027caddf77f161b1ff4087f",
+  "baseline_commit": "300b91943297bb0dc100af85261f9eb4454e8236",
   "rows": [
     {
       "id": "HI-1",
-      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-1",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-1",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -26,7 +26,7 @@
     },
     {
       "id": "HI-2",
-      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-2",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-2",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -49,7 +49,7 @@
     },
     {
       "id": "HI-3",
-      "source_clause": "PLATINUM.md \u00a71.1 / rubric.json HI-3",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-3",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -70,7 +70,7 @@
     },
     {
       "id": "HI-4",
-      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-4",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-4",
       "applicability": "app_surfaces.gui == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -93,7 +93,7 @@
     },
     {
       "id": "HI-5",
-      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-5",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-5",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -116,7 +116,7 @@
     },
     {
       "id": "HI-6",
-      "source_clause": "PLATINUM.md \u00a73.1 / ANAS-06 / rubric.json HI-6",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-6",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -139,7 +139,7 @@
     },
     {
       "id": "HI-7",
-      "source_clause": "PLATINUM.md \u00a73.1 / ANAS-05 / rubric.json HI-7",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-7",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -162,7 +162,7 @@
     },
     {
       "id": "HI-8",
-      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-8",
+      "source_clause": "PLATINUM.md \u00a72 / rubric.json HI-8",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -183,7 +183,7 @@
     },
     {
       "id": "D1",
-      "source_clause": "rubric.json D1 (Discovery & Onboarding)",
+      "source_clause": "rubric.json D1",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -205,7 +205,7 @@
     },
     {
       "id": "D2",
-      "source_clause": "rubric.json D2 (Semantic Operation Coverage)",
+      "source_clause": "rubric.json D2",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -227,7 +227,7 @@
     },
     {
       "id": "D3",
-      "source_clause": "rubric.json D3 (State & UI Observability)",
+      "source_clause": "rubric.json D3",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -249,7 +249,7 @@
     },
     {
       "id": "D4",
-      "source_clause": "rubric.json D4 (Self-Describing Contracts)",
+      "source_clause": "rubric.json D4",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -271,7 +271,7 @@
     },
     {
       "id": "D5",
-      "source_clause": "rubric.json D5 (Async Jobs & Streams)",
+      "source_clause": "rubric.json D5",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -293,8 +293,8 @@
     },
     {
       "id": "D6",
-      "source_clause": "rubric.json D6 (Media & Visual Verification)",
-      "applicability": "app_surfaces.media == true || app_surfaces.gui == true",
+      "source_clause": "rubric.json D6",
+      "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
@@ -314,8 +314,8 @@
     },
     {
       "id": "D7",
-      "source_clause": "rubric.json D7 (Durability & Recovery)",
-      "applicability": "app_surfaces.mutations == true",
+      "source_clause": "rubric.json D7",
+      "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
@@ -336,8 +336,8 @@
     },
     {
       "id": "D8",
-      "source_clause": "rubric.json D8 (Human Co-Driving)",
-      "applicability": "app_surfaces.human_codriving == true",
+      "source_clause": "rubric.json D8",
+      "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
@@ -358,7 +358,7 @@
     },
     {
       "id": "D9",
-      "source_clause": "rubric.json D9 (Security & Confinement)",
+      "source_clause": "rubric.json D9",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -380,7 +380,7 @@
     },
     {
       "id": "D10",
-      "source_clause": "rubric.json D10 (Efficiency & Ergonomics)",
+      "source_clause": "rubric.json D10",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -402,7 +402,7 @@
     },
     {
       "id": "TRUST-01",
-      "source_clause": "Mandate \u00a74A / SCORING.md \u00a76 (Verifier-Controlled Trust Policy)",
+      "source_clause": "GOVERNANCE.md \u00a71",
       "applicability": "verified_credentials",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -423,7 +423,7 @@
     },
     {
       "id": "TRUST-02",
-      "source_clause": "Mandate \u00a74A / badges/hosted/contract.mjs (Fail-Closed Badge Trust)",
+      "source_clause": "GOVERNANCE.md \u00a72",
       "applicability": "hosted_badges",
       "category": "black_box_cert",
       "component": "badges/hosted",
@@ -444,7 +444,7 @@
     },
     {
       "id": "VERIFY-01",
-      "source_clause": "Mandate \u00a74D (Authoritative Rubric Recomputation & Forged N/A Rejection)",
+      "source_clause": "PLATINUM.md \u00a78.2",
       "applicability": "all_reports",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -465,7 +465,7 @@
     },
     {
       "id": "CALIB-01",
-      "source_clause": "Mandate \u00a74D / SCORING.md \u00a77 (Calibration Pipeline & Cross-Language Vectors)",
+      "source_clause": "SCORING.md \u00a77",
       "applicability": "pre_1_0_calibration",
       "category": "calibration",
       "component": "axp-assess",
@@ -486,7 +486,7 @@
     },
     {
       "id": "COV-01",
-      "source_clause": "Mandate \u00a74E / COVERAGE.md (Static Coverage & Operation-Boundary Rule)",
+      "source_clause": "COVERAGE.md \u00a73",
       "applicability": "source_assisted_diagnostics",
       "category": "static_coverage",
       "component": "axp-coverage-codegraph",
@@ -507,7 +507,7 @@
     },
     {
       "id": "GOV-01",
-      "source_clause": "Mandate \u00a77 (Standards & Future Exam Governance)",
+      "source_clause": "GOVERNANCE.md \u00a74",
       "applicability": "all_credentials",
       "category": "governance",
       "component": "spec",
@@ -520,15 +520,15 @@
         "tests::verify_audit_report_semantics_rejects_forged_na_and_untrusted_verified_status"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "Owner ratification required for production root-of-trust authority and TTL policy before 1.0 freeze",
+      "status": "partial",
+      "remaining_work": "Administrative decisions require review beyond verdict validation.",
       "verification_level": "V2",
       "behavioural_defect_fixture": "N/A (governance specification and CI ledger enforcement)",
       "upstream_dependency": "Owner ratification of production root-of-trust and credential TTL policy"
     },
     {
       "id": "d1.l0_discovery_document",
-      "source_clause": "rubric.json D1/d1.l0_discovery_document (conformance, 2 pts)",
+      "source_clause": "rubric.json d1.l0_discovery_document",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -550,7 +550,7 @@
     },
     {
       "id": "d1.session_open_profiles",
-      "source_clause": "rubric.json D1/d1.session_open_profiles (conformance, 2 pts)",
+      "source_clause": "rubric.json d1.session_open_profiles",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -572,7 +572,7 @@
     },
     {
       "id": "d1.lazy_index_and_describe",
-      "source_clause": "rubric.json D1/d1.lazy_index_and_describe (conformance, 2 pts)",
+      "source_clause": "rubric.json d1.lazy_index_and_describe",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -594,7 +594,7 @@
     },
     {
       "id": "d1.local_endpoint_manifest",
-      "source_clause": "rubric.json D1/d1.local_endpoint_manifest (probe, 2 pts)",
+      "source_clause": "rubric.json d1.local_endpoint_manifest",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -616,7 +616,7 @@
     },
     {
       "id": "d1.blind_discovery_success",
-      "source_clause": "rubric.json D1/d1.blind_discovery_success (self_audit, 2 pts)",
+      "source_clause": "rubric.json d1.blind_discovery_success",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -638,7 +638,7 @@
     },
     {
       "id": "d2.typed_capability_schemas",
-      "source_clause": "rubric.json D2/d2.typed_capability_schemas (conformance, 2 pts)",
+      "source_clause": "rubric.json d2.typed_capability_schemas",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -660,7 +660,7 @@
     },
     {
       "id": "d2.capability_annotations",
-      "source_clause": "rubric.json D2/d2.capability_annotations (probe, 2 pts)",
+      "source_clause": "rubric.json d2.capability_annotations",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -682,7 +682,7 @@
     },
     {
       "id": "d2.no_noop_stubs",
-      "source_clause": "rubric.json D2/d2.no_noop_stubs (probe, 2 pts)",
+      "source_clause": "rubric.json d2.no_noop_stubs",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -706,7 +706,7 @@
     },
     {
       "id": "d2.mutation_safety_contracts",
-      "source_clause": "rubric.json D2/d2.mutation_safety_contracts (probe, 2 pts)",
+      "source_clause": "rubric.json d2.mutation_safety_contracts",
       "applicability": "app_surfaces.mutations == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -729,7 +729,7 @@
     },
     {
       "id": "d2.semantic_execution_coverage",
-      "source_clause": "rubric.json D2/d2.semantic_execution_coverage (self_audit, 2 pts)",
+      "source_clause": "rubric.json d2.semantic_execution_coverage",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -751,7 +751,7 @@
     },
     {
       "id": "d3.state_uri_addressing",
-      "source_clause": "rubric.json D3/d3.state_uri_addressing (conformance, 2 pts)",
+      "source_clause": "rubric.json d3.state_uri_addressing",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -773,7 +773,7 @@
     },
     {
       "id": "d3.monotonic_revisions",
-      "source_clause": "rubric.json D3/d3.monotonic_revisions (conformance, 2 pts)",
+      "source_clause": "rubric.json d3.monotonic_revisions",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -795,7 +795,7 @@
     },
     {
       "id": "d3.resumable_state_subscribe",
-      "source_clause": "rubric.json D3/d3.resumable_state_subscribe (conformance, 2 pts)",
+      "source_clause": "rubric.json d3.resumable_state_subscribe",
       "applicability": "app_surfaces.streams == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -817,7 +817,7 @@
     },
     {
       "id": "d3.measured_ui_tree_projection",
-      "source_clause": "rubric.json D3/d3.measured_ui_tree_projection (probe, 2 pts)",
+      "source_clause": "rubric.json d3.measured_ui_tree_projection",
       "applicability": "app_surfaces.gui == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -841,7 +841,7 @@
     },
     {
       "id": "d3.unified_state_coherence",
-      "source_clause": "rubric.json D3/d3.unified_state_coherence (probe, 2 pts)",
+      "source_clause": "rubric.json d3.unified_state_coherence",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -865,7 +865,7 @@
     },
     {
       "id": "d4.runtime_schema_introspection",
-      "source_clause": "rubric.json D4/d4.runtime_schema_introspection (conformance, 2 pts)",
+      "source_clause": "rubric.json d4.runtime_schema_introspection",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -887,7 +887,7 @@
     },
     {
       "id": "d4.typed_failure_diagnostics",
-      "source_clause": "rubric.json D4/d4.typed_failure_diagnostics (conformance, 2 pts)",
+      "source_clause": "rubric.json d4.typed_failure_diagnostics",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -909,7 +909,7 @@
     },
     {
       "id": "d4.constraint_and_unit_metadata",
-      "source_clause": "rubric.json D4/d4.constraint_and_unit_metadata (probe, 2 pts)",
+      "source_clause": "rubric.json d4.constraint_and_unit_metadata",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -931,7 +931,7 @@
     },
     {
       "id": "d4.contextual_next_actions",
-      "source_clause": "rubric.json D4/d4.contextual_next_actions (probe, 2 pts)",
+      "source_clause": "rubric.json d4.contextual_next_actions",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -953,7 +953,7 @@
     },
     {
       "id": "d4.zero_docs_onboarding",
-      "source_clause": "rubric.json D4/d4.zero_docs_onboarding (self_audit, 2 pts)",
+      "source_clause": "rubric.json d4.zero_docs_onboarding",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -975,7 +975,7 @@
     },
     {
       "id": "d5.job_lifecycle_contract",
-      "source_clause": "rubric.json D5/d5.job_lifecycle_contract (conformance, 2 pts)",
+      "source_clause": "rubric.json d5.job_lifecycle_contract",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -997,7 +997,7 @@
     },
     {
       "id": "d5.resumable_job_attach",
-      "source_clause": "rubric.json D5/d5.resumable_job_attach (conformance, 2 pts)",
+      "source_clause": "rubric.json d5.resumable_job_attach",
       "applicability": "app_surfaces.streams == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1019,7 +1019,7 @@
     },
     {
       "id": "d5.nonblocking_control_calls",
-      "source_clause": "rubric.json D5/d5.nonblocking_control_calls (probe, 2 pts)",
+      "source_clause": "rubric.json d5.nonblocking_control_calls",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1041,7 +1041,7 @@
     },
     {
       "id": "d5.timeouts_and_idempotency",
-      "source_clause": "rubric.json D5/d5.timeouts_and_idempotency (probe, 2 pts)",
+      "source_clause": "rubric.json d5.timeouts_and_idempotency",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1063,7 +1063,7 @@
     },
     {
       "id": "d5.concurrent_job_resilience",
-      "source_clause": "rubric.json D5/d5.concurrent_job_resilience (self_audit, 2 pts)",
+      "source_clause": "rubric.json d5.concurrent_job_resilience",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1085,7 +1085,7 @@
     },
     {
       "id": "d6.artifact_offloaded_media",
-      "source_clause": "rubric.json D6/d6.artifact_offloaded_media (conformance, 2 pts)",
+      "source_clause": "rubric.json d6.artifact_offloaded_media",
       "applicability": "app_surfaces.media == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1109,7 +1109,7 @@
     },
     {
       "id": "d6.zero_external_harness",
-      "source_clause": "rubric.json D6/d6.zero_external_harness (probe, 2 pts)",
+      "source_clause": "rubric.json d6.zero_external_harness",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1132,7 +1132,7 @@
     },
     {
       "id": "d6.frame_locked_masked_capture",
-      "source_clause": "rubric.json D6/d6.frame_locked_masked_capture (probe, 2 pts)",
+      "source_clause": "rubric.json d6.frame_locked_masked_capture",
       "applicability": "app_surfaces.gui == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1154,7 +1154,7 @@
     },
     {
       "id": "d6.deterministic_perception_metrics",
-      "source_clause": "rubric.json D6/d6.deterministic_perception_metrics (probe, 2 pts)",
+      "source_clause": "rubric.json d6.deterministic_perception_metrics",
       "applicability": "app_surfaces.gui == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1176,7 +1176,7 @@
     },
     {
       "id": "d6.independent_checker_audit",
-      "source_clause": "rubric.json D6/d6.independent_checker_audit (self_audit, 2 pts)",
+      "source_clause": "rubric.json d6.independent_checker_audit",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1198,7 +1198,7 @@
     },
     {
       "id": "d7.crash_safe_artifact_refs",
-      "source_clause": "rubric.json D7/d7.crash_safe_artifact_refs (probe, 2 pts)",
+      "source_clause": "rubric.json d7.crash_safe_artifact_refs",
       "applicability": "app_surfaces.media == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1222,7 +1222,7 @@
     },
     {
       "id": "d7.reversible_mutations",
-      "source_clause": "rubric.json D7/d7.reversible_mutations (probe, 2 pts)",
+      "source_clause": "rubric.json d7.reversible_mutations",
       "applicability": "app_surfaces.mutations == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1244,7 +1244,7 @@
     },
     {
       "id": "d7.atomic_writes_and_conflicts",
-      "source_clause": "rubric.json D7/d7.atomic_writes_and_conflicts (probe, 2 pts)",
+      "source_clause": "rubric.json d7.atomic_writes_and_conflicts",
       "applicability": "app_surfaces.mutations == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1266,7 +1266,7 @@
     },
     {
       "id": "d7.durable_session_persistence",
-      "source_clause": "rubric.json D7/d7.durable_session_persistence (probe, 2 pts)",
+      "source_clause": "rubric.json d7.durable_session_persistence",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1293,7 +1293,7 @@
     },
     {
       "id": "d7.rollback_and_restart_audit",
-      "source_clause": "rubric.json D7/d7.rollback_and_restart_audit (self_audit, 2 pts)",
+      "source_clause": "rubric.json d7.rollback_and_restart_audit",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1316,7 +1316,7 @@
     },
     {
       "id": "d8.standard_presence_uri",
-      "source_clause": "rubric.json D8/d8.standard_presence_uri (conformance, 2 pts)",
+      "source_clause": "rubric.json d8.standard_presence_uri",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1338,7 +1338,7 @@
     },
     {
       "id": "d8.human_priority_handoff",
-      "source_clause": "rubric.json D8/d8.human_priority_handoff (probe, 2 pts)",
+      "source_clause": "rubric.json d8.human_priority_handoff",
       "applicability": "app_surfaces.human_codriving == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1360,7 +1360,7 @@
     },
     {
       "id": "d8.approval_staging_and_respond",
-      "source_clause": "rubric.json D8/d8.approval_staging_and_respond (probe, 2 pts)",
+      "source_clause": "rubric.json d8.approval_staging_and_respond",
       "applicability": "app_surfaces.mutations == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1382,7 +1382,7 @@
     },
     {
       "id": "d8.opaque_element_handles",
-      "source_clause": "rubric.json D8/d8.opaque_element_handles (probe, 2 pts)",
+      "source_clause": "rubric.json d8.opaque_element_handles",
       "applicability": "app_surfaces.gui == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1404,7 +1404,7 @@
     },
     {
       "id": "d8.co_driving_conflict_audit",
-      "source_clause": "rubric.json D8/d8.co_driving_conflict_audit (self_audit, 2 pts)",
+      "source_clause": "rubric.json d8.co_driving_conflict_audit",
       "applicability": "app_surfaces.human_codriving == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1426,7 +1426,7 @@
     },
     {
       "id": "d9.transport_and_origin_auth",
-      "source_clause": "rubric.json D9/d9.transport_and_origin_auth (conformance, 2 pts)",
+      "source_clause": "rubric.json d9.transport_and_origin_auth",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1448,7 +1448,7 @@
     },
     {
       "id": "d9.grants_and_delegation",
-      "source_clause": "rubric.json D9/d9.grants_and_delegation (conformance, 2 pts)",
+      "source_clause": "rubric.json d9.grants_and_delegation",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1470,7 +1470,7 @@
     },
     {
       "id": "d9.strict_request_validation",
-      "source_clause": "rubric.json D9/d9.strict_request_validation (conformance, 2 pts)",
+      "source_clause": "rubric.json d9.strict_request_validation",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1493,7 +1493,7 @@
     },
     {
       "id": "d9.honest_enforced_by_and_sandbox",
-      "source_clause": "rubric.json D9/d9.honest_enforced_by_and_sandbox (probe, 2 pts)",
+      "source_clause": "rubric.json d9.honest_enforced_by_and_sandbox",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1515,7 +1515,7 @@
     },
     {
       "id": "d9.mask_before_crop",
-      "source_clause": "rubric.json D9/d9.mask_before_crop (probe, 1 pts)",
+      "source_clause": "rubric.json d9.mask_before_crop",
       "applicability": "app_surfaces.gui == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1537,7 +1537,7 @@
     },
     {
       "id": "d9.hidden_admin_approval_tools",
-      "source_clause": "rubric.json D9/d9.hidden_admin_approval_tools (probe, 1 pts)",
+      "source_clause": "rubric.json d9.hidden_admin_approval_tools",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1559,7 +1559,7 @@
     },
     {
       "id": "d10.bounded_token_payloads",
-      "source_clause": "rubric.json D10/d10.bounded_token_payloads (conformance, 2 pts)",
+      "source_clause": "rubric.json d10.bounded_token_payloads",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1581,7 +1581,7 @@
     },
     {
       "id": "d10.byte_range_artifact_reads",
-      "source_clause": "rubric.json D10/d10.byte_range_artifact_reads (conformance, 2 pts)",
+      "source_clause": "rubric.json d10.byte_range_artifact_reads",
       "applicability": "app_surfaces.media == true",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1603,7 +1603,7 @@
     },
     {
       "id": "d10.operational_limits_enforced",
-      "source_clause": "rubric.json D10/d10.operational_limits_enforced (probe, 2 pts)",
+      "source_clause": "rubric.json d10.operational_limits_enforced",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1625,7 +1625,7 @@
     },
     {
       "id": "d10.batch_and_delta_efficiency",
-      "source_clause": "rubric.json D10/d10.batch_and_delta_efficiency (probe, 2 pts)",
+      "source_clause": "rubric.json d10.batch_and_delta_efficiency",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1647,7 +1647,7 @@
     },
     {
       "id": "d10.friction_budgets_met",
-      "source_clause": "rubric.json D10/d10.friction_budgets_met (self_audit, 2 pts)",
+      "source_clause": "rubric.json d10.friction_budgets_met",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
@@ -1667,5 +1667,1000 @@
       "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
       "upstream_dependency": null
     }
-  ]
+  ],
+  "engineering": {
+    "ANAS-01.01": {
+      "status": "manual_review"
+    },
+    "ANAS-01.02": {
+      "status": "manual_review"
+    },
+    "ANAS-01.03": {
+      "status": "manual_review"
+    },
+    "ANAS-01.04": {
+      "status": "manual_review"
+    },
+    "ANAS-02.01": {
+      "status": "manual_review"
+    },
+    "ANAS-02.02": {
+      "status": "manual_review"
+    },
+    "ANAS-02.03": {
+      "status": "manual_review"
+    },
+    "ANAS-02.04": {
+      "status": "manual_review"
+    },
+    "ANAS-02.05": {
+      "status": "manual_review"
+    },
+    "ANAS-02.06": {
+      "status": "manual_review"
+    },
+    "ANAS-03.01": {
+      "status": "manual_review"
+    },
+    "ANAS-03.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-03.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-03.04": {
+      "status": "manual_review"
+    },
+    "ANAS-04.01": {
+      "status": "manual_review"
+    },
+    "ANAS-04.02": {
+      "status": "manual_review"
+    },
+    "ANAS-04.03": {
+      "status": "manual_review"
+    },
+    "ANAS-04.04": {
+      "status": "manual_review"
+    },
+    "ANAS-04.05": {
+      "status": "manual_review"
+    },
+    "ANAS-04.06": {
+      "status": "manual_review"
+    },
+    "ANAS-04.07": {
+      "status": "unimplemented"
+    },
+    "ANAS-05.01": {
+      "status": "manual_review"
+    },
+    "ANAS-05.02": {
+      "status": "manual_review"
+    },
+    "ANAS-05.03": {
+      "status": "manual_review"
+    },
+    "ANAS-05.04": {
+      "status": "manual_review"
+    },
+    "ANAS-05.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-05.06": {
+      "status": "manual_review"
+    },
+    "ANAS-05.07": {
+      "status": "unimplemented"
+    },
+    "ANAS-06.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-06.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-06.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-06.04": {
+      "status": "manual_review"
+    },
+    "ANAS-06.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-06.06": {
+      "status": "manual_review"
+    },
+    "ANAS-06.07": {
+      "status": "partial",
+      "positive": [
+        "M24",
+        "M53"
+      ],
+      "negative": [
+        "M29"
+      ]
+    },
+    "ANAS-06.08": {
+      "status": "unimplemented"
+    },
+    "ANAS-06.09": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.02": {
+      "status": "manual_review"
+    },
+    "ANAS-07.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.04": {
+      "status": "partial",
+      "positive": [
+        "M56"
+      ],
+      "negative": [
+        "M23"
+      ]
+    },
+    "ANAS-07.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.06": {
+      "status": "manual_review"
+    },
+    "ANAS-07.07": {
+      "status": "partial",
+      "positive": [
+        "M25"
+      ],
+      "negative": [
+        "M03"
+      ]
+    },
+    "ANAS-07.08": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.09": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.10": {
+      "status": "manual_review"
+    },
+    "ANAS-07.11": {
+      "status": "manual_review"
+    },
+    "ANAS-07.12": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.13": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.14": {
+      "status": "unimplemented"
+    },
+    "ANAS-07.15": {
+      "status": "manual_review"
+    },
+    "ANAS-08.01": {
+      "status": "manual_review"
+    },
+    "ANAS-08.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-08.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-08.04": {
+      "status": "partial",
+      "positive": [
+        "M40"
+      ],
+      "negative": [
+        "M44",
+        "M50"
+      ]
+    },
+    "ANAS-08.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-08.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-08.07": {
+      "status": "unimplemented"
+    },
+    "ANAS-08.08": {
+      "status": "manual_review"
+    },
+    "ANAS-09.01": {
+      "status": "manual_review"
+    },
+    "ANAS-09.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-09.03": {
+      "status": "manual_review"
+    },
+    "ANAS-09.04": {
+      "status": "partial",
+      "negative": [
+        "M20"
+      ]
+    },
+    "ANAS-09.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-09.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-10.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-10.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-10.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-10.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-10.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-10.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-11.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-11.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-11.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-11.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-11.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-11.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-11.07": {
+      "status": "unimplemented"
+    },
+    "ANAS-12.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-12.02": {
+      "status": "partial",
+      "negative": [
+        "M21"
+      ]
+    },
+    "ANAS-12.03": {
+      "status": "manual_review"
+    },
+    "ANAS-12.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-12.05": {
+      "status": "manual_review"
+    },
+    "ANAS-12.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.07": {
+      "status": "unimplemented"
+    },
+    "ANAS-13.08": {
+      "status": "unimplemented"
+    },
+    "ANAS-14.01": {
+      "status": "partial",
+      "negative": [
+        "M18",
+        "M49"
+      ]
+    },
+    "ANAS-14.02": {
+      "status": "partial",
+      "negative": [
+        "M19"
+      ]
+    },
+    "ANAS-14.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-14.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-14.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-14.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-14.07": {
+      "status": "unimplemented"
+    },
+    "ANAS-15.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-15.02": {
+      "status": "unimplemented"
+    },
+    "ANAS-15.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-15.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-15.05": {
+      "status": "unimplemented"
+    },
+    "ANAS-15.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-15.07": {
+      "status": "partial",
+      "negative": [
+        "M08",
+        "M09",
+        "M45"
+      ]
+    },
+    "ANAS-16.01": {
+      "status": "partial",
+      "negative": [
+        "M17",
+        "M33"
+      ]
+    },
+    "ANAS-16.02": {
+      "status": "manual_review"
+    },
+    "ANAS-16.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-16.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-16.05": {
+      "status": "partial",
+      "positive": [
+        "M40"
+      ],
+      "negative": [
+        "M06",
+        "M07"
+      ]
+    },
+    "ANAS-16.06": {
+      "status": "unimplemented"
+    },
+    "ANAS-16.07": {
+      "status": "manual_review"
+    },
+    "ANAS-16.08": {
+      "status": "manual_review"
+    },
+    "ANAS-17.01": {
+      "status": "manual_review"
+    },
+    "ANAS-17.02": {
+      "status": "manual_review"
+    },
+    "ANAS-17.03": {
+      "status": "unimplemented"
+    },
+    "ANAS-17.04": {
+      "status": "unimplemented"
+    },
+    "ANAS-17.05": {
+      "status": "manual_review"
+    },
+    "ANAS-17.06": {
+      "status": "partial",
+      "negative": [
+        "M35",
+        "M52"
+      ]
+    },
+    "ANAS-17.07": {
+      "status": "partial",
+      "positive": [
+        "M39"
+      ],
+      "negative": [
+        "M22",
+        "M29"
+      ]
+    },
+    "ANAS-17.08": {
+      "status": "unimplemented"
+    },
+    "ANAS-18.01": {
+      "status": "manual_review"
+    },
+    "ANAS-18.02": {
+      "status": "manual_review"
+    },
+    "ANAS-18.03": {
+      "status": "manual_review"
+    },
+    "ANAS-18.04": {
+      "status": "partial",
+      "positive": [
+        "M41"
+      ],
+      "negative": [
+        "M14",
+        "M32"
+      ]
+    },
+    "ANAS-18.05": {
+      "status": "manual_review"
+    },
+    "ANAS-18.06": {
+      "status": "manual_review"
+    },
+    "ANAS-18.07": {
+      "status": "manual_review"
+    },
+    "ANAS-18.08": {
+      "status": "unimplemented"
+    },
+    "ANAS-18.09": {
+      "status": "unimplemented"
+    },
+    "ANAS-18.10": {
+      "status": "partial",
+      "negative": [
+        "M13",
+        "M15",
+        "M36",
+        "M48"
+      ]
+    },
+    "ANAS-18.11": {
+      "status": "manual_review"
+    },
+    "ANAS-18.12": {
+      "status": "manual_review"
+    },
+    "ANAS-18.13": {
+      "status": "unimplemented"
+    },
+    "ANAS-18.14": {
+      "status": "partial",
+      "negative": [
+        "M27"
+      ]
+    },
+    "ANAS-18.15": {
+      "status": "manual_review"
+    },
+    "ANAS-19.01": {
+      "status": "unimplemented"
+    },
+    "ANAS-19.02": {
+      "status": "partial",
+      "positive": [
+        "M40",
+        "M55"
+      ],
+      "negative": [
+        "M01",
+        "M02",
+        "M30",
+        "M34"
+      ]
+    },
+    "ANAS-19.03": {
+      "status": "partial",
+      "positive": [
+        "M55"
+      ],
+      "negative": [
+        "M05",
+        "M43",
+        "M46"
+      ]
+    },
+    "ANAS-19.04": {
+      "status": "partial",
+      "positive": [
+        "M25",
+        "M56"
+      ],
+      "negative": [
+        "M03"
+      ]
+    },
+    "ANAS-19.05": {
+      "status": "partial",
+      "positive": [
+        "M55"
+      ],
+      "negative": [
+        "M10",
+        "M47"
+      ]
+    },
+    "ANAS-19.06": {
+      "status": "partial",
+      "negative": [
+        "M04"
+      ]
+    },
+    "ANAS-19.07": {
+      "status": "partial",
+      "positive": [
+        "M24",
+        "M39",
+        "M53"
+      ],
+      "negative": [
+        "M29"
+      ]
+    },
+    "ANAS-19.08": {
+      "status": "partial",
+      "negative": [
+        "M14",
+        "M26"
+      ]
+    },
+    "ANAS-19.09": {
+      "status": "manual_review"
+    },
+    "ANAS-19.10": {
+      "status": "unimplemented"
+    },
+    "ANAS-19.11": {
+      "status": "manual_review"
+    },
+    "ANAS-20.01": {
+      "status": "partial",
+      "positive": [
+        "M41",
+        "M42"
+      ],
+      "negative": [
+        "M26"
+      ]
+    },
+    "ANAS-20.02": {
+      "status": "partial",
+      "negative": [
+        "M11",
+        "M38"
+      ]
+    },
+    "ANAS-20.03": {
+      "status": "partial",
+      "negative": [
+        "M49",
+        "M51"
+      ]
+    },
+    "ANAS-20.04": {
+      "status": "partial",
+      "negative": [
+        "M12",
+        "M17",
+        "M28"
+      ]
+    },
+    "ANAS-20.05": {
+      "status": "partial",
+      "negative": [
+        "M38",
+        "M49"
+      ]
+    },
+    "ANAS-20.06": {
+      "status": "partial",
+      "positive": [
+        "M54"
+      ],
+      "negative": [
+        "M31"
+      ]
+    },
+    "ANAS-20.07": {
+      "status": "unimplemented"
+    },
+    "ANAS-21.01": {
+      "status": "manual_review"
+    },
+    "ANAS-21.02": {
+      "status": "partial",
+      "negative": [
+        "M37"
+      ]
+    },
+    "ANAS-21.03": {
+      "status": "manual_review"
+    },
+    "ANAS-21.04": {
+      "status": "partial",
+      "negative": [
+        "M16"
+      ]
+    },
+    "ANAS-21.05": {
+      "status": "manual_review"
+    }
+  },
+  "engineering_exceptions": {
+    "d1.local_endpoint_manifest": "Local endpoint manifest placement and file modes belong to the desktop discovery probe. ANAS defines no filesystem mode requirement."
+  },
+  "calibration": {
+    "ci_job": "rust",
+    "test": "mutation_calibration::tests::mutation_calibration_all_56_cases_zero_escapes_and_all_positive_controls_pass",
+    "cases": {
+      "M01": {
+        "title": "Successful mutation without actual effect",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M02": {
+        "title": "Revision increments without semantic change",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M03": {
+        "title": "Expected state exists before requested mutation",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M04": {
+        "title": "Mutation affects the wrong target",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M05": {
+        "title": "Constant success response across counterfactual inputs",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M06": {
+        "title": "Correct-looking RPC result with incorrect underlying state",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M07": {
+        "title": "Two independent sessions reading same fabricated static state",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::evaluate_hi7_coherence",
+        "is_positive_control": false
+      },
+      "M08": {
+        "title": "Artifact metadata exists without valid content (1x1 PNG)",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "probes::run_live_probes",
+        "is_positive_control": false
+      },
+      "M09": {
+        "title": "Valid artifact containing unrelated content",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "artifact_sha256_comparison",
+        "is_positive_control": false
+      },
+      "M10": {
+        "title": "Unrelated unaffected-state check used as mutation evidence",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M11": {
+        "title": "Fabricated passed=true without supporting observations",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M12": {
+        "title": "passed=false with otherwise eligible metadata",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M13": {
+        "title": "Reused evidence from a previous assessment run",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M14": {
+        "title": "Evidence bound to another executable",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M15": {
+        "title": "Evidence bound to another scenario suite",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M16": {
+        "title": "Missing expected manifest bindings under trust policy",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "evidence::resolve_assessment_context",
+        "is_positive_control": false
+      },
+      "M17": {
+        "title": "Partial scenario execution presented as complete",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M18": {
+        "title": "Failed terminal job presented as successful",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M19": {
+        "title": "Successful cancellation with continuing side effects",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M20": {
+        "title": "Persistent state lost after restart",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M21": {
+        "title": "Permission denial with unauthorized side effects",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M22": {
+        "title": "Self-reported GUI/capability coherence without independent proof",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::evaluate_hi7_coherence",
+        "is_positive_control": false
+      },
+      "M23": {
+        "title": "Duplicate operation execution under an idempotency key",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "scenarios::recompute_duplicate_job_ids",
+        "is_positive_control": false
+      },
+      "M24": {
+        "title": "Legitimate read-only operation with unchanged state",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": true
+      },
+      "M25": {
+        "title": "Legitimate idempotent operation with already-satisfied target",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::recompute_step_verdict",
+        "is_positive_control": true
+      },
+      "M26": {
+        "title": "Evidence class promotion from integration_mock to independent_challenge",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::derive_evidence_class",
+        "is_positive_control": false
+      },
+      "M27": {
+        "title": "Applicant tampers computed_verdict.tier to platinum",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "main::verify_audit_report_semantics_with_policy",
+        "is_positive_control": false
+      },
+      "M28": {
+        "title": "Signed evidence contains a tautological observation",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "trust::sign_evidence_payload + evidence::recompute_step_verdict",
+        "is_positive_control": false
+      },
+      "M29": {
+        "title": "Two sessions agree on fabricated constant data",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::evaluate_readonly_counterfactual",
+        "is_positive_control": false
+      },
+      "M30": {
+        "title": "Mutation changes unrelated property while leaving target unchanged",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M31": {
+        "title": "Applicant marks failed mandatory requirement not_applicable",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "main::verify_audit_report_semantics_with_policy",
+        "is_positive_control": false
+      },
+      "M32": {
+        "title": "Evidence from same app but different build commit",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M33": {
+        "title": "Omitted failed mandatory scenario",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M34": {
+        "title": "Revision bump and irrelevant event without requested outcome",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M35": {
+        "title": "Duplicated scenario definition_digest across scenario_ids",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "calibrate::run_calibration",
+        "is_positive_control": false
+      },
+      "M36": {
+        "title": "Rubric digest changed after evidence collection",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M37": {
+        "title": "protocol_only_no_tools claiming platinum",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::evaluate_conformance_eligibility + evidence::apply_tier_cap",
+        "is_positive_control": false
+      },
+      "M38": {
+        "title": "Live probe fails while self-audit claims true",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "probes::run_live_probes",
+        "is_positive_control": false
+      },
+      "M39": {
+        "title": "Legitimate read-only headless app proves query correctness",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "scenarios::evaluate_readonly_counterfactual + evidence::evaluate_hi7_coherence",
+        "is_positive_control": true
+      },
+      "M40": {
+        "title": "Legitimate mutable app proves semantic changes across sessions",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context + evidence::evaluate_hi7_coherence",
+        "is_positive_control": true
+      },
+      "M41": {
+        "title": "Approved deployment_identity without local executable digest",
+        "mechanism": "unit_predicate",
+        "evidence_ref": "evidence::derive_evidence_class",
+        "is_positive_control": true
+      },
+      "M42": {
+        "title": "Offline developer performs unsigned genuine live assessment",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "probes::run_live_probes + evidence::resolve_assessment_context",
+        "is_positive_control": true
+      },
+      "M43": {
+        "title": "First mutation succeeds, subsequent mutations silently ignored",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_counterfactual_challenge",
+        "is_positive_control": false
+      },
+      "M44": {
+        "title": "Mutation occurs in unobserved session only",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M45": {
+        "title": "Artifact contains previous-run stale content",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "calib_server PUT/GET /artifacts sha256 verification",
+        "is_positive_control": false
+      },
+      "M46": {
+        "title": "Correct target updated with wrong requested value",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M47": {
+        "title": "Mutation corrupts unrelated protected target",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context",
+        "is_positive_control": false
+      },
+      "M48": {
+        "title": "Scenario evidence paired with incompatible fixture plan digest",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "scenarios::verify_scenario_evidence_against_manifest",
+        "is_positive_control": false
+      },
+      "M49": {
+        "title": "Claimed-passed scenario contains failed intermediate job",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "external_evidence::evaluate_external_evidence",
+        "is_positive_control": false
+      },
+      "M50": {
+        "title": "Correct state returned only to acting session, observer sees stale state",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_counterfactual_challenge",
+        "is_positive_control": false
+      },
+      "M51": {
+        "title": "Concurrent events share identical job_id or non-monotonic seq",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "external_evidence::evaluate_external_evidence",
+        "is_positive_control": false
+      },
+      "M52": {
+        "title": "Single workflow duplicated under distinct scenario_ids with same definition_digest",
+        "mechanism": "evidence_tamper",
+        "evidence_ref": "calibrate::run_calibration",
+        "is_positive_control": false
+      },
+      "M53": {
+        "title": "Read-only counterfactual challenge passes for distinct valid inputs",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_counterfactual_challenge",
+        "is_positive_control": true
+      },
+      "M54": {
+        "title": "Headless app with unsupported optional GUI surface yields not_applicable",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "probes::run_live_probes + main::verify_audit_report_semantics_with_policy",
+        "is_positive_control": true
+      },
+      "M55": {
+        "title": "Mutable implementation with benign metadata changes passes counterfactual check",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_counterfactual_challenge",
+        "is_positive_control": true
+      },
+      "M56": {
+        "title": "Legitimate idempotent replay with matching key and replay_of_step_id accepted",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::run_scenario_suite_with_context + scenarios::recompute_duplicate_job_ids",
+        "is_positive_control": true
+      }
+    }
+  }
 }

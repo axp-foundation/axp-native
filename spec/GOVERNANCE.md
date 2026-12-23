@@ -1,5 +1,7 @@
 # AXP Native Certification & Standards Governance
 
+See [authority and conflict resolution](anas/AUTHORITY.md) for the relationship with [ANAS](anas/ANAS.md), the rubric, scoring, governance and optional Coverage.
+
 **Status:** Pre-1.0 Draft · Applies to `axp-native` certification, verification, and future examination boundaries.
 
 ---

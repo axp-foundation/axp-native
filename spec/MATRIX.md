@@ -1,6 +1,12 @@
 # AXP Native Specification-to-Implementation Matrix
 
-Tracks every normative requirement across `PLATINUM.md`, `ANAS.md`, `COVERAGE.md`, and `SCORING.md` against actual code in `axp-assess`, `axp-coverage`, `axp-coverage-codegraph`, schemas, rubric, and CI.
+## How to trace a requirement
+
+1. Find the rule in the [current ANAS draft](anas/RULES.md). Its [registry entry](anas/requirements.json) lists the related checks and invariants.
+2. Look up the rule ID under `engineering` in the [ledger](ledger.json). Its status describes how much of that rule the assessor can verify. Follow the positive and negative case IDs into `calibration.cases` to see what each test exercises.
+3. Look up a check or invariant under `rows` for its implementation, regression tests, evidence and CI job. Passing a related check alone cannot prove the entire engineering rule.
+
+The Rust CI job runs `axp-assess calibrate-mutations`. A partial result may cover only a predicate or a tampered record. Manual review requires an engineering decision. Unimplemented means the map credits no automation.
 
 Status legend:
 - **Implemented:** Enforced in code with automated regression tests.
@@ -14,14 +20,7 @@ Status legend:
 
 | Requirement | Implementation Site | Regression Test(s) | Status |
 | --- | --- | --- | --- |
-| `HI-1` (`axp_conformance_pass`) | `crates/axp-assess/src/probes.rs` (`opts.conformance_passed`) | CLI flag attestation | **Partial** (not executed directly by `axp-assess`) |
-| `HI-2` (`ci_conformance_wired`) | `crates/axp-assess/src/probes.rs` (`verify_ci_conformance_workflow` via `--repo`) | `ci_workflow_verifier_detects_blocking_and_non_blocking_conformance` | **Partial** (static YAML scan; no live GitHub API check) |
-| `HI-3` (`zero_external_harness`) | `crates/axp-assess/src/probes.rs` (`external_harness_used`) | `probes.rs` | **Partial** (self-audit flag; no CI dependency graph audit) |
-| `HI-4` (`pure_axp_gui_ux_audit`) | `crates/axp-assess/src/probes.rs` (`inspect_ui_tree_bounds`: all-zero + identical fixed boxes) | Defective servers #6, #7 | **Partial** (detects 2 fabrication patterns; no active resize/scroll delta yet) |
-| `HI-5` (`no_inline_base64_media`) | `crates/axp-assess/src/probes.rs` (`count_inline_base64`, `/artifacts` PUT/GET/Range/403, `validate_artifact_content`) | `inline_base64_detector_*`, `artifact_content_validator_*`, Defective server #5 | **Implemented** |
-| `HI-6` (`no_noop_stubs`) | `crates/axp-assess/src/probes.rs` (`run_capability_to_terminal` + `job.status` polling, `execution_traces` 100% coverage, `read_only` invariance) | `no_stubs_verification_*`, Defective servers #1, #2, #9, #10 | **Partial** (live probes cover zero-arg caps; parameterized caps rely on `execution_traces`) |
-| `HI-7` (`unified_state_coherence`) | `crates/axp-assess/src/probes.rs` (2-session revision + full JSON content comparison + cross-session artifact PUT→GET + `coherence_trace`) | Defective servers #8, #11, #12 | **Partial** (cross-session state+artifact live; GUI-to-backend drift still requires `coherence_trace`) |
-| `HI-8` (`blind_agent_self_audit_pass`) | `crates/axp-assess/src/probes.rs` + `main.rs` (`verify_audit_report_semantics`) | `verify_audit_report_semantics_*` | **Implemented** (friction budgets + recomputation) |
+| HI-1 through HI-8 | [Current component and regression records](ledger.json) | See invariant IDs and [Platinum §2](v1.0/PLATINUM.md#2-eight-must-pass-rules-automatic-failure) | Assessor status per row. Black-box findings cannot establish source architecture. |
 | Full capability enumeration | `crates/axp-assess/src/probes.rs` (unbounded `axp.describe` loop) | `no_stubs_verification_*` | **Implemented** |
 | 4-state probe outcomes (`pass`/`fail`/`unverified`/`not_applicable`) | `spec/v1.0/rubric.json`, `spec/schemas/audit-report.schema.json`, `probes.rs` (`ProbeOutcome`) | Defective servers #1, #9 | **Implemented** |
 | Authoritative rubric verdict recomputation | `crates/axp-assess/src/main.rs` (`verify_audit_report_semantics` against embedded `RUBRIC_JSON`) | `verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict` | **Implemented** |
@@ -57,6 +56,6 @@ Status legend:
 | Requirement | Implementation Site | Regression Test / CLI | Status |
 | --- | --- | --- | --- |
 | Single evidence eligibility authority | `crates/axp-assess/src/evidence.rs` | `axp-assess` unit suite | **Implemented** |
-| 42-case mutation calibration | `crates/axp-assess/src/mutation_calibration.rs` | `axp-assess calibrate-mutations` | **Implemented** |
+| 56-case mutation calibration | `crates/axp-assess/src/mutation_calibration.rs` | `axp-assess calibrate-mutations` | **Implemented** |
 | 18-field evidence-tamper suite | `crates/axp-assess/src/tamper_tests.rs` | `axp-assess` unit suite | **Implemented** |
 | Machine-verifiable `scoring_trace` explanation | `crates/axp-assess/src/main.rs` | `axp-assess explain` | **Implemented** |

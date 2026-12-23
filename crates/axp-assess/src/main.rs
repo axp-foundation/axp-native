@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod anas;
 mod calibrate;
 #[cfg(test)]
 mod closure_tests;
@@ -333,7 +334,7 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Run the 42-case assessor mutation calibration suite (36 defective mutants + 6 positive controls).
+    /// Run the 56-case assessor mutation calibration suite (46 defects and 10 positive controls).
     CalibrateMutations {
         /// Optional path to write the JSON `MutationCalibrationReport`.
         #[arg(short, long)]
@@ -341,8 +342,11 @@ enum Commands {
     },
     /// Explain why each check (or one specific check) passed, failed, was unverified, or was excluded.
     Explain {
-        /// Path to an `audit-report.json`.
+        /// Report path, ANAS chapter or child, AF failure, HI invariant, rubric ID or surface:NAME.
         report: PathBuf,
+        /// Print JSON instead of formatted text.
+        #[arg(long)]
+        json: bool,
         /// Optional specific rubric check ID (e.g. `d7.reversible_mutations`).
         #[arg(long)]
         check: Option<String>,
@@ -870,27 +874,77 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(1))
             }
         }
-        Commands::Explain { report, check } => {
+        Commands::Explain {
+            report,
+            check,
+            json,
+        } => {
+            if !report.exists()
+                && let Some(query) = report.to_str().filter(|s| anas::is_query(s))
+            {
+                if check.is_some() {
+                    return Err("--check requires a report".into());
+                }
+                anas::display(&anas::lookup(query)?, json);
+                return Ok(ExitCode::SUCCESS);
+            }
             let raw = fs::read_to_string(&report)
                 .map_err(|e| format!("read {}: {e}", report.display()))?;
             let parsed: Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("parse {}: {e}", report.display()))?;
             let sem_errors = verify_audit_report_semantics_with_policy(&parsed, None, 0);
-            if !sem_errors.is_empty() {
-                println!(
-                    "INTEGRITY WARNINGS ({} unsupported or contradictory claims):",
-                    sem_errors.len()
-                );
-                for err in &sem_errors {
-                    println!("  - {err}");
-                }
+            let related = check.as_deref().and_then(|id| anas::lookup(id).ok());
+            let invariant = anas::invariant(&parsed, check.as_deref())?;
+            let rendered = if let Some(item) = &invariant {
+                format!(
+                    "{}\n  Expected  {}\n  Observed  {}\n  Evidence  {}\n  {}\n",
+                    item["requirement_id"],
+                    item["expected"],
+                    item["observed"],
+                    item["evidence_ref"],
+                    item["consequence"]
+                )
             } else {
+                evidence::render_check_explanation(&parsed, check.as_deref())?
+            };
+            if json {
+                let trace: Vec<_> = parsed["scoring_trace"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| {
+                        check
+                            .as_ref()
+                            .is_none_or(|id| entry["requirement_id"] == id.as_str())
+                    })
+                    .collect();
                 println!(
-                    "INTEGRITY: VALID (scoring trace matches authoritative rubric and evidence)"
+                    "{}",
+                    serde_json::json!({
+                        "integrity_errors":sem_errors,"subject":parsed["app"],
+                        "scoring_trace":trace,"explanation":rendered,"guidance":related,
+                        "verdict":parsed["computed_verdict"],"invariant":invariant
+                    })
                 );
+            } else {
+                if !sem_errors.is_empty() {
+                    println!(
+                        "INTEGRITY WARNINGS ({} unsupported or contradictory claims):",
+                        sem_errors.len()
+                    );
+                    for err in &sem_errors {
+                        println!("  - {err}");
+                    }
+                } else {
+                    println!(
+                        "INTEGRITY: VALID (scoring trace matches authoritative rubric and evidence)"
+                    );
+                }
+                print!("{rendered}");
+                if let Some(result) = related {
+                    anas::display(&result, false);
+                }
             }
-            let rendered = evidence::render_check_explanation(&parsed, check.as_deref())?;
-            print!("{rendered}");
             if sem_errors.is_empty() {
                 Ok(ExitCode::SUCCESS)
             } else {

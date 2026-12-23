@@ -1,0 +1,347 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "status": {
+      "const": "draft"
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^ANAS-\\d{2}\\.\\d{2}$"
+          },
+          "parent": {
+            "type": "string",
+            "pattern": "^ANAS-[0-9]{2}$"
+          },
+          "category": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "title": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "strength": {
+            "enum": [
+              "mandatory",
+              "conditional_mandatory",
+              "recommendation",
+              "optional"
+            ]
+          },
+          "applicability": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "surface": {
+            "enum": [
+              "all",
+              "gui",
+              "human_codriving",
+              "streams",
+              "media",
+              "mutations"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "source": {
+            "type": "string",
+            "pattern": "^spec/anas/RULES\\.md#anas-\\d\\d\\.\\d\\d$"
+          },
+          "remediation": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "remediation_ref": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "verification": {
+            "enum": [
+              "review",
+              "policy",
+              "source",
+              "live",
+              "challenge",
+              "artifact",
+              "external",
+              "evidence",
+              "provenance"
+            ]
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "manual_review",
+                "static_analysis",
+                "repository_policy",
+                "runtime_probe",
+                "independent_challenge",
+                "artifact_inspection",
+                "evidence_verification",
+                "provenance_verification"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "enforcement": {
+            "enum": [
+              "manual_review",
+              "static_analysis",
+              "repository_policy",
+              "runtime_probe",
+              "independent_challenge",
+              "artifact_inspection",
+              "evidence_verification",
+              "provenance_verification",
+              "combined"
+            ]
+          },
+          "evidence_classes": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "unit_test",
+                "integration_mock",
+                "live_production",
+                "independent_challenge"
+              ]
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "assurance_levels": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "E0",
+                "E1",
+                "E2",
+                "E3"
+              ]
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "invariants": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^HI-[1-8]$"
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^d\\d+\\.[a-z0-9_]+$"
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "coverage": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^C[3456]$"
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "failures": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^AF-\\d{3}$"
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "required_evidence": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "insufficient_evidence": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "id",
+          "parent",
+          "category",
+          "title",
+          "strength",
+          "applicability",
+          "surface",
+          "summary",
+          "source",
+          "remediation",
+          "remediation_ref",
+          "verification",
+          "methods",
+          "enforcement",
+          "evidence_classes",
+          "assurance_levels",
+          "invariants",
+          "checks",
+          "coverage",
+          "failures",
+          "required_evidence",
+          "insufficient_evidence"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^AF-\\d{3}$"
+          },
+          "symptom": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^ANAS-\\d{2}\\.\\d{2}$"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "possible_cause": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "remediation": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "evidence": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "source": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "id",
+          "symptom",
+          "requirements",
+          "possible_cause",
+          "challenge",
+          "remediation",
+          "evidence",
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "exceptions": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "implementation": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^ANAS-\\d{2}\\.\\d{2}$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "enum": [
+                  "partial"
+                ]
+              },
+              "positive": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^M[0-9]+$"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "negative": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^M[0-9]+$"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "status",
+              "negative"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "enum": [
+                  "unimplemented",
+                  "manual_review"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "status",
+    "requirements",
+    "failures",
+    "exceptions",
+    "implementation"
+  ],
+  "additionalProperties": false
+}

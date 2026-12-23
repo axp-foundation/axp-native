@@ -1,5 +1,7 @@
 # AXP Native 1.0: Platinum Standard
 
+See [authority and conflict resolution](../anas/AUTHORITY.md) for the relationship with [ANAS](../anas/ANAS.md), the rubric, scoring, governance and optional Coverage.
+
 Built for humans. Ready for agents.
 
 - **Wire protocol version:** AXP `1.0.0` (stable `1.0` profiles: `axp.core`, `axp.execution`, `axp.state`, `axp.artifact`)
