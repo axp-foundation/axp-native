@@ -612,7 +612,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         if nl.contains("undo") || nl.contains("redo") {
             has_undo_cap = true;
         }
-        if let Some(desc) = entry.get("description").and_then(Value::as_str)
+        if let Some(desc) = entry
+            .get("description")
+            .or_else(|| entry.get("desc"))
+            .and_then(Value::as_str)
             && (10..=120).contains(&desc.len())
             && !desc.contains('\n')
         {
