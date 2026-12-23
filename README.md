@@ -43,7 +43,7 @@ An app earns the highest tier whose minimum score, area floors, and required rul
 - [`spec/coverage/COVERAGE.md`](./spec/coverage/COVERAGE.md): Optional AXP Coverage 1.0 specification (independent of certification)
 - [`spec/coverage/coverage-report.schema.json`](./spec/coverage/coverage-report.schema.json): JSON schema for AXP Coverage reports
 - [`spec/coverage/exposure-policy.schema.json`](./spec/coverage/exposure-policy.schema.json): JSON schema for compact `[coverage]` exposure policies in `axp.toml`
-- [`spec/anas/ANAS.md`](./spec/anas/ANAS.md): AXP Native Application Standard (ANAS) — implementation standard for designing, building, verifying, and migrating real AXP Native applications (complements Platinum and Coverage; confers no badge)
+- [`spec/anas/ANAS.md`](./spec/anas/ANAS.md): **AXP Native Application Standard (ANAS)** — **mandatory** implementation standard for developers and AI coding agents designing, building, verifying, and migrating real AXP Native applications (`axp.toml`, counterfactuals, evidence classes, anti-tautology rules; confers no badge)
 - [`spec/scoring/SCORING.md`](./spec/scoring/SCORING.md): AXP Native Scoring Specification (draft) — multilayer geometric-mean, Wilson reliability, Evidence Assurance Levels (`E0`–`E3`), and calibration protocol
 - [`spec/MATRIX.md`](./spec/MATRIX.md): Specification-to-implementation matrix tracking status across `axp-assess`, `axp-coverage`, schemas, rubric, and CI
 - [`spec/ledger.json`](./spec/ledger.json): Machine-checked obligation-level ledger validated in CI (`axp-assess check-ledger`)

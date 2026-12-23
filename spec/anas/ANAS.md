@@ -1,7 +1,7 @@
 # AXP Native Application Standard (ANAS)
 
-**Implementation guide · Draft 0.1.0 · 23 December 2026**  
-Applies to applications targeting Agent Execution Protocol (AXP) 1.0.0 and AXP Native 1.0. Proposed for review. This draft confers no certification.
+**Mandatory Implementation Standard · Draft 0.2.0 · 23 December 2026**  
+Applies to all applications, developers, maintainers, and AI coding agents targeting Agent Execution Protocol (AXP) 1.0.0 and AXP Native 1.0. Compliance with ANAS is mandatory for AXP Native engineering; this standard confers no certification badge on its own.
 
 > When an agent opens a tab, the browser must be able to navigate it. When a person closes that tab, the agent must see it disappear. When either saves the page, the other must be able to open the result.
 
@@ -29,7 +29,7 @@ This is the basic design test for an AXP Native application. A person and an age
 
 ## 1. Scope and authority
 
-ANAS guides application developers, maintainers, coding agents and reviewers from feature design through release. It applies to a new product, an existing application adopting AXP, or a provider backed by another service. It is language and framework independent.
+ANAS is the **mandatory engineering standard** governing application developers, maintainers, coding agents, and reviewers from feature design through release. Every repository building an AXP Native application MUST adopt ANAS in its developer and coding-agent instructions (`AGENTS.md` / `CONTRIBUTING.md`) and enforce its pull-request and CI gates. It applies to a new product, an existing application adopting AXP, or a provider backed by another service, independent of language or framework.
 
 | Document | Decision it owns |
 | --- | --- |
@@ -277,6 +277,27 @@ Independent outcome verification is permitted and required where state must be c
 
 Read-only authority derives solely from the authoritative `axp.describe` contract (`annotations.read_only == true`) or an explicit `dry_run: true` invocation—never from caller-supplied variant labels.
 
+### 11.4 Counterfactual and anti-tautology verification
+
+**ANAS-19.** Every mutable and read-only workflow MUST be verified with counterfactual challenges that vary controlled, per-run seeded inputs against independently expected outcomes (`axp-assess run-counterfactual`):
+
+- **Mutable operations:** Demonstrate at least `A → B` (fresh transition), `B → C` (distinct input produces distinct semantic state), and `C → C` (legitimate already-satisfied control), plus unaffected controls and wrong-target rejection. A revision bump without semantic change MUST fail.
+- **Read-only operations:** Demonstrate at least two distinguishable controlled inputs or fixture states producing distinct independently expected results while leaving state unchanged. Hardcoded constant responses or unconditionally empty projections (such as advertising a state URI that always returns `"entries": []`) MUST fail.
+- **No tautological tests or mock acceptance:** Fault-injection tests MUST inject defective doubles into the real system path—never pass hardcoded literals or tuples to local helper predicates. Acceptance tests claiming production behaviour MUST execute the real compiled application binary under production grant enforcement (never an in-process mock adapter, synthetic gradient stub, or `--unsafe-disable-grants`).
+
+### 11.5 Evidence classes and raw-observation boundaries
+
+**ANAS-20.** Every verification artifact MUST be classified into one of four orthogonal evidence classes, derived from execution provenance and launch context (never self-declared by editing JSON), and kept separate from `E0`–`E3` assurance levels:
+
+| Evidence class | Scope | Certification behavioural credit |
+| --- | --- | --- |
+| `unit_test` | Local unit or helper tests | None (`0` points) |
+| `integration_mock` | In-process or mock-adapter integration tests | None (`0` points) |
+| `live_production` | Real compiled candidate binary under production isolation/grants | Eligible for deterministic protocol & behavioural probes |
+| `independent_challenge` | Assessor-controlled seeded counterfactual or independent external runner | Required for verified execution, blind-agent (`HI-8`), GUI/perception (`HI-4`), and co-driving credit |
+
+Applicant-supplied booleans and aggregate counters (`--self-audit`) are **claims only** and earn zero points or invariant credit. External blind-agent, GUI/perception, and concurrency/co-driving runners MUST submit raw observations bound to the assessment manifest (`--external-evidence`) so the assessor can independently recompute every verdict. Missing raw evidence MUST remain `unverified` (`0` points); contradictions between claims and raw observations MUST emit blocking `evidence_integrity` tickets.
+
 ## 12. Make release claims defensible
 
 **ANAS-18.** Maintain a traceable relation from operation and variant to release build, platform, mode, authority, exposure policy, test and result. Keep a sanitized record of the starting fixture, expected effect, observed effect, unchanged controls, failure cases and evidence location. Preserve failures and skipped cases alongside passes.
@@ -312,6 +333,13 @@ Preserve the official Coverage classifications, denominators, confidence and rou
 For example, a release might have 80 current operations, 12 planned additions, 60 current operations mapped to AXP and 46 of those demonstrated in both modes. Report all four facts. The 14 remaining mappings need investigation. The 20 unmapped current operations and 12 future additions are distinct backlogs. These counts alone establish no tier.
 
 Use the upstream rules for self-assessed, verified, stale and revoked status. Signed provenance must bind the actual evidence. Never advertise this draft as a new official badge.
+
+### 12.4 Unified repository configuration (`axp.toml`) and tool conformance
+
+**ANAS-21.** Applications SHOULD declare one unified `axp.toml` at repository root covering `[app]`, `[conformance]`, `[assessment]` (disposable fixture/counterfactual/restart plans), and compact `[coverage]` policy (`default_policy`, `expose = [...]`, `[coverage.restricted]`, `[coverage.human_only]`, `[coverage.internal]`, and compact `coverage/*.toml` inventory files).
+
+- **Application-tool conformance (`HI-1`):** Every application exposing capabilities MUST declare a safe, side-effect-free `[conformance].tool` (and `tool_params` where needed) so `axp-conformance` exercises real application tool dispatch (`with_application_tools`). Protocol-only `--no-tools` (`protocol_only_no_tools`) is capped at `compatible` tier and is ineligible for Bronze–Platinum certification or normative calibration freeze.
+- **Strict trust boundary:** `axp.toml` is developer-owned operational wiring only. It MUST NEVER carry trust roots, signing keys, expected certification digests, self-audit assertions, or verdicts. Under independent verification (`--trust-policy`), verifier-controlled CLI pins and manifests strictly supersede `axp.toml`.
 
 ## 13. Worked example for a browser
 
@@ -408,30 +436,29 @@ Copy this into a design issue or repository document. It is a review template, n
 - Evidence links, known gaps and responsible maintainer
 ```
 
-### 16.2 Pull request checklist
+### 16.2 Pull request checklist (mandatory)
 
-- [ ] I can trace each advertised action to its real authority and name the consumer that proves it worked.
-- [ ] The inventory includes newly reachable controls, options and alternate routes. All exclusions have a product reason.
-- [ ] Schemas and discovery describe only working behaviour in this build.
-- [ ] The tests cover an actual state change, a legitimate unchanged result where applicable, denial and failure.
-- [ ] The tests distinguish a correct result from an echoed input, stale projection or wrong target.
-- [ ] Claimed modes, handoffs, persistence and recovery have evidence. Inapplicable cases have reasons.
-- [ ] The release report separates static mapping, exercised effects, remaining gaps and certification evidence.
-- [ ] No change to fixtures, policy, scoring or denominators conceals an unsupported operation.
+- [ ] I can trace each advertised action to its real authority and name the independent consumer that proves it worked.
+- [ ] `axp.toml` and compact `coverage/*.toml` reflect all newly reachable controls, options, and alternate routes; every `restricted` / `human_only` / `internal` entry has a product reason.
+- [ ] Schemas, `annotations.read_only`, and discovery describe only working behaviour in this build; no advertised `state://` URI returns hardcoded empty or fabricated data.
+- [ ] Counterfactual tests cover `A → B`, `B → C`, legitimate `C → C` (or 2+ distinct inputs for read-only), denial, failure, and untouched controls against the real compiled binary (zero mock acceptance wrappers, zero literal-fed tautological fault-injection helpers, zero `--unsafe-disable-grants`).
+- [ ] `[conformance].tool` exercises a real safe application capability (`with_application_tools`, not `--no-tools`).
+- [ ] Claimed modes, handoffs, persistence, and recovery have raw-observation evidence (`--external-evidence` / `--recovery-evidence`); missing collectors remain honestly `unverified` (never rescued by self-audit booleans).
+- [ ] No change to fixtures, policy, scoring, or denominators conceals an unsupported operation.
 
-### 16.3 Instructions for a coding agent
+### 16.3 Mandatory instructions for developers and coding agents
 
-The following block can be copied into a repository's contributor instructions.
+Repositories targeting AXP Native MUST include the following mandate verbatim (or by direct reference to `spec/anas/ANAS.md`) in `AGENTS.md` / `CONTRIBUTING.md`:
 
-> Implement one user workflow through the real application. Before editing, locate the user entry point, the owning command or service, the state consumers and a way to observe the effect independently. State what success means.
+> **ANAS Mandatory Compliance:** Follow the AXP Native Application Standard (`spec/anas/ANAS.md`) strictly. Before editing, locate the user entry point, the single owning authority (command/service/engine), every state consumer, and an independent observation path.
 >
-> If the underlying feature is absent, implement it within the assigned scope or report the missing dependency. Keep incomplete functionality out of release discovery. Never create a provider-only business object to stand in for missing work.
+> **Forbidden shortcuts (automatic rejection):**
+> - Never create a provider-only shadow store, parallel UI/shell state, or hardcoded empty `state://` projection (`"entries": []`) to make discovery or tests pass.
+> - Never write tautological fault-injection tests that pass hardcoded literals to local helper predicates instead of injecting defective doubles into the real system.
+> - Never pass off mock/in-process adapter tests (`InProcessTestAdapter`, synthetic pixel buffers) or `--unsafe-disable-grants` runs as production behavioural verification.
+> - Never use `--no-tools`, self-audit booleans, repeated copies of one trivial step, or policy/denominator edits to inflate scores or coverage.
 >
-> Wire the application and AXP paths to the same authority. Preserve permissions, human control, revision checks, failure behaviour and recovery. Test the advertised path using a real client and a fixture that would expose a stub. Verify each claimed mode.
->
-> Do not change exposure policy, shrink the inventory, weaken assertions, manufacture audit results or substitute registration counts to reach a score. Report legitimate contract changes separately with their rationale.
->
-> Finish with the operation implemented, files changed, authority used, commands run, effects observed, tests that failed or could not run, and gaps still open. If the result could not be observed, label it unverified.
+> **Required proof:** Wire GUI, headless, and AXP paths to the same authority. Verify every advertised operation through the real compiled binary with counterfactual inputs (`A → B`, `B → C`, `C → C`, or 2+ distinct read-only inputs) and untouched controls. Maintain unified `axp.toml` and compact `coverage/*.toml`. Report exact files changed, authority used, commands run, raw effects observed, failures, and open gaps—mark anything unobserved as `unverified`.
 
 ### 16.4 Evidence record example
 
@@ -458,5 +485,7 @@ Illustrative only. The values below describe what a reviewer should receive and 
 - [AXP Native schemas](https://github.com/axp-foundation/axp-native/tree/main/spec/schemas) — official audit and profile formats.
 
 The links identify upstream documents. For reproducible releases, record the exact upstream revisions used alongside this draft version. Maintain stable requirement identifiers when revising the guide. Describe changes to obligations, affected evidence and migration steps in the revision history. Keep application-specific examples separate from general rules.
+
+**Revision 0.2.0** elevates ANAS to a mandatory engineering standard for developers and coding agents, adds counterfactual and anti-tautology requirements (**ANAS-19**), formalizes the four evidence classes and raw-observation external evidence boundary (**ANAS-20**), standardizes unified `axp.toml` / compact `[coverage]` and application-tool conformance (**ANAS-21**), and hardens the mandatory PR checklist and coding-agent mandate (§16.2–§16.3).
 
 **Revision 0.1.0** introduces the implementation requirements, mode and effect checks, release decisions, migration procedure and contributor templates.
