@@ -534,6 +534,14 @@ fn run_coverage(
             s.counts.covered_numerator(),
             s.intended_denominator
         );
+        if s.expected_inventory_path.is_some()
+            || s.expected_implementation_pct.is_some()
+            || s.target_coverage_pct.is_some()
+        {
+            println!("Expected impl:     {}", fmt_pct(s.expected_implementation_pct));
+            println!("Target coverage:   {}", fmt_pct(s.target_coverage_pct));
+            println!("Missing ops:       {}", s.counts.missing);
+        }
         println!("Analysis resolved: {}", fmt_pct(s.analysis_confidence_pct));
         println!(
             "Schema coverage:   {} ({}/{})",
@@ -561,15 +569,32 @@ fn run_coverage(
             );
         }
         println!();
-        println!("{:<18} {:>8} {:>8} {:>10}", "MODULE", "COVERED", "TOTAL", "RAW PCT");
-        for m in &report.modules {
+        if s.counts.missing > 0 {
             println!(
-                "{:<18} {:>8} {:>8} {:>10}",
-                m.name,
-                m.counts.covered_numerator(),
-                m.counts.raw_denominator(),
-                fmt_pct(m.raw_coverage_pct)
+                "{:<18} {:>8} {:>8} {:>8} {:>10}",
+                "MODULE", "COVERED", "TOTAL", "MISSING", "RAW PCT"
             );
+            for m in &report.modules {
+                println!(
+                    "{:<18} {:>8} {:>8} {:>8} {:>10}",
+                    m.name,
+                    m.counts.covered_numerator(),
+                    m.counts.raw_denominator(),
+                    m.counts.missing,
+                    fmt_pct(m.raw_coverage_pct)
+                );
+            }
+        } else {
+            println!("{:<18} {:>8} {:>8} {:>10}", "MODULE", "COVERED", "TOTAL", "RAW PCT");
+            for m in &report.modules {
+                println!(
+                    "{:<18} {:>8} {:>8} {:>10}",
+                    m.name,
+                    m.counts.covered_numerator(),
+                    m.counts.raw_denominator(),
+                    fmt_pct(m.raw_coverage_pct)
+                );
+            }
         }
     }
 

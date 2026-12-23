@@ -13,6 +13,8 @@ pub use model::{
     OperationStatus, PolicyViolation, SchemaCoverage, SourceLocation, StateCoverage, StatusCounts,
 };
 pub use policy::{
-    AnalysisMode, CoverageSection, ExposurePolicy, ManifestOperation, ManifestSection,
-    MatchedRule, OperationRule, PolicyError, RulePolicy, glob_match_segments, specificity_key,
+    AnalysisMode, CoverageSection, ExpectedInventoryFile, ExpectedOperation,
+    ExpectedOperationEntry, ExposurePolicy, ManifestOperation, ManifestSection, MatchedRule,
+    OperationRule, PolicyError, RulePolicy, glob_match_segments, load_expected_inventory,
+    specificity_key,
 };

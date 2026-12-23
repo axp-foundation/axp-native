@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axp_coverage::{
     AnalysisMode, AnalyzerInfo, AppInfo, CoverageReport, DiscoveredOperation, EvaluationInput,
     EvidenceConfidence, ExposurePolicy, ManifestSection, SourceLocation, compute_diff,
-    evaluate_coverage,
+    evaluate_coverage, load_expected_inventory,
 };
 use code2graph::{EntryPoint, Language, SymbolKind, extract_path};
 use rayon::prelude::*;
@@ -529,6 +529,19 @@ pub fn analyze_repository(
         }
     }
 
+    let mut expected_operations = Vec::new();
+    let expected_inventory_path = policy.coverage.expected_inventory.clone();
+    if let Some(inv_path) = &expected_inventory_path {
+        let resolved = resolve_manifest_path(root, options.policy_path.as_deref(), inv_path);
+        expected_operations = load_expected_inventory(&resolved).map_err(|msg| {
+            AnalyzeError::Io {
+                path: resolved,
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
+            }
+        })?;
+        detectors.push("expected_inventory".into());
+    }
+
     let (commit_sha, dirty) = read_git_status(root);
     let state_count = state_uris.len() as u64;
 
@@ -556,6 +569,8 @@ pub fn analyze_repository(
         state_counts: (state_count, state_count),
         include_internal: options.include_internal,
         diff: None,
+        expected_operations,
+        expected_inventory_path,
     };
 
     Ok(evaluate_coverage(input, policy))
@@ -627,7 +642,15 @@ pub fn analyze_repository_with_diff(
         base_opts.app = Some(current.app.name.clone());
     }
     let base = analyze_repository(&tmp_dir, policy, &base_opts)?;
-    current.diff = Some(compute_diff(base_ref, &base, &current));
+    let diff = compute_diff(base_ref, &base, &current);
+    if policy.coverage.fail_on_regression {
+        let raw_neg = diff.raw_coverage_delta_pct.is_some_and(|d| d < 0.0);
+        let int_neg = diff.intended_coverage_delta_pct.is_some_and(|d| d < 0.0);
+        if raw_neg || int_neg || diff.removed_mappings > 0 || !diff.new_uncovered.is_empty() {
+            current.passed = false;
+        }
+    }
+    current.diff = Some(diff);
     Ok(current)
 }
 

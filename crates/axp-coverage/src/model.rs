@@ -16,6 +16,7 @@ pub enum OperationStatus {
     Unknown,
     PolicyViolation,
     Internal,
+    Missing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +57,8 @@ pub struct StatusCounts {
     pub unknown: u64,
     pub policy_violation: u64,
     pub internal: u64,
+    #[serde(default)]
+    pub missing: u64,
 }
 
 impl StatusCounts {
@@ -69,6 +72,7 @@ impl StatusCounts {
             OperationStatus::Unknown => self.unknown += 1,
             OperationStatus::PolicyViolation => self.policy_violation += 1,
             OperationStatus::Internal => self.internal += 1,
+            OperationStatus::Missing => self.missing += 1,
         }
     }
 
@@ -111,6 +115,20 @@ impl StatusCounts {
     }
 
     #[must_use]
+    pub fn expected_implementation_pct(&self) -> Option<f64> {
+        let raw = self.raw_denominator();
+        pct(raw, raw + self.missing)
+    }
+
+    #[must_use]
+    pub fn target_coverage_pct(&self, missing_intended: u64) -> Option<f64> {
+        pct(
+            self.covered_numerator(),
+            self.intended_denominator() + missing_intended,
+        )
+    }
+
+    #[must_use]
     pub fn analysis_confidence_pct(&self) -> Option<f64> {
         let raw = self.raw_denominator();
         pct(raw.saturating_sub(self.unknown), raw)
@@ -149,6 +167,12 @@ pub struct CoverageSummary {
     pub analysis_confidence_pct: Option<f64>,
     pub declared_only_count: u64,
     pub policy_violations_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_implementation_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_coverage_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_inventory_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

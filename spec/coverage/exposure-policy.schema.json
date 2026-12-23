@@ -37,6 +37,14 @@
         "manifest_path": {
           "type": "string",
           "minLength": 1
+        },
+        "expected_inventory": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fail_on_regression": {
+          "type": "boolean",
+          "default": false
         }
       }
     },

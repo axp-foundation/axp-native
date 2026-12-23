@@ -1,7 +1,7 @@
 //! Core evaluation engine converting discovered operations + exposure policy
 //! into a strictly schema-compliant [`CoverageReport`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::math::{delta_pct, pct};
 use crate::model::{
@@ -10,7 +10,7 @@ use crate::model::{
     PolicyViolation, SchemaCoverage, SourceLocation, StateCoverage, StatusCounts,
     build_module_summaries,
 };
-use crate::policy::{ExposurePolicy, RulePolicy};
+use crate::policy::{ExpectedOperation, ExposurePolicy, RulePolicy};
 
 /// Raw discovered operation before policy classification.
 #[derive(Debug, Clone)]
@@ -39,6 +39,8 @@ pub struct EvaluationInput {
     pub state_counts: (u64, u64),
     pub include_internal: bool,
     pub diff: Option<DiffSummary>,
+    pub expected_operations: Vec<ExpectedOperation>,
+    pub expected_inventory_path: Option<String>,
 }
 
 /// Evaluate discovered operations against an [`ExposurePolicy`] and build a schema-valid [`CoverageReport`].
@@ -50,8 +52,10 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
     let mut policy_violations = Vec::new();
     let mut declared_only_count = 0u64;
     let mut exposed_with_schema = 0u64;
+    let mut discovered_ids = BTreeSet::new();
 
     for mut op in input.operations {
+        discovered_ids.insert(op.id.clone());
         let matched = policy.resolve_operation(&op.id);
         let (eff_policy, policy_match, policy_reason) = match matched {
             Some(m) => (rule_to_effective(m.policy), Some(m.pattern), m.reason),
@@ -153,6 +157,42 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
         }
     }
 
+    let has_expected_inventory =
+        input.expected_inventory_path.is_some() || !input.expected_operations.is_empty();
+    let mut missing_intended = 0u64;
+
+    for exp in input.expected_operations {
+        if discovered_ids.contains(&exp.id) {
+            continue;
+        }
+        let (eff_policy, policy_reason) = match policy.resolve_operation(&exp.id) {
+            Some(m) => (rule_to_effective(m.policy), m.reason.or(exp.reason)),
+            None => match exp.policy {
+                Some(rp) => (rule_to_effective(rp), exp.reason),
+                None => (EffectivePolicy::Default, exp.reason),
+            },
+        };
+        if !matches!(
+            eff_policy,
+            EffectivePolicy::HumanOnly | EffectivePolicy::Internal
+        ) {
+            missing_intended += 1;
+        }
+        counts.increment(OperationStatus::Missing);
+        module_pairs.push((exp.module.clone(), OperationStatus::Missing));
+        operations.push(OperationEntry {
+            id: exp.id,
+            module: exp.module,
+            status: OperationStatus::Missing,
+            confidence: EvidenceConfidence::Declared,
+            policy: eff_policy,
+            app_entry_points: Vec::new(),
+            domain_handlers: Vec::new(),
+            axp_capabilities: Vec::new(),
+            reason: policy_reason,
+        });
+    }
+
     let modules = build_module_summaries(&module_pairs);
     let raw_denominator = counts.raw_denominator();
     let intended_denominator = counts.intended_denominator();
@@ -180,6 +220,15 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
             raw_coverage_pct: counts.raw_coverage_pct(),
             intended_coverage_pct: counts.intended_coverage_pct(),
             analysis_confidence_pct: counts.analysis_confidence_pct(),
+            expected_implementation_pct: has_expected_inventory
+                .then(|| counts.expected_implementation_pct())
+                .flatten(),
+            target_coverage_pct: has_expected_inventory
+                .then(|| counts.target_coverage_pct(missing_intended))
+                .flatten(),
+            expected_inventory_path: has_expected_inventory
+                .then_some(input.expected_inventory_path)
+                .flatten(),
             counts,
             raw_denominator,
             intended_denominator,
@@ -354,6 +403,8 @@ reason = "admin action"
                 state_counts: (0, 0),
                 include_internal: false,
                 diff: None,
+                expected_operations: vec![],
+                expected_inventory_path: None,
             },
             &policy,
         );
@@ -363,5 +414,143 @@ reason = "admin action"
         assert_eq!(report.summary.counts.policy_violation, 1);
         assert_eq!(report.summary.raw_coverage_pct, Some(0.0));
         assert_eq!(report.summary.intended_coverage_pct, None);
+        assert_eq!(report.summary.expected_implementation_pct, None);
+        assert_eq!(report.summary.target_coverage_pct, None);
+        assert_eq!(report.summary.expected_inventory_path, None);
+    }
+
+    #[test]
+    fn expected_inventory_emits_missing_and_computes_target_metrics() {
+        let policy = ExposurePolicy::default();
+        let report = evaluate_coverage(
+            EvaluationInput {
+                app: AppInfo {
+                    org: "axp-foundation".into(),
+                    name: "demo".into(),
+                    commit_sha: None,
+                    dirty: true,
+                    version: None,
+                },
+                analyzer: AnalyzerInfo {
+                    name: "axp-coverage".into(),
+                    version: "0.1.0".into(),
+                    mode: AnalysisMode::Auto,
+                    incremental: false,
+                    fail_on_policy_violation: true,
+                    languages: vec!["rust".into()],
+                    detectors: vec!["expected_inventory".into()],
+                },
+                policy_path: None,
+                generated_at: "2026-12-22T00:00:00Z".into(),
+                operations: vec![DiscoveredOperation {
+                    id: "nav.goto".into(),
+                    module: "nav".into(),
+                    app_entry_points: vec![],
+                    domain_handlers: vec![],
+                    axp_capabilities: vec!["demo.nav.goto".into()],
+                    has_schema: true,
+                    is_partial: false,
+                    confidence: EvidenceConfidence::Confirmed,
+                    manifest_policy: None,
+                }],
+                reachable_symbols: None,
+                state_counts: (0, 0),
+                include_internal: false,
+                diff: None,
+                expected_operations: vec![
+                    ExpectedOperation {
+                        id: "nav.goto".into(),
+                        module: "nav".into(),
+                        policy: None,
+                        reason: None,
+                    },
+                    ExpectedOperation {
+                        id: "nav.back".into(),
+                        module: "nav".into(),
+                        policy: None,
+                        reason: Some("missing impl".into()),
+                    },
+                ],
+                expected_inventory_path: Some("inventories/nav.toml".into()),
+            },
+            &policy,
+        );
+
+        assert_eq!(report.summary.counts.missing, 1);
+        assert_eq!(report.summary.expected_implementation_pct, Some(50.0));
+        assert_eq!(report.summary.target_coverage_pct, Some(50.0));
+        assert_eq!(
+            report.summary.expected_inventory_path.as_deref(),
+            Some("inventories/nav.toml")
+        );
+        let missing = report
+            .operations
+            .iter()
+            .find(|o| o.id == "nav.back")
+            .unwrap();
+        assert_eq!(missing.status, OperationStatus::Missing);
+        assert_eq!(missing.confidence, EvidenceConfidence::Declared);
+    }
+
+    #[test]
+    fn missing_human_only_expected_op_does_not_lower_target_coverage() {
+        let policy = ExposurePolicy::default();
+        let report = evaluate_coverage(
+            EvaluationInput {
+                app: AppInfo {
+                    org: "axp-foundation".into(),
+                    name: "demo".into(),
+                    commit_sha: None,
+                    dirty: true,
+                    version: None,
+                },
+                analyzer: AnalyzerInfo {
+                    name: "axp-coverage".into(),
+                    version: "0.1.0".into(),
+                    mode: AnalysisMode::Auto,
+                    incremental: false,
+                    fail_on_policy_violation: true,
+                    languages: vec!["rust".into()],
+                    detectors: vec!["expected_inventory".into()],
+                },
+                policy_path: None,
+                generated_at: "2026-12-22T00:00:00Z".into(),
+                operations: vec![DiscoveredOperation {
+                    id: "nav.goto".into(),
+                    module: "nav".into(),
+                    app_entry_points: vec![],
+                    domain_handlers: vec![],
+                    axp_capabilities: vec!["demo.nav.goto".into()],
+                    has_schema: true,
+                    is_partial: false,
+                    confidence: EvidenceConfidence::Confirmed,
+                    manifest_policy: None,
+                }],
+                reachable_symbols: None,
+                state_counts: (0, 0),
+                include_internal: false,
+                diff: None,
+                expected_operations: vec![
+                    ExpectedOperation {
+                        id: "nav.goto".into(),
+                        module: "nav".into(),
+                        policy: None,
+                        reason: None,
+                    },
+                    ExpectedOperation {
+                        id: "admin.nuke".into(),
+                        module: "admin".into(),
+                        policy: Some(RulePolicy::HumanOnly),
+                        reason: Some("manual only".into()),
+                    },
+                ],
+                expected_inventory_path: Some("inventories/nav.toml".into()),
+            },
+            &policy,
+        );
+
+        assert_eq!(report.summary.counts.missing, 1);
+        assert_eq!(report.summary.expected_implementation_pct, Some(50.0));
+        assert_eq!(report.summary.target_coverage_pct, Some(100.0));
     }
 }

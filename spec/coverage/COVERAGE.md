@@ -51,7 +51,7 @@ Coverage compares two sets of entry points:
 
 ## 4. Classifications and Exact Math
 
-Every discovered operation gets one of eight statuses:
+Every discovered operation gets one of nine statuses. Operations declared in `coverage.expected_inventory` but absent from discovery receive `missing`:
 
 | Status | Meaning | Covered Num | Raw Den | Intended Den |
 | --- | --- | --- | --- | --- |
@@ -63,6 +63,7 @@ Every discovered operation gets one of eight statuses:
 | `unknown` | Analyzer cannot resolve the mapping | No | Yes | Yes |
 | `policy_violation` | AXP reaches an operation marked `human_only` or `internal` | No | Yes | No |
 | `internal` | Non-user-facing detail excluded by policy | No | No | No |
+| `missing` | Expected inventory operation not discovered in source | No | No | No |
 
 Unmatched operations receive policy `default`, which behaves as `expose`. `internal` applies only to operations with no user-facing `app_entry_points`.
 
@@ -76,6 +77,8 @@ Let `intended_den = raw_den - human_only - policy_violation`.
 - **Zero denominators:** Any metric with denominator `0` must report `null`.
 - **Raw coverage:** `pct(covered_num, raw_den)`.
 - **Intended coverage:** `pct(covered_num, intended_den)`.
+- **Expected implementation:** `pct(raw_den, raw_den + missing)` (reported when `coverage.expected_inventory` is configured).
+- **Target coverage:** `pct(covered_num, intended_den + missing_intended)` where `missing_intended` excludes `human_only` and `internal` missing operations (reported when `coverage.expected_inventory` is configured).
 - **Analysis confidence:** `pct(raw_den - unknown, raw_den)`.
 - **Schema coverage:** `pct(with_schema, total_exposed)`, where `total_exposed = covered + restricted + partial + policy_violation`.
 - **State coverage:** `pct(observable_via_axp, total_discovered)`.
@@ -114,6 +117,8 @@ Owners can add an optional `axp-coverage.toml` conforming to [`exposure-policy.s
 - `coverage.mode`: `auto`, `manifest`, or `hybrid`. Mode `manifest` requires `manifest` or `coverage.manifest_path`.
 - `coverage.source` and `coverage.exclude_paths`: source roots and `/` path globs (`tests/**`, `target/**`, `vendor/**`).
 - `coverage.fail_on_policy_violation`: defaults to `true`.
+- `coverage.expected_inventory`: optional path to a single `.toml` inventory file or directory of `*.toml` files listing expected operations. Absent operations are emitted with status `missing`.
+- `coverage.fail_on_regression`: defaults to `false`. When `true` in `--diff` mode, sets `passed = false` if coverage delta is negative, `removed_mappings > 0`, or `new_uncovered` is non-empty.
 - `operations[]`: dot-separated `match` pattern, `policy` (`expose`, `restricted`, `human_only`, `internal`), and `reason` (required for `restricted`, `human_only`, and `internal`).
 - **Glob grammar:** `.` separates segments in `match`. `/` separates segments in `exclude_paths`. `*` matches one segment. `**` crosses segments.
 - **Rule precedence:** Explicit `operations[]` rules override `manifest.operations[].exposure`. Rank matches by `(is_exact, non_wildcard_segments, literal_chars)`. Ties go to the last matching rule.

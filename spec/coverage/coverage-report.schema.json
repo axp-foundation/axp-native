@@ -134,6 +134,15 @@
         },
         "policy_violations_count": {
           "$ref": "#/$defs/non_negative_int"
+        },
+        "expected_implementation_pct": {
+          "$ref": "#/$defs/nullable_pct"
+        },
+        "target_coverage_pct": {
+          "$ref": "#/$defs/nullable_pct"
+        },
+        "expected_inventory_path": {
+          "type": ["string", "null"]
         }
       }
     },
@@ -884,6 +893,9 @@
         },
         "internal": {
           "$ref": "#/$defs/non_negative_int"
+        },
+        "missing": {
+          "$ref": "#/$defs/non_negative_int"
         }
       }
     },
@@ -938,7 +950,8 @@
             "human_only",
             "unknown",
             "policy_violation",
-            "internal"
+            "internal",
+            "missing"
           ]
         },
         "confidence": {
@@ -1106,6 +1119,32 @@
               },
               "policy": {
                 "enum": ["human_only", "internal"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "missing"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "app_entry_points": {
+                "maxItems": 0
+              },
+              "domain_handlers": {
+                "maxItems": 0
+              },
+              "axp_capabilities": {
+                "maxItems": 0
+              },
+              "confidence": {
+                "const": "declared"
               }
             }
           }

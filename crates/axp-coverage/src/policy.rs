@@ -1,5 +1,9 @@
 //! Exposure policy (`axp-coverage.toml`) parser, glob matcher, and precedence resolver.
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -42,6 +46,10 @@ pub struct CoverageSection {
     pub fail_on_policy_violation: bool,
     #[serde(default)]
     pub manifest_path: Option<String>,
+    #[serde(default)]
+    pub expected_inventory: Option<String>,
+    #[serde(default)]
+    pub fail_on_regression: bool,
 }
 
 fn default_true() -> bool {
@@ -71,6 +79,8 @@ impl Default for CoverageSection {
             exclude_paths: default_exclude_paths(),
             fail_on_policy_violation: true,
             manifest_path: None,
+            expected_inventory: None,
+            fail_on_regression: false,
         }
     }
 }
@@ -101,6 +111,104 @@ pub struct ManifestOperation {
 #[serde(deny_unknown_fields)]
 pub struct ManifestSection {
     pub operations: Vec<ManifestOperation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedOperationEntry {
+    pub id: String,
+    #[serde(default)]
+    pub module: Option<String>,
+    #[serde(default)]
+    pub policy: Option<RulePolicy>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedInventoryFile {
+    #[serde(default)]
+    pub module: Option<String>,
+    #[serde(default)]
+    pub operations: Vec<ExpectedOperationEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedOperation {
+    pub id: String,
+    pub module: String,
+    pub policy: Option<RulePolicy>,
+    pub reason: Option<String>,
+}
+
+/// Load expected operations from a single TOML file or a directory of `*.toml` files.
+pub fn load_expected_inventory(path: &Path) -> Result<Vec<ExpectedOperation>, String> {
+    let files = if path.is_file() {
+        vec![path.to_path_buf()]
+    } else if path.is_dir() {
+        let mut entries: Vec<_> = fs::read_dir(path)
+            .map_err(|e| format!("failed to read inventory directory `{}`: {e}", path.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read directory entry in `{}`: {e}", path.display()))?
+            .into_iter()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("toml"))
+            .collect();
+        entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        if entries.is_empty() {
+            return Err(format!(
+                "expected inventory directory `{}` contains no *.toml files",
+                path.display()
+            ));
+        }
+        entries
+    } else {
+        return Err(format!("expected inventory path `{}` does not exist", path.display()));
+    };
+
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for file in files {
+        let raw = fs::read_to_string(&file)
+            .map_err(|e| format!("failed to read inventory file `{}`: {e}", file.display()))?;
+        let parsed: ExpectedInventoryFile = toml::from_str(&raw)
+            .map_err(|e| format!("failed to parse inventory file `{}`: {e}", file.display()))?;
+        for entry in parsed.operations {
+            if entry.id.trim().is_empty() {
+                return Err(format!(
+                    "expected inventory file `{}` contains an operation with empty `id`",
+                    file.display()
+                ));
+            }
+            if !seen.insert(entry.id.clone()) {
+                return Err(format!(
+                    "duplicate expected operation id `{}` in `{}`",
+                    entry.id,
+                    file.display()
+                ));
+            }
+            let module = entry
+                .module
+                .or_else(|| parsed.module.clone())
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| {
+                    entry
+                        .id
+                        .split('.')
+                        .next()
+                        .unwrap_or(&entry.id)
+                        .to_string()
+                });
+            out.push(ExpectedOperation {
+                id: entry.id,
+                module,
+                policy: entry.policy,
+                reason: entry.reason,
+            });
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -147,6 +255,13 @@ impl ExposurePolicy {
             && mp.is_empty()
         {
             return Err(PolicyError::Validation("coverage.manifest_path cannot be empty".into()));
+        }
+        if let Some(inv) = &self.coverage.expected_inventory
+            && inv.trim().is_empty()
+        {
+            return Err(PolicyError::Validation(
+                "coverage.expected_inventory cannot be empty".into(),
+            ));
         }
         for rule in &self.operations {
             if rule.pattern.is_empty() {
@@ -195,7 +310,8 @@ impl ExposurePolicy {
     /// `(is_exact, non_wildcard_segments, literal_chars)`, ties broken by last rule.
     #[must_use]
     pub fn resolve_operation(&self, op_id: &str) -> Option<MatchedRule> {
-        let mut best: Option<((u8, usize, usize, usize), &OperationRule)> = None;
+        type RuleRank = (u8, usize, usize, usize);
+        let mut best: Option<(RuleRank, &OperationRule)> = None;
         for (idx, rule) in self.operations.iter().enumerate() {
             if glob_match_segments(&rule.pattern, op_id, '.') {
                 let spec = specificity_key(&rule.pattern, '.');
@@ -354,5 +470,69 @@ match = "internal.*"
 policy = "internal"
 "#;
         assert!(ExposurePolicy::from_toml_str(toml).is_err());
+    }
+
+    #[test]
+    fn load_expected_inventory_single_dir_and_duplicate() {
+        let base = std::env::temp_dir().join(format!(
+            "axp-cov-inv-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let single = base.join("a.toml");
+        fs::write(
+            &single,
+            r#"
+module = "nav"
+
+[[operations]]
+id = "nav.goto"
+
+[[operations]]
+id = "tab.new"
+module = "tab"
+policy = "restricted"
+reason = "opens tab"
+"#,
+        )
+        .unwrap();
+
+        let ops = load_expected_inventory(&single).unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].module, "nav");
+        assert_eq!(ops[1].module, "tab");
+        assert_eq!(ops[1].policy, Some(RulePolicy::Restricted));
+
+        let second = base.join("b.toml");
+        fs::write(
+            &second,
+            r#"
+[[operations]]
+id = "dom.click"
+"#,
+        )
+        .unwrap();
+
+        let dir_ops = load_expected_inventory(&base).unwrap();
+        assert_eq!(dir_ops.len(), 3);
+        assert_eq!(dir_ops[2].module, "dom");
+
+        fs::write(
+            &second,
+            r#"
+[[operations]]
+id = "nav.goto"
+"#,
+        )
+        .unwrap();
+        assert!(load_expected_inventory(&base).is_err());
+
+        let empty_dir = base.join("empty");
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert!(load_expected_inventory(&empty_dir).is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
