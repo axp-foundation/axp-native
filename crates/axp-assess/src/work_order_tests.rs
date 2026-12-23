@@ -1531,3 +1531,113 @@ fn test_section_h_recovery_evidence_d7_integration_and_h_neg_08() {
     let _ = fs::remove_file(sa_path);
     drop(srv);
 }
+
+#[test]
+fn test_fix_1_default_discovery_omits_capabilities_and_fix_2_multi_action_read_only() {
+    use crate::scenarios::{ScenarioRunContext, ScenarioSuite, run_scenario_suite_with_context};
+
+    // Fix #1: Default session.open with no explicit grants must omit `capabilities` rather than
+    // sending `["artifact.read(*)"]` (which narrows AXP 1.0 sessions to 0/0 tools).
+    let srv = spawn_strict_axp_server(StrictServerConfig::default());
+    let mut opts = valid_test_opts(srv.endpoint.clone(), None);
+    opts.grants = Vec::new();
+    opts.fixture_plan_path = None;
+    let rep = run_live_probes(&opts).unwrap();
+    assert_eq!(
+        find_check_status(&rep, "D2", "d2.typed_capability_schemas"),
+        "pass",
+        "default discovery must enumerate advertised capabilities without narrowing to 0/0"
+    );
+
+    // Fix #2: Multi-action capability (`annotations.read_only == false`) with `variant: "read_only"`:
+    // - Positive: no-op/list query (state unchanged) passes `exists` + `unchanged_from_before`
+    //   and records `mutation_outcome == "unchanged"`, `independent_mutation_verified == false`.
+    // - Negative: mutating action labeled `variant: "read_only"` MUST FAIL.
+    let suite_ro_ok: ScenarioSuite = serde_json::from_value(json!({
+        "schema_version": "1.0",
+        "suite_id": "multi-action-ro-ok",
+        "fixture_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "grants": [],
+        "steps": [{
+            "id": "tabs-list-read-only",
+            "capability": "fix.doc.undo",
+            "operation": "fix.doc.list",
+            "variant": "read_only",
+            "params": {},
+            "expect_status": "exited",
+            "observe_state_uris": ["state://app/doc"],
+            "unaffected_state_uris": ["state://app/unaffected"],
+            "predicates": [
+                { "uri": "state://app/doc", "pointer": "/text", "op": "exists" },
+                { "uri": "state://app/doc", "pointer": "/text", "op": "unchanged_from_before" }
+            ]
+        }]
+    }))
+    .unwrap();
+    let ctx = ScenarioRunContext {
+        candidate_commit_sha: Some("b".repeat(40)),
+        executable_sha256: None,
+        assessment_run_id: Some("run-ro-ok".to_string()),
+        fixture_digest: None,
+    };
+    let ev_ok = run_scenario_suite_with_context(
+        &srv.endpoint,
+        Some("strict-token"),
+        &SessionResourceSpec::ResourceFree,
+        5,
+        &suite_ro_ok,
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        ev_ok.passed_steps, 1,
+        "read_only invariance step with unchanged state must pass: {:?}",
+        ev_ok.observations[0].detail
+    );
+    assert_eq!(ev_ok.observations[0].mutation_outcome, "unchanged");
+    assert!(!ev_ok.observations[0].independent_mutation_verified);
+
+    // Negative: same `variant: "read_only"` label on a step that ACTUALLY mutates state MUST FAIL.
+    let suite_ro_mut: ScenarioSuite = serde_json::from_value(json!({
+        "schema_version": "1.0",
+        "suite_id": "multi-action-ro-mut",
+        "fixture_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "grants": [],
+        "steps": [{
+            "id": "mislabeled-mutate",
+            "capability": "fix.doc.edit",
+            "operation": "fix.doc.edit",
+            "variant": "read_only",
+            "params": { "value": "mutated-secretly" },
+            "expect_status": "exited",
+            "observe_state_uris": ["state://app/doc"],
+            "unaffected_state_uris": ["state://app/unaffected"],
+            "predicates": [
+                { "uri": "state://app/doc", "pointer": "/text", "op": "exists" }
+            ]
+        }]
+    }))
+    .unwrap();
+    let ev_mut = run_scenario_suite_with_context(
+        &srv.endpoint,
+        Some("strict-token"),
+        &SessionResourceSpec::ResourceFree,
+        5,
+        &suite_ro_mut,
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        ev_mut.passed_steps, 0,
+        "mislabeled read_only step that mutates state MUST fail"
+    );
+    assert!(
+        ev_mut.observations[0]
+            .detail
+            .contains("mislabeled read_only step mutated observed state"),
+        "expected mislabeled read_only mutation detail, got: {}",
+        ev_mut.observations[0].detail
+    );
+
+    drop(srv);
+}

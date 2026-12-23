@@ -406,7 +406,9 @@ impl AxpClient {
         if let Some(tier) = sandbox_tier {
             params.insert("sandbox_tier".to_string(), json!(tier));
         }
-        params.insert("capabilities".to_string(), json!(grants));
+        if !grants.is_empty() {
+            params.insert("capabilities".to_string(), json!(grants));
+        }
         let token = if use_token {
             self.bootstrap_token.clone()
         } else {
@@ -669,10 +671,17 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             }
         }
     }
-    if !primary_grants.contains(&"artifact.read(*)") {
-        primary_grants.push("artifact.read(*)");
-    }
-    let grant_sets: Vec<Vec<&str>> = vec![primary_grants, vec!["artifact.read(*)"], vec![]];
+    // Under AXP 1.0, sending a non-empty `capabilities` list narrows the session strictly to
+    // those grants. When the caller did not request explicit grants, omit `capabilities` first
+    // so discovery sees the server's default advertised capability set instead of 0/0 tools.
+    let grant_sets: Vec<Vec<&str>> = if primary_grants.is_empty() {
+        vec![vec![], vec!["artifact.read(*)"]]
+    } else {
+        if !primary_grants.contains(&"artifact.read(*)") {
+            primary_grants.push("artifact.read(*)");
+        }
+        vec![primary_grants, vec![], vec!["artifact.read(*)"]]
+    };
 
     let mut open_result: Option<Value> = None;
     let mut chosen_tier: Option<String> = None;

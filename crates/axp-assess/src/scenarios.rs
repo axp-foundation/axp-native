@@ -616,19 +616,40 @@ pub fn run_scenario_suite_with_context(
             }
         }
 
-        // Section F.4: read-only authority comes from the authoritative `axp.describe` contract
-        // or explicit `dry_run: true`, NEVER from a caller-supplied `variant: "read_only"` label.
+        // Section F.4: read-only authority comes from the authoritative `axp.describe` contract,
+        // explicit `dry_run: true`, OR a `variant: "read_only"` query whose independent observer
+        // confirms ZERO state mutation across all observed URIs (supporting multi-action
+        // capabilities such as `browser.tabs { action: "list" }` whose top-level `read_only`
+        // annotation is `false`). Any `variant: "read_only"` step that DOES mutate state FAILS.
         let contract_is_ro = contract_read_only
             .get(&step.capability)
             .copied()
             .unwrap_or(false);
-        let is_invariance_step = step.dry_run || contract_is_ro;
+        let observed_state_mutated = step.observe_state_uris.iter().any(|u| {
+            matches!(
+                (before.get(u), after.get(u)),
+                (Some((_, b_val)), Some((_, a_val))) if b_val != a_val
+            )
+        });
+        let mislabeled_read_only_mutation =
+            step.variant == "read_only" && !step.dry_run && observed_state_mutated;
+        let is_invariance_step = step.dry_run
+            || contract_is_ro
+            || (step.variant == "read_only"
+                && !step.observe_state_uris.is_empty()
+                && !step.predicates.is_empty()
+                && !observed_state_mutated);
 
         // Evaluate bounded predicates against independent observer snapshots with semantic
         // mutation discrimination: predicates already satisfied BEFORE a mutating step cannot
         // prove a fresh mutation (`already_satisfied`), and `revision_gt` alone cannot prove a
         // semantic domain mutation without a value predicate.
-        let mut predicates_ok = true;
+        let mut predicates_ok = !mislabeled_read_only_mutation;
+        if mislabeled_read_only_mutation {
+            detail.push_str(
+                "; mislabeled read_only step mutated observed state (variant=read_only cannot mutate)",
+            );
+        }
         let mut predicates_evaluated = 0usize;
         let mut any_already_satisfied = false;
         let mut any_semantic_changed = false;

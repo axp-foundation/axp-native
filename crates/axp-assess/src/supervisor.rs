@@ -127,7 +127,26 @@ fn endpoint_host_port(endpoint: &str) -> Result<(String, u16), String> {
     }
 }
 
+fn validate_endpoint_scheme(endpoint: &str) -> Result<(), String> {
+    if let Some(path) = endpoint.strip_prefix("unix://") {
+        if path.is_empty() {
+            return Err(format!("empty unix socket path in endpoint: {endpoint}"));
+        }
+        #[cfg(not(unix))]
+        return Err(format!(
+            "unix:// endpoints are not supported on this platform: {endpoint}"
+        ));
+        #[cfg(unix)]
+        return Ok(());
+    }
+    endpoint_host_port(endpoint).map(|_| ())
+}
+
 fn is_endpoint_reachable(endpoint: &str) -> bool {
+    #[cfg(unix)]
+    if let Some(sock_path) = endpoint.strip_prefix("unix://") {
+        return std::os::unix::net::UnixStream::connect(sock_path).is_ok();
+    }
     let Ok((host, port)) = endpoint_host_port(endpoint) else {
         return false;
     };
@@ -249,6 +268,7 @@ impl Drop for ChildGuard {
 pub fn run_supervised_restart_probe(
     spec: &RestartProbeSpec,
 ) -> Result<RestartProbeOutcome, String> {
+    validate_endpoint_scheme(&spec.endpoint)?;
     // H-NEG-06: Refuse to launch or kill anything if the target endpoint is already occupied.
     if is_endpoint_reachable(&spec.endpoint) {
         return Err(format!(
@@ -1052,6 +1072,54 @@ mod tests {
             ev.failure_reason.as_deref(),
             Some("expired_permissions_restored")
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_endpoint_scheme_and_occupancy_check() {
+        use std::os::unix::net::UnixListener;
+
+        assert!(validate_endpoint_scheme("unix://").is_err());
+        assert!(validate_endpoint_scheme("ftp://127.0.0.1:21").is_err());
+
+        let dir = temp_dir("unix_occ");
+        let sock = dir.join("axp.sock");
+        let ep = format!("unix://{}", sock.display());
+        assert!(validate_endpoint_scheme(&ep).is_ok());
+        assert!(!is_endpoint_reachable(&ep));
+
+        let listener = UnixListener::bind(&sock).expect("bind unix socket");
+        assert!(is_endpoint_reachable(&ep));
+
+        let spec = RestartProbeSpec {
+            command: "/bin/true".to_string(),
+            args: vec![],
+            endpoint: ep.clone(),
+            token: None,
+            state_uri: "state://doc/main".to_string(),
+            startup_timeout_ms: 1000,
+            mutate_capability: None,
+            mutate_params_template: None,
+            mutation_value_field: None,
+            expected_target_field: None,
+            unaffected_uri: None,
+            ephemeral_declared: false,
+            candidate_commit_sha: None,
+            assessment_run_id: Some("test-unix-occ".to_string()),
+            fixture_id: Some("UNIX-OCC".to_string()),
+            expired_grant_check_capability: None,
+        };
+        let err = run_supervised_restart_probe(&spec)
+            .expect_err("occupied unix:// endpoint must be rejected before launch");
+        assert!(
+            err.contains("endpoint_already_occupied"),
+            "unexpected error: {err}"
+        );
+
+        drop(listener);
+        let _ = fs::remove_file(&sock);
+        assert!(!is_endpoint_reachable(&ep));
         let _ = fs::remove_dir_all(&dir);
     }
 }
