@@ -58,7 +58,7 @@ An app earns the highest tier whose minimum score, area floors, and required rul
 3. **Phase 3: Badges, Seals, and Hosted Contract (done):** Lustre hexagons, light/dark compact pills, seals, and `badges/hosted/` contract tests.
 4. **Phase 4: Registry and CI Action (planned):** Launch the public app directory and GitHub Action for automated checks.
 
-## ANAS draft
+## ANAS Draft 0.3.0
 
 Start with the [textbook](spec/anas/ANAS.md), [atomic requirements](spec/anas/RULES.md), [failure catalogue](spec/anas/FAILURES.md) and [adoption templates](spec/anas/GUIDE.md). The CLI embeds the [registry](spec/anas/requirements.json) for offline use.
 
@@ -69,7 +69,9 @@ axp-assess explain surface:gui
 axp-assess explain audit-report.json --check HI-6 --json
 ```
 
-For standards changes, edit the rule and failure entries and the verification method table in the guide. Update the engineering map in [the ledger](spec/ledger.json) and keep [rule IDs](spec/anas/ids.json) stable. Regenerate the index with `python3 scripts/standards.py --write`. Rebuild the binary after regeneration. CI uses Python 3.12 with jsonschema 4.23.0.
+Edit normative text in [RULES.md](spec/anas/RULES.md). Run `python3 scripts/standards.py --write` to regenerate the registry, linked rule excerpts and both §16 templates. Rebuild the CLI after regeneration.
+
+Keep [IDs](spec/anas/ids.json) stable and update the [ledger](spec/ledger.json) when enforcement changes. CI uses Python 3.12 and jsonschema 4.23.0.
 
 ```sh
 cargo build -p axp-assess --bin axp-assess

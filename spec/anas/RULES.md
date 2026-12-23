@@ -1,4 +1,4 @@
-# ANAS requirements · Current draft
+# ANAS requirements · Draft 0.3.0
 
 Each row defines one rule. Follow the chapter link for the reasoning and examples.
 
@@ -45,7 +45,7 @@ Each row defines one rule. Follow the chapter link for the reasoning and example
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | <a id="anas-04.01"></a>ANAS-04.01 | Ownership | MUST | all | source | Name one decision maker per fact, its object lifetime and change propagation. | Trace the write and reader back to the owning service. | HI-7 d3.unified_state_coherence |
 | <a id="anas-04.02"></a>ANAS-04.02 | Invariant parity | MUST | all | source | Enforce identical domain invariants across interfaces. | Route adapters through the same validation and try an invalid edit on both. | HI-7 |
-| <a id="anas-04.03"></a>ANAS-04.03 | Adapter storage | MUST | all | source | Forbid independently successful shadow objects. | Disconnect the owner and eliminate provider-only success paths. | HI-6 HI-7 |
+| <a id="anas-04.03"></a>ANAS-04.03 | Adapter storage | MUST | all | source | Never report success from a shadow store that can operate independently of the application. | Disconnect the owner and eliminate provider-only success paths. | HI-6 HI-7 |
 | <a id="anas-04.04"></a>ANAS-04.04 | Transport independence | MUST | all | source | Keep domain rules executable without AXP transport types. | Move decoding to the boundary and exercise the command directly. |  |
 | <a id="anas-04.05"></a>ANAS-04.05 | Shared registry | SHOULD | all:framework permits | source | Prefer one typed command definition deriving bindings, schemas and tests. | Generate descriptors and diff a changed bound against each adapter. | d2.typed_capability_schemas |
 | <a id="anas-04.06"></a>ANAS-04.06 | Session data | MAY | all | source | Allow adapter-owned grants, sessions, caches and receipts within documented freshness and offline bounds. | Expire the cache during an out-of-band edit and refetch. |  |
@@ -58,7 +58,7 @@ Each row defines one rule. Follow the chapter link for the reasoning and example
 | <a id="anas-05.01"></a>ANAS-05.01 | Fixture first | MUST | all | review | Specify each effect with an echo-resistant assertion, negative case and untouched second target before release. | Substitute an echo and strengthen the assertion until it fails. | HI-6 |
 | <a id="anas-05.02"></a>ANAS-05.02 | Authority first | MUST | all | source | Trace or implement the owner before wiring the operation and record unavailable dependencies. | Remove fallback success and fail an offline invocation. | HI-6 |
 | <a id="anas-05.03"></a>ANAS-05.03 | Command path | MUST | all | source | Implement and directly test identity, policy, validation, effect, failure and committed result at the domain boundary. | Inject commit failure and propagate the real outcome. | HI-6 |
-| <a id="anas-05.04"></a>ANAS-05.04 | Connections | MUST | all | source | Connect supported interfaces and required projections, storage and recovery to that path. | Follow an external edit through every consumer and repair lost notifications. | HI-7 |
+| <a id="anas-05.04"></a>ANAS-05.04 | Connections | MUST | all | source | Connect supported interfaces, views, storage and recovery to the same command path. | Follow an external edit through every consumer and repair lost notifications. | HI-7 |
 | <a id="anas-05.05"></a>ANAS-05.05 | Candidate | MUST | all | challenge | Discover, describe, invoke and independently observe each effect in every claimed mode. | Exercise the packaged variant with a fresh client and compare views. | HI-6 d2.semantic_execution_coverage |
 | <a id="anas-05.06"></a>ANAS-05.06 | Package | MUST | all | policy | Ship handler, schema, policy, state contract, tests and evidence together and compare tested and released surfaces. | Diff enabled feature sets and rerun changed routes. |  |
 | <a id="anas-05.07"></a>ANAS-05.07 | Exclusion | MUST | all | live | Exclude unfinished actions and options from discovery and every invocation route. | Disable the dispatcher branch and probe direct aliases and batches. | HI-6 d2.no_noop_stubs |
@@ -73,7 +73,7 @@ Each row defines one rule. Follow the chapter link for the reasoning and example
 | <a id="anas-06.04"></a>ANAS-06.04 | Grouping | MUST | all | review | Name by intent, distinguish extensions and split incompatible permission, risk, completion or recovery classes. | Separate irreversible variants and review each authorization boundary. | d2.capability_annotations |
 | <a id="anas-06.05"></a>ANAS-06.05 | Schema | MUST | all | live | Describe typed inputs, outputs, identifiers, units, bounds, defaults, ordering and pagination precisely. | Round-trip a boundary value and reject undeclared fields. | d2.typed_capability_schemas d4.runtime_schema_introspection d4.constraint_and_unit_metadata d9.strict_request_validation |
 | <a id="anas-06.06"></a>ANAS-06.06 | Guidance | MUST | all | review | Explain prerequisites, effects, follow-up actions and completion checks. | Start from a disabled operation and document how to unblock it. | d4.contextual_next_actions |
-| <a id="anas-06.07"></a>ANAS-06.07 | Read integrity | MUST | all:query | challenge | Mark reads accurately and preserve application state on every read. | Compare before and after and reclassify implicit writes. | d2.capability_annotations HI-6 |
+| <a id="anas-06.07"></a>ANAS-06.07 | Read integrity | MUST | all:query | challenge | Mark reads accurately. Preserve application state and reject fabricated or constant results when source data varies. | Compare before and after and reclassify implicit writes. | d2.capability_annotations HI-6 |
 | <a id="anas-06.08"></a>ANAS-06.08 | Errors | MUST | all | live | Distinguish unsupported, denied, unavailable, invalid, stale and failed operations with safe applicable errors. | Trigger each cause and replace generic success with actionable errors. | d4.typed_failure_diagnostics |
 | <a id="anas-06.09"></a>ANAS-06.09 | Alternate routes | MUST | all | challenge | Enforce equivalent permissions through generic and specialized routes. | Attempt a denied action through batch and apply policy after dispatch. | d9.grants_and_delegation |
 
@@ -214,7 +214,7 @@ Each row defines one rule. Follow the chapter link for the reasoning and example
 | <a id="anas-17.03"></a>ANAS-17.03 | Blind task | MUST | all:Native audit | external | Run blind discovery and execution from the task and allowed resources. | Remove preselected tools and retain the discovery transcript. | HI-8 d1.blind_discovery_success |
 | <a id="anas-17.04"></a>ANAS-17.04 | Checker | MUST | all:Native audit | external | Verify through a fresh authorized AXP session on intended resources and reopen durable outputs. | Replace actor readback with an independent reopen and compare content. | HI-7 d6.independent_checker_audit |
 | <a id="anas-17.05"></a>ANAS-17.05 | Privacy | MUST | all:private verification | review | Withhold unverifiable claims without relaxing access. | Provide a scoped checker or record the gap. | d9.grants_and_delegation |
-| <a id="anas-17.06"></a>ANAS-17.06 | Audit scope | MUST | all:Native audit | external | Follow pinned Platinum scenarios, budgets, probes, provenance and ticket rules separately from operation tests. | Deduplicate repeated scenarios and recompute friction from job records. | HI-8 d10.friction_budgets_met |
+| <a id="anas-17.06"></a>ANAS-17.06 | Audit scope | MUST | all:Native audit | external | Follow Platinum rules for scenarios, budgets, probes, provenance and tickets. Never count copies of one scenario as independent tests. | Deduplicate repeated scenarios and recompute friction from job records. | HI-8 d10.friction_budgets_met |
 | <a id="anas-17.07"></a>ANAS-17.07 | Corroboration | MUST | all:Native audit | challenge | Corroborate outcomes with fixture consequences and local artifact validation and withhold claims vulnerable to common fabrication. | Add a downstream consumer and document residual blind spots. | HI-7 d6.independent_checker_audit |
 | <a id="anas-17.08"></a>ANAS-17.08 | Read authority | MUST | all:read or preview | live | Derive read-only treatment solely from authoritative describe annotations or explicit dry run. | Supply a misleading variant label and use the described contract. | d2.capability_annotations |
 
@@ -249,10 +249,10 @@ Each row defines one rule. Follow the chapter link for the reasoning and example
 | <a id="anas-19.05"></a>ANAS-19.05 | Unaffected controls | MUST | all | challenge | Verify unrelated targets, unauthorized scopes and collateral effects remain untouched. | Seed protected neighbors and compare every relevant field after each action. | HI-7 |
 | <a id="anas-19.06"></a>ANAS-19.06 | Wrong-target verification | MUST | all:targeted operation | challenge | Reject invalid targets and detect misdirected execution. | Swap target identities and inspect both consumers. | HI-6 |
 | <a id="anas-19.07"></a>ANAS-19.07 | Read-only verification | MUST | all:read-only operation | challenge | Require distinct independently expected results on at least two distinguishable inputs or source states without mutation. | Vary the source independently and reject constant or empty answers. | HI-6 HI-7 |
-| <a id="anas-19.08"></a>ANAS-19.08 | Production execution path | MUST | all | challenge | Run acceptance against the real compiled release path without mocks or synthetic substitutes. | Record which binary ran and open its output with a real consumer. | HI-6 |
-| <a id="anas-19.09"></a>ANAS-19.09 | Anti-tautological acceptance | MUST | all:fault injection | source | Inject defective doubles into the real path and forbid literal-fed helper acceptance. | Replace the dependency at its boundary and rerun the unchanged acceptance suite. | HI-6 |
-| <a id="anas-19.10"></a>ANAS-19.10 | Production permission enforcement | MUST | all | challenge | Keep production grants and isolation active throughout acceptance. | Remove unsafe overrides and rerun allowed and denied cases. | d9.grants_and_delegation |
-| <a id="anas-19.11"></a>ANAS-19.11 | Class selection | MUST | all | review | Apply all relevant operation models with independently justified equivalent controls for undefined transitions. | Inspect every side effect and add omitted recovery and replay challenges. | HI-6 |
+| <a id="anas-19.08"></a>ANAS-19.08 | Production execution path | MUST | all | challenge | Run acceptance through the compiled release binary. Never substitute mock adapters or synthetic output. | Record which binary ran and open its output with a real consumer. | HI-6 |
+| <a id="anas-19.09"></a>ANAS-19.09 | Anti-tautological acceptance | MUST | all:fault injection | source | Inject a defective component into the real execution path. Never test only a helper with hardcoded answers. | Replace the dependency at its boundary and rerun the unchanged acceptance suite. | HI-6 |
+| <a id="anas-19.10"></a>ANAS-19.10 | Production permission enforcement | MUST | all | challenge | Keep production grants and isolation active. Reject `--unsafe-disable-grants` during acceptance. | Remove unsafe overrides and rerun allowed and denied cases. | d9.grants_and_delegation |
+| <a id="anas-19.11"></a>ANAS-19.11 | Class selection | MUST | all | review | Choose every applicable operation model. If a transition is undefined, justify an equivalent independent control. | Inspect every side effect and add omitted recovery and replay challenges. | HI-6 |
 
 ## [ANAS-20](ANAS.md#anas-20) Evidence integrity
 
@@ -270,7 +270,7 @@ Each row defines one rule. Follow the chapter link for the reasoning and example
 
 | ID | Title | Strength | Scope | Method | Requirement | Repair and retest | Related checks |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| <a id="anas-21.01"></a>ANAS-21.01 | Unified file | SHOULD | all | policy | Prefer one root axp.toml for app, conformance, assessment plans and compact coverage inventory. | Consolidate duplicate configuration or record equivalent safeguards. | C6 |
+| <a id="anas-21.01"></a>ANAS-21.01 | Unified file | SHOULD | all | policy | Prefer a root `axp.toml` and compact `coverage/*.toml` inventories. Document equivalent configuration and inventory controls if you use another layout. | Consolidate duplicate configuration or record equivalent safeguards. | C6 |
 | <a id="anas-21.02"></a>ANAS-21.02 | Application dispatch | MUST | all:capabilities exposed | live | Declare a safe side-effect-free conformance tool with needed parameters and exercise real application dispatch. | Replace protocol-only runs and inspect the dispatch transcript. | HI-1 |
 | <a id="anas-21.03"></a>ANAS-21.03 | Trust separation | MUST | all:project configuration | policy | Exclude trust roots, signing keys, expected certification digests, self-audit assertions and verdicts from project wiring. | Remove applicant trust material and review configuration inputs. |  |
 | <a id="anas-21.04"></a>ANAS-21.04 | Verifier control | MUST | all:independent verification | provenance | Give verifier-controlled pins and manifests precedence over developer configuration. | Supply conflicting project values and verify independent rejection. |  |

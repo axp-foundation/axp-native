@@ -109,11 +109,9 @@ pub fn derive_evidence_class(
 
     let derived = if launch_lower.as_deref() == Some("unit_test") || runner_is_unit {
         EvidenceClass::UnitTest
-    } else if matches!(
-        launch_lower.as_deref(),
-        Some("integration_mock" | "mock_server")
-    ) || (!has_production_identity
-        && launch_lower.as_deref().is_some_and(|l| l.contains("mock")))
+    } else if launch_lower
+        .as_deref()
+        .is_some_and(|l| l.contains("mock") || l.contains("--unsafe-disable-grants"))
     {
         EvidenceClass::IntegrationMock
     } else if has_production_identity
@@ -138,6 +136,12 @@ pub fn derive_evidence_class(
         ));
     }
 
+    if launch_lower
+        .as_deref()
+        .is_some_and(|context| context.contains("--unsafe-disable-grants"))
+    {
+        integrity_errors.push("ANAS-19.10: launch disables grant enforcement".into());
+    }
     let no_errors = integrity_errors.is_empty();
     let eligible_for_production_credit = no_errors
         && matches!(
@@ -658,6 +662,23 @@ mod tests {
         assert_eq!(res.derived, EvidenceClass::IntegrationMock);
         assert!(!res.eligible_for_production_credit);
         assert!(!res.integrity_errors.is_empty());
+    }
+
+    #[test]
+    fn launch_overrides_disqualify_even_with_a_candidate_digest() {
+        for launch in ["integration_mock", "candidate --unsafe-disable-grants"] {
+            let ctx = ProvenanceContext {
+                executable_sha256: Some(VALID_SHA256.into()),
+                launch_context: Some(launch.into()),
+                has_independent_challenge: true,
+                fixture_owned_by_assessor: true,
+                ..Default::default()
+            };
+            let decision = derive_evidence_class(&ctx, Some(EvidenceClass::LiveProduction));
+            assert!(
+                !decision.eligible_for_production_credit && !decision.integrity_errors.is_empty()
+            );
+        }
     }
 
     #[test]

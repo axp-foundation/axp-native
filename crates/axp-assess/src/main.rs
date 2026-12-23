@@ -270,6 +270,9 @@ enum Commands {
     },
     /// Execute a seeded counterfactual challenge plan (`mutable` or `read_only`) against a live AXP 1.0 endpoint.
     RunCounterfactual {
+        /// Generate a fresh assessor seed for a mutable string setter (omit value_b and value_c).
+        #[arg(long)]
+        fresh: bool,
         /// Base URL of the running AXP 1.0 server.
         endpoint: String,
         /// Path to the `CounterfactualChallengePlan` JSON file (defaults to `axp.toml` `[assessment].counterfactual_plan`).
@@ -334,7 +337,7 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Run the 56-case assessor mutation calibration suite (46 defects and 10 positive controls).
+    /// Run the 60-case assessor mutation calibration suite (48 defects and 12 positive controls).
     CalibrateMutations {
         /// Optional path to write the JSON `MutationCalibrationReport`.
         #[arg(short, long)]
@@ -722,6 +725,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
         }
         Commands::RunCounterfactual {
+            fresh,
             endpoint,
             plan,
             config,
@@ -754,11 +758,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 })?;
             let raw = fs::read_to_string(&plan)
                 .map_err(|e| format!("read counterfactual plan {}: {e}", plan.display()))?;
-            let parsed: scenarios::CounterfactualChallengePlan = serde_json::from_str(&raw)
+            let mut parsed: scenarios::CounterfactualChallengePlan = serde_json::from_str(&raw)
                 .map_err(|e| format!("parse counterfactual plan {}: {e}", plan.display()))?;
+            if fresh {
+                parsed.fresh_challenge()?;
+            }
             let res_spec =
                 probes::SessionResourceSpec::from_cli(&resources, no_resources, &workspace)?;
             let run_ctx = scenarios::ScenarioRunContext {
+                assessment_run_id: fresh.then(|| format!("cf-{}", parsed.seed)),
                 candidate_commit_sha: commit_sha,
                 executable_sha256,
                 fixture_digest,
@@ -772,6 +780,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 &parsed,
                 &run_ctx,
             )?;
+            let challenge_ok =
+                !fresh || scenarios::verifies_seeded_transition(&ev, &ev.assessment_run_id);
+            if !challenge_ok {
+                eprintln!(
+                    "ANAS-19.01: fresh challenge failed independent B/C/control verification"
+                );
+            }
             if let Some(seed) = sign_key_hex {
                 let kid = key_id.as_deref().unwrap_or("counterfactual-runner");
                 let payload = serde_json::to_vec(&ev).unwrap_or_default();
@@ -785,7 +800,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             } else {
                 println!("{serialized}");
             }
-            if ev.passed_steps == ev.total_steps && ev.total_steps > 0 {
+            if challenge_ok && ev.passed_steps == ev.total_steps && ev.total_steps > 0 {
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::from(1))
@@ -893,7 +908,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let parsed: Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("parse {}: {e}", report.display()))?;
             let sem_errors = verify_audit_report_semantics_with_policy(&parsed, None, 0);
-            let related = check.as_deref().and_then(|id| anas::lookup(id).ok());
+            let findings = anas::findings(&parsed, check.as_deref(), sem_errors.is_empty());
+            let related = check
+                .as_deref()
+                .filter(|_| parsed.get("anas").is_none_or(|v| v == &anas::reference()))
+                .and_then(|id| anas::lookup(id).ok());
             let invariant = anas::invariant(&parsed, check.as_deref())?;
             let rendered = if let Some(item) = &invariant {
                 format!(
@@ -921,7 +940,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 println!(
                     "{}",
                     serde_json::json!({
-                        "integrity_errors":sem_errors,"subject":parsed["app"],
+                        "integrity_errors":sem_errors,"subject":parsed["app"],"report_anas":parsed["anas"],"guidance_anas":anas::reference(),"findings":findings,
                         "scoring_trace":trace,"explanation":rendered,"guidance":related,
                         "verdict":parsed["computed_verdict"],"invariant":invariant
                     })
@@ -941,6 +960,25 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     );
                 }
                 print!("{rendered}");
+                for finding in &findings {
+                    println!(
+                        "{} · {} · {}",
+                        finding["check"], finding["confidence"], finding["consequence"]
+                    );
+                    if check.is_none() {
+                        for rule in finding["possible_causes"].as_array().into_iter().flatten() {
+                            println!(
+                                "  Review {} · possible {} · {}",
+                                rule["requirement_id"],
+                                rule["possible_failure_ids"],
+                                rule["remediation"]
+                            );
+                        }
+                    }
+                }
+                if parsed.get("anas").is_none() {
+                    println!("Report ANAS edition unspecified. Guidance uses the embedded draft.");
+                }
                 if let Some(result) = related {
                     anas::display(&result, false);
                 }

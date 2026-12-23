@@ -13,6 +13,7 @@ coverage = ["dep:axp-coverage", "dep:axp-coverage-codegraph"]
 
 [dependencies]
 clap.workspace = true
+getrandom = "0.4"
 ed25519-dalek.workspace = true
 jsonschema.workspace = true
 serde.workspace = true

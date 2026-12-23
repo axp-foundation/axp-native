@@ -460,6 +460,7 @@ pub struct ReadOnlyCounterfactualCase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CounterfactualChallengePlan {
     pub suite_id: String,
+    #[serde(default)]
     pub seed: String,
     #[serde(default = "default_counterfactual_mode")]
     pub mode: String,
@@ -486,6 +487,90 @@ pub struct CounterfactualChallengePlan {
     pub fixture_digest: Option<String>,
 }
 
+fn seeded_values(seed: &str) -> (Value, Value) {
+    let digest = hex_encode(&Sha256::digest(seed.as_bytes()));
+    let short = &digest[..12];
+    (
+        json!(format!("cf-{short}-b")),
+        json!(format!("cf-{short}-c")),
+    )
+}
+
+/// Check the observed B, C and stability sequence against a verifier-pinned
+/// run ID. This is only one part of eligibility. The caller verifies signature,
+/// fixture, executable and suite bindings separately.
+pub fn verifies_seeded_transition(ev: &ScenarioEvidence, run_id: &str) -> bool {
+    let Some(seed) = run_id.strip_prefix("cf-") else {
+        return false;
+    };
+    if seed.len() != 64
+        || !seed.bytes().all(|c| c.is_ascii_hexdigit())
+        || ev.assessment_run_id != run_id
+        || !(3..=4).contains(&ev.observations.len())
+        || ev
+            .observations
+            .get(3)
+            .is_some_and(|x| x.variant != "counterfactual_restore")
+        || ev.primary_session_id.trim().is_empty()
+        || ev.observer_session_id.trim().is_empty()
+        || ev.passed_steps != ev.total_steps
+        || ev.total_steps != ev.observations.len()
+        || ev.primary_session_id == ev.observer_session_id
+        || !recompute_duplicate_job_ids(&ev.observations).is_empty()
+    {
+        return false;
+    }
+    let (b, c) = seeded_values(seed);
+    let first = &ev.observations[0];
+    let Some(target) = first.predicate_observations.first() else {
+        return false;
+    };
+    let sequence = [
+        ("counterfactual_a_to_b", &b, None),
+        ("counterfactual_b_to_c", &c, Some(&b)),
+        ("counterfactual_already_satisfied", &c, Some(&c)),
+    ];
+    for (obs, (variant, after, before)) in ev.observations.iter().zip(sequence) {
+        let [pred] = obs.predicate_observations.as_slice() else {
+            return false;
+        };
+        if obs.variant != variant
+            || obs.challenge_seed.as_deref() != Some(seed)
+            || obs.capability != first.capability
+            || obs.operation != first.operation
+            || obs.target_uri.as_deref() != Some(&target.uri)
+            || obs.contract_read_only
+            || obs.dry_run
+            || obs.expect_denied
+            || obs.terminal_status != "exited"
+            || !obs.passed
+            || obs.job_id.as_deref().is_none_or(str::is_empty)
+            || pred.uri != target.uri
+            || pred.pointer != target.pointer
+            || pred.op != "equals"
+            || pred.expected.as_ref() != Some(after)
+            || pred.after_value.as_ref() != Some(after)
+            || pred.before_value.is_none()
+            || before.is_some_and(|v| pred.before_value.as_ref() != Some(v))
+            || (before.is_none() && pred.before_value.as_ref() == Some(after))
+            || obs.unaffected_observations.is_empty()
+            || obs.unaffected_observations.len() != first.unaffected_observations.len()
+            || !obs
+                .unaffected_observations
+                .iter()
+                .zip(&first.unaffected_observations)
+                .all(|(u, base)| u.uri == base.uri && u.before_value == base.before_value)
+            || obs.unaffected_observations.iter().any(|u| {
+                u.uri == target.uri || u.before_value.is_none() || u.before_value != u.after_value
+            })
+        {
+            return false;
+        }
+    }
+    first.params_sha256 != ev.observations[1].params_sha256
+        && ev.observations[1].params_sha256 == ev.observations[2].params_sha256
+}
+
 impl CounterfactualChallengePlan {
     /// Returns `(value_b, value_c)` using explicit values when provided or deterministic values
     /// derived from `self.seed` when both are omitted.
@@ -493,12 +578,21 @@ impl CounterfactualChallengePlan {
         if let (Some(vb), Some(vc)) = (&self.value_b, &self.value_c) {
             return (vb.clone(), vc.clone());
         }
-        let seed_digest = Sha256::digest(self.seed.as_bytes());
-        let short_hash = &hex_encode(&seed_digest)[..12];
-        (
-            Value::String(format!("cf-{short_hash}-b")),
-            Value::String(format!("cf-{short_hash}-c")),
-        )
+        seeded_values(&self.seed)
+    }
+
+    /// Generate outside the application, before opening any session. Limit this
+    /// model to string setters so we never invent invalid typed inputs.
+    pub fn fresh_challenge(&mut self) -> Result<(), String> {
+        if self.mode != "mutable" || self.value_b.is_some() || self.value_c.is_some() {
+            return Err(
+                "--fresh requires a mutable string setter without value_b or value_c".into(),
+            );
+        }
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| format!("challenge randomness: {e}"))?;
+        self.seed = hex_encode(&bytes);
+        self.validate()
     }
 
     /// Validates all required plan fields, mode constraints, and counterfactual distinctness.

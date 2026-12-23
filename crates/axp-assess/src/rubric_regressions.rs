@@ -790,7 +790,23 @@ fn regress_d9_d10_all_checks_paired_positive_and_negative() {
         find_check_status(&r, "D9", "d9.grants_and_delegation"),
         "fail"
     );
-    assert!(find_check_evidence(&r, "D9", "d9.grants_and_delegation").contains("false"));
+    let denial = find_check_evidence(&r, "D9", "d9.grants_and_delegation");
+    assert!(denial.contains("denied=false") && denial.contains("payload leaked=true"));
+    let findings = crate::anas::findings(&r, Some("d9.grants_and_delegation"), true);
+    assert_eq!(findings[0]["status"], "fail");
+    assert_eq!(findings[0]["observed"], denial);
+    assert!(
+        findings[0]["possible_causes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cause| cause["requirement_id"] == "ANAS-19.10"
+                && cause["possible_failure_ids"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("AF-015")))
+    );
+    assert!(crate::anas::findings(&rep, Some("d9.grants_and_delegation"), true).is_empty());
     drop(d_grant);
 
     // Negative: d9.hidden_admin_approval_tools

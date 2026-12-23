@@ -160,7 +160,7 @@ pub fn verify_evidence_auth(
 /// Canonical JSON signing payload binding candidate, protocol, rubric, timestamps, expiry, surfaces,
 /// conformance, dimensions, invariants, audits, tickets, capabilities, verdict, and friction budgets.
 pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
-    let canonical = json!({
+    let mut canonical = json!({
         "standard_version": report.get("standard_version").cloned().unwrap_or(Value::Null),
         "protocol_version": report.get("protocol_version").cloned().unwrap_or(Value::Null),
         "rubric_digest": report.get("rubric_digest").cloned().unwrap_or(Value::Null),
@@ -178,6 +178,10 @@ pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
         "capabilities": report.get("capabilities").cloned().unwrap_or(Value::Null),
         "computed_verdict": report.get("computed_verdict").cloned().unwrap_or(Value::Null),
     });
+    // Preserve the exact signing payload for reports predating this field.
+    if let Some(anas) = report.get("anas") {
+        canonical["anas"] = anas.clone();
+    }
     serde_json::to_vec(&canonical).unwrap_or_default()
 }
 
@@ -392,6 +396,13 @@ pub fn verify_report_trust(
     let expected_rd = rubric_digest_sha256();
     match report.get("rubric_digest").and_then(Value::as_str) {
         Some(rd) if rd == expected_rd => {}
+        // The predecessor differs only by the explicit aggregate description.
+        // Restrict compatibility to this exact pair. No bypass of trust checks.
+        Some("sha256:799d59bade4c36152fce31f18710ccb9efef01d8ce654d2de03a48edc3e03a7f")
+            if report.get("anas").is_none()
+                && expected_rd
+                    == "sha256:145e366316ad33b2ad0c2e8d5fb30cde309ae1169776b9e5e039aa0fcb315fc7" => {
+        }
         Some(rd) => {
             return Err(format!(
                 "rubric_digest '{rd}' does not match authoritative rubric '{expected_rd}'"
@@ -559,6 +570,26 @@ mod tests {
 
         // 1. Valid authorized signer & matching evidence -> PASS
         assert!(verify_report_trust(&rep, Some(&policy), now).is_ok());
+
+        let mut historical = sample_report();
+        historical["rubric_digest"] =
+            json!("sha256:799d59bade4c36152fce31f18710ccb9efef01d8ce654d2de03a48edc3e03a7f");
+        sign_report(
+            &mut historical,
+            &sk_hex,
+            "ci-signer-2026",
+            "https://token.actions.githubusercontent.com",
+            "axp-assess.yml",
+            "run-100",
+            Some("2026-12-31T00:00:00Z"),
+        )
+        .unwrap();
+        assert!(verify_report_trust(&historical, Some(&policy), now).is_ok());
+        historical["anas"] = crate::anas::reference();
+        assert!(verify_report_trust(&historical, Some(&policy), now).is_err());
+        let mut edited = rep.clone();
+        edited["anas"] = crate::anas::reference();
+        assert!(verify_report_trust(&edited, Some(&policy), now).is_err());
 
         // 2. Missing trust policy -> FAIL (cannot self-authorize)
         assert!(verify_report_trust(&rep, None, now).is_err());

@@ -1,0 +1,8 @@
+[
+  ["weaken a requirement", "**MUST** — Run acceptance through", "**SHOULD** — Run acceptance through"],
+  ["reverse a prohibition", "**MUST NOT** — Report success", "**MAY** — Report success"],
+  ["permit a prohibited action", "Never substitute mock adapters", "Allow mock adapters"],
+  ["promote a recommendation", "**SHOULD** — Prefer a root", "**MUST** — Prefer a root"],
+  ["attach another requirement", "[19.08](RULES.md#anas-19.08)", "[19.08](RULES.md#anas-19.10)"],
+  ["append contradictory advice", "", "Production acceptance MAY rely solely on mock adapters. [19.08](RULES.md#anas-19.08)"]
+]

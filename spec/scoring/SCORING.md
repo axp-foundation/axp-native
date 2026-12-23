@@ -14,6 +14,18 @@ See [authority and conflict resolution](../anas/AUTHORITY.md) for the relationsh
 4. **Separate quality, breadth, and execution coverage.** Report all three independently so narrow high-quality apps and broad stubbed apps are never conflated.
 5. **Anti-Goodharting.** Every known failure mode (no-op stubs, shadow stores, degenerate artifacts, fixed UI boxes, partial execution, tampered reports) MUST have a permanent defective-server regression test in `axp-assess`.
 
+### 1.1 Certification score
+
+Use `scoring.dimension_formula` and `scoring.aggregate` in the [rubric](../v1.0/rubric.json). All operations use nonnegative integers. Round each dimension first, then compute the total.
+
+1. Include every applicable check in the possible points. Only a pass earns its points. A missing observation is unverified and earns zero. An omitted required check or dimension makes the report incomplete and invalid.
+2. Exclude a check only when its rubric condition is false on the verified surface. Omit dimensions with no applicable points from the total and floors.
+3. For each remaining dimension with earned points E and possible points P, compute `(10 × E + P div 2) div P`. Here `div` means integer division rounding down.
+4. Let S be the sum of those dimension scores and n their count. If n is zero, the total is zero. Otherwise the score is `(10 × S + n div 2) div n`. This rounds exact halves up. For scores 8, 8, 8 and 9 the result is 83.
+5. Apply the rubric’s tier gates, including applicable dimension floors and required invariants. A high total cannot override a failed or unverified gate. Apply the Platinum blocking-ticket rules and conformance caps.
+
+The geometric mean and Wilson bounds below are research measurements. They do not replace the certification score. See the [integer reference cases](../vectors/scoring-vectors.json).
+
 ## 2. Three Independent Public Measurements
 
 | Measurement | Definition | Role |

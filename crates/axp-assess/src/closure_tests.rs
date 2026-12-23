@@ -507,7 +507,8 @@ fn run_cf_cli(mode: CfServerMode, plan: &Value, label: &str) -> (std::process::E
     let srv = spawn_cf_server(mode);
     let plan_file = write_temp_json(&format!("{label}-plan"), plan);
     let out_file = temp_file(&format!("{label}-out"), "json");
-    let status = Command::new(axp_assess_bin())
+    let mut command = Command::new(axp_assess_bin());
+    let status = command
         .args([
             "run-counterfactual",
             &srv.endpoint,
@@ -515,6 +516,7 @@ fn run_cf_cli(mode: CfServerMode, plan: &Value, label: &str) -> (std::process::E
             "--output",
             out_file.0.to_str().unwrap(),
         ])
+        .args((plan["mode"] == "mutable" && plan.get("value_b").is_none()).then_some("--fresh"))
         .status()
         .expect("execute axp-assess run-counterfactual");
     let raw = fs::read_to_string(&out_file.0).unwrap_or_else(|_| "{}".to_string());
@@ -915,6 +917,26 @@ fn section_g_tamper_10_incorrect_computed_max_tier() {
 // ============================================================================
 
 #[test]
+fn fresh_cli_challenge_rejects_replay_and_modified_observations() {
+    let mut plan = mutable_plan_json();
+    for k in ["value_b", "value_c", "seed"] {
+        plan.as_object_mut().unwrap().remove(k);
+    }
+    let (first, a) = run_cf_cli(CfServerMode::CorrectMutable, &plan, "fresh-a");
+    let (second, b) = run_cf_cli(CfServerMode::CorrectMutable, &plan, "fresh-b");
+    assert!(first.success() && second.success(), "{a} {b}");
+    assert_ne!(a["assessment_run_id"], b["assessment_run_id"]);
+    let mut raw: crate::scenarios::ScenarioEvidence = serde_json::from_value(a).unwrap();
+    let verify = crate::scenarios::verifies_seeded_transition;
+    assert!(verify(&raw, &raw.assessment_run_id));
+    assert!(!verify(&raw, b["assessment_run_id"].as_str().unwrap()));
+    raw.observations[1].predicate_observations[0].after_value = Some(json!("wrong"));
+    assert!(!verify(&raw, &raw.assessment_run_id));
+    let (bad, ev) = run_cf_cli(CfServerMode::ConstantPlausible, &plan, "fresh-bad");
+    assert!(!bad.success() && ev["observations"].is_array());
+}
+
+#[test]
 fn section_c_cli_01_correct_mutable_passes() {
     let (status, ev) = run_cf_cli(
         CfServerMode::CorrectMutable,
@@ -1058,6 +1080,8 @@ fn section_h_cli_cross_entry_point_consistency() {
             String::from_utf8_lossy(&output.stderr)
         );
         let diagnostic: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(diagnostic["report_anas"], crate::anas::reference());
+        assert_eq!(diagnostic["guidance"]["version"], "0.3.0");
         assert_eq!(diagnostic["guidance"]["status"], "draft");
         assert_eq!(diagnostic["guidance"]["subject"], check);
         assert!(

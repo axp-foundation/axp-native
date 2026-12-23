@@ -38,9 +38,7 @@ HI-8 and the rubric’s `self_audit` label refer to the audit workflow. The asse
 
 ### Which score determines the tier?
 
-The rubric defines dimension rounding and tier thresholds. It leaves the total score equation unspecified.
-
-The current verifier adds the applicable dimension scores, scales the sum to 100 and rounds halves up. The geometric model and reliability thresholds remain proposals. Refer disputed scores to governance before changing the calculation.
+The [rubric](../v1.0/rubric.json) defines the integer total, tier thresholds and floors. [Scoring §1.1](../scoring/SCORING.md#11-certification-score) gives the calculation and a worked example. A high total cannot override a required gate.
 
 ### Does the assessor need source code?
 

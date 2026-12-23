@@ -2166,7 +2166,14 @@
       "status": "manual_review"
     },
     "ANAS-19.01": {
-      "status": "unimplemented"
+      "status": "partial",
+      "positive": [
+        "M57"
+      ],
+      "negative": [
+        "M58"
+      ],
+      "manual_boundary": "Review fixture ownership and the oracle for operations other than supported string setters."
     },
     "ANAS-19.02": {
       "status": "partial",
@@ -2234,13 +2241,21 @@
       "negative": [
         "M14",
         "M26"
-      ]
+      ],
+      "manual_boundary": "A trusted runner must bind the actual executable and deployment to the observed endpoint."
     },
     "ANAS-19.09": {
       "status": "manual_review"
     },
     "ANAS-19.10": {
-      "status": "unimplemented"
+      "status": "partial",
+      "positive": [
+        "M59"
+      ],
+      "negative": [
+        "M60"
+      ],
+      "manual_boundary": "Inspect production isolation, launcher and other permission routes beyond artifact reads."
     },
     "ANAS-19.11": {
       "status": "manual_review"
@@ -2323,7 +2338,7 @@
   },
   "calibration": {
     "ci_job": "rust",
-    "test": "mutation_calibration::tests::mutation_calibration_all_56_cases_zero_escapes_and_all_positive_controls_pass",
+    "test": "mutation_calibration::tests::mutation_calibration_all_60_cases_zero_escapes_and_all_positive_controls_pass",
     "cases": {
       "M01": {
         "title": "Successful mutation without actual effect",
@@ -2660,6 +2675,34 @@
         "mechanism": "behavioural_http",
         "evidence_ref": "scenarios::run_scenario_suite_with_context + scenarios::recompute_duplicate_job_ids",
         "is_positive_control": true
+      },
+      "M57": {
+        "title": "Fresh assessor inputs reach the independent observer",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::verifies_seeded_transition",
+        "is_positive_control": true,
+        "affected_assertion": "ANAS-19.01"
+      },
+      "M58": {
+        "title": "Server replays the published B,C,C answers",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "scenarios::verifies_seeded_transition",
+        "is_positive_control": false,
+        "affected_assertion": "ANAS-19.01"
+      },
+      "M59": {
+        "title": "Authorized bytes match and restricted full and range reads are denied",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "probes::run_live_probes",
+        "is_positive_control": true,
+        "affected_assertion": "ANAS-19.10"
+      },
+      "M60": {
+        "title": "Restricted artifact range leaks protected bytes",
+        "mechanism": "behavioural_http",
+        "evidence_ref": "probes::run_live_probes",
+        "is_positive_control": false,
+        "affected_assertion": "ANAS-19.10"
       }
     }
   }

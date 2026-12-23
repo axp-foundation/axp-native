@@ -1,4 +1,6 @@
 {
+  "standard": "ANAS",
+  "version": "0.3.0",
   "status": "draft",
   "requirements": [
     {
@@ -475,7 +477,7 @@
       "strength": "mandatory",
       "applicability": "all",
       "surface": "all",
-      "summary": "Forbid independently successful shadow objects.",
+      "summary": "Never report success from a shadow store that can operate independently of the application.",
       "source": "spec/anas/RULES.md#anas-04.03",
       "remediation": "Disconnect the owner and eliminate provider-only success paths.",
       "remediation_ref": "spec/anas/RULES.md#anas-04.03",
@@ -711,7 +713,7 @@
       "strength": "mandatory",
       "applicability": "all",
       "surface": "all",
-      "summary": "Connect supported interfaces and required projections, storage and recovery to that path.",
+      "summary": "Connect supported interfaces, views, storage and recovery to the same command path.",
       "source": "spec/anas/RULES.md#anas-05.04",
       "remediation": "Follow an external edit through every consumer and repair lost notifications.",
       "remediation_ref": "spec/anas/RULES.md#anas-05.04",
@@ -1051,7 +1053,7 @@
       "strength": "conditional_mandatory",
       "applicability": "all:query",
       "surface": "all",
-      "summary": "Mark reads accurately and preserve application state on every read.",
+      "summary": "Mark reads accurately. Preserve application state and reject fabricated or constant results when source data varies.",
       "source": "spec/anas/RULES.md#anas-06.07",
       "remediation": "Compare before and after and reclassify implicit writes.",
       "remediation_ref": "spec/anas/RULES.md#anas-06.07",
@@ -3997,7 +3999,7 @@
       "strength": "conditional_mandatory",
       "applicability": "all:Native audit",
       "surface": "all",
-      "summary": "Follow pinned Platinum scenarios, budgets, probes, provenance and ticket rules separately from operation tests.",
+      "summary": "Follow Platinum rules for scenarios, budgets, probes, provenance and tickets. Never count copies of one scenario as independent tests.",
       "source": "spec/anas/RULES.md#anas-17.06",
       "remediation": "Deduplicate repeated scenarios and recompute friction from job records.",
       "remediation_ref": "spec/anas/RULES.md#anas-17.06",
@@ -4565,7 +4567,8 @@
       "verification": "challenge",
       "methods": [
         "runtime_probe",
-        "independent_challenge"
+        "independent_challenge",
+        "manual_review"
       ],
       "enforcement": "combined",
       "evidence_classes": [
@@ -4814,7 +4817,7 @@
       "strength": "mandatory",
       "applicability": "all",
       "surface": "all",
-      "summary": "Run acceptance against the real compiled release path without mocks or synthetic substitutes.",
+      "summary": "Run acceptance through the compiled release binary. Never substitute mock adapters or synthetic output.",
       "source": "spec/anas/RULES.md#anas-19.08",
       "remediation": "Record which binary ran and open its output with a real consumer.",
       "remediation_ref": "spec/anas/RULES.md#anas-19.08",
@@ -4823,7 +4826,8 @@
       "verification": "challenge",
       "methods": [
         "runtime_probe",
-        "independent_challenge"
+        "independent_challenge",
+        "manual_review"
       ],
       "enforcement": "combined",
       "evidence_classes": [
@@ -4854,7 +4858,7 @@
       "strength": "conditional_mandatory",
       "applicability": "all:fault injection",
       "surface": "all",
-      "summary": "Inject defective doubles into the real path and forbid literal-fed helper acceptance.",
+      "summary": "Inject a defective component into the real execution path. Never test only a helper with hardcoded answers.",
       "source": "spec/anas/RULES.md#anas-19.09",
       "remediation": "Replace the dependency at its boundary and rerun the unchanged acceptance suite.",
       "remediation_ref": "spec/anas/RULES.md#anas-19.09",
@@ -4885,7 +4889,7 @@
       "strength": "mandatory",
       "applicability": "all",
       "surface": "all",
-      "summary": "Keep production grants and isolation active throughout acceptance.",
+      "summary": "Keep production grants and isolation active. Reject `--unsafe-disable-grants` during acceptance.",
       "source": "spec/anas/RULES.md#anas-19.10",
       "remediation": "Remove unsafe overrides and rerun allowed and denied cases.",
       "remediation_ref": "spec/anas/RULES.md#anas-19.10",
@@ -4894,7 +4898,8 @@
       "verification": "challenge",
       "methods": [
         "runtime_probe",
-        "independent_challenge"
+        "independent_challenge",
+        "manual_review"
       ],
       "enforcement": "combined",
       "evidence_classes": [
@@ -4922,7 +4927,7 @@
       "strength": "mandatory",
       "applicability": "all",
       "surface": "all",
-      "summary": "Apply all relevant operation models with independently justified equivalent controls for undefined transitions.",
+      "summary": "Choose every applicable operation model. If a transition is undefined, justify an equivalent independent control.",
       "source": "spec/anas/RULES.md#anas-19.11",
       "remediation": "Inspect every side effect and add omitted recovery and replay challenges.",
       "remediation_ref": "spec/anas/RULES.md#anas-19.11",
@@ -5174,7 +5179,7 @@
       "strength": "recommendation",
       "applicability": "all",
       "surface": "all",
-      "summary": "Prefer one root axp.toml for app, conformance, assessment plans and compact coverage inventory.",
+      "summary": "Prefer a root `axp.toml` and compact `coverage/*.toml` inventories. Document equivalent configuration and inventory controls if you use another layout.",
       "source": "spec/anas/RULES.md#anas-21.01",
       "remediation": "Consolidate duplicate configuration or record equivalent safeguards.",
       "remediation_ref": "spec/anas/RULES.md#anas-21.01",
@@ -6117,7 +6122,14 @@
       "status": "manual_review"
     },
     "ANAS-19.01": {
-      "status": "unimplemented"
+      "status": "partial",
+      "positive": [
+        "M57"
+      ],
+      "negative": [
+        "M58"
+      ],
+      "manual_boundary": "Review fixture ownership and the oracle for operations other than supported string setters."
     },
     "ANAS-19.02": {
       "status": "partial",
@@ -6185,13 +6197,21 @@
       "negative": [
         "M14",
         "M26"
-      ]
+      ],
+      "manual_boundary": "A trusted runner must bind the actual executable and deployment to the observed endpoint."
     },
     "ANAS-19.09": {
       "status": "manual_review"
     },
     "ANAS-19.10": {
-      "status": "unimplemented"
+      "status": "partial",
+      "positive": [
+        "M59"
+      ],
+      "negative": [
+        "M60"
+      ],
+      "manual_boundary": "Inspect production isolation, launcher and other permission routes beyond artifact reads."
     },
     "ANAS-19.11": {
       "status": "manual_review"

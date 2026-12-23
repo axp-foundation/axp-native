@@ -3,6 +3,95 @@ use serde_json::{Value, json};
 
 const INDEX: &str = include_str!("../../../spec/anas/requirements.json");
 
+pub fn reference() -> Value {
+    let index = registry();
+    json!({"standard":index["standard"],"version":index["version"],"status":index["status"]})
+}
+
+fn registry() -> &'static Value {
+    static DATA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| serde_json::from_str(INDEX).expect("validated ANAS registry"))
+}
+
+/// Correlate observed failures with engineering leads. Never infer a cause or
+/// rescore a report. Reports from another edition keep their original evidence.
+pub fn findings(report: &Value, filter: Option<&str>, valid: bool) -> Vec<Value> {
+    let mut findings = Vec::new();
+    let rubric: Value = serde_json::from_str(crate::RUBRIC_JSON).expect("embedded rubric");
+    let index = registry();
+    let mut add = |id: &str, expected: &Value, status: &Value, observed: &Value, refs: Value| {
+        if filter.is_some_and(|f| f != id)
+            || !matches!(status.as_str(), Some("fail" | "unverified"))
+        {
+            return;
+        }
+        let mut leads = Vec::new();
+        if report
+            .get("anas")
+            .is_none_or(|edition| edition == &reference())
+        {
+            for rule in index["requirements"].as_array().into_iter().flatten() {
+                if ["invariants", "checks"].iter().any(|k| {
+                    rule[k]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|item| item == id))
+                }) {
+                    leads.push(
+                        json!({"requirement_id":rule["id"],"possible_failure_ids":rule["failures"],
+                        "remediation":rule["remediation"],"source":rule["source"]}),
+                    );
+                }
+            }
+        }
+        let confidence = if !valid {
+            "integrity_errors"
+        } else if status == "fail" {
+            "reported_failure"
+        } else {
+            "insufficient_evidence"
+        };
+        findings.push(json!({"check":id,"status":status,"expected":expected,"observed":observed,
+            "evidence_refs":refs,"confidence":confidence,"possible_causes":leads,
+            "consequence":if id.starts_with("HI-") {"Applicable invariant blocks Platinum."} else {"Zero points for this check. Apply dimension floors and tier gates."}}));
+    };
+    for dimension in rubric["dimensions"].as_array().into_iter().flatten() {
+        for check in dimension["checks"].as_array().into_iter().flatten() {
+            let Some(id) = check["id"].as_str() else {
+                continue;
+            };
+            if let Some(entry) = report["scoring_trace"]
+                .as_array()
+                .and_then(|a| a.iter().find(|e| e["requirement_id"] == id))
+            {
+                add(
+                    id,
+                    &check["summary"],
+                    &entry["recomputed_verdict"],
+                    &entry["observed_result"],
+                    entry["evidence_refs"].clone(),
+                );
+            }
+        }
+    }
+    for inv in rubric["platinum_invariants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(code), Some(name)) = (inv["code"].as_str(), inv["id"].as_str()) {
+            let obs = &report["platinum_invariants"][name];
+            add(
+                code,
+                &inv["summary"],
+                &obs["status"],
+                obs,
+                json!([format!("/platinum_invariants/{name}")]),
+            );
+        }
+    }
+    findings
+}
+
 pub fn is_query(s: &str) -> bool {
     ["ANAS-", "AF-", "HI-", "surface:"]
         .iter()
@@ -11,7 +100,7 @@ pub fn is_query(s: &str) -> bool {
 }
 
 pub fn lookup(subject: &str) -> Result<Value, String> {
-    let index: Value = serde_json::from_str(INDEX).map_err(|e| e.to_string())?;
+    let index = registry();
     let rules = index["requirements"]
         .as_array()
         .ok_or("invalid ANAS registry")?;
@@ -45,7 +134,7 @@ pub fn lookup(subject: &str) -> Result<Value, String> {
         .as_array()
         .and_then(|xs| xs.iter().find(|x| x["id"] == subject));
     Ok(json!({
-        "status":index["status"], "subject":subject, "requirements":matches,
+        "standard":index["standard"],"version":index["version"],"status":index["status"], "subject":subject, "requirements":matches,
         "failure":failure, "exception":exception,
         "certification_consequence":"No automatic tier change. Apply mapped checks and invariant gates under the pinned rubric and Platinum rules. Missing applicable proof earns no credit.",
         "confidence":"Reference only. Related failures are hypotheses. No execution observed by lookup."
@@ -58,7 +147,8 @@ pub fn display(result: &Value, machine: bool) {
         return;
     }
     println!(
-        "ANAS Draft · {}",
+        "ANAS {} Draft · {}",
+        result["version"].as_str().unwrap_or_default(),
         result["subject"].as_str().unwrap_or_default()
     );
     if let Some(exception) = result["exception"].as_str() {
@@ -137,6 +227,10 @@ mod tests {
     use super::*;
     #[test]
     fn lookup_current_draft() {
+        assert_eq!(
+            reference(),
+            json!({"standard":"ANAS","status":"draft","version":"0.3.0"})
+        );
         assert_eq!(lookup("ANAS-19.08").unwrap()["status"], "draft");
         assert_eq!(
             lookup("AF-003").unwrap()["requirements"]

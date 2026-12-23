@@ -1,6 +1,6 @@
 # AXP Native Application Standard (ANAS)
 
-**Mandatory Implementation Standard · Current draft**
+**Mandatory Implementation Standard · Draft 0.3.0**
 
 ANAS applies to developers, maintainers, reviewers and coding agents building applications for Agent Execution Protocol (AXP) 1.0.0 and AXP Native 1.0.
 
@@ -13,6 +13,8 @@ A person and an agent can have different permissions and controls. When they wor
 **How do you know the operation finished?** Check whether another authorized user or service can use the result.
 
 [Atomic obligations](RULES.md) · [Verification and adoption](GUIDE.md) · [Operation challenges](OPERATIONS.md) · [Failure catalogue](FAILURES.md) · [Who decides what](AUTHORITY.md)
+
+[Revision and migration notes](REVISIONS.md)
 
 ## Where to start
 
@@ -44,7 +46,7 @@ A person and an agent can have different permissions and controls. When they wor
 
 ANAS covers new applications, existing products adopting AXP and providers backed by another service. It applies regardless of language or framework.
 
-Every application repository MUST include ANAS in its developer and coding-agent instructions (`AGENTS.md` and `CONTRIBUTING.md`). Enforce the review checklist in pull requests and CI. [01.04](RULES.md#anas-01.04) [18.15](RULES.md#anas-18.15)
+Every application repository must include ANAS in its developer and coding-agent instructions (`AGENTS.md` and `CONTRIBUTING.md`). Enforce the review checklist in pull requests and CI. [01.04](RULES.md#anas-01.04) [18.15](RULES.md#anas-18.15)
 
 | Document | Decision it owns |
 | --- | --- |
@@ -63,7 +65,7 @@ Every application repository MUST include ANAS in its developer and coding-agent
 | **SHOULD** | Follow the recommendation or document why another approach provides equivalent protection. |
 | **MAY** | Choose whether to use the option. |
 
-The [rulebook](RULES.md) gives each requirement an ID. For example, ANAS-19 covers tests that vary the input. [ANAS-19.07](RULES.md#anas-19.07) explains how to test a read-only operation.
+The [rulebook](RULES.md) is the sole source of normative wording. This textbook explains the rules. The checklist and mandate in §16 reproduce selected rules directly. For example, ANAS-19 covers tests that vary the input. [ANAS-19.07](RULES.md#anas-19.07) explains how to test a read-only operation.
 
 Each chapter explains the rules under its heading. Examples, suggested filenames and pseudocode are illustrative. The [pull request checklist](#162-pull-request-checklist-mandatory) and [repository instructions](#163-mandatory-instructions-for-developers-and-coding-agents) are mandatory.
 
@@ -81,7 +83,7 @@ A narrowly scoped product can implement its selected operations well. A product 
 
 <a id="anas-01"></a>
 
-**[ANAS-01](RULES.md#anas-01-workflow-contracts).** The team MUST describe each workflow in terms a user can verify. [01.01](RULES.md#anas-01.01) [01.02](RULES.md#anas-01.02)
+**[ANAS-01](RULES.md#anas-01-workflow-contracts).** The team must describe each workflow in terms a user can verify. [01.01](RULES.md#anas-01.01) [01.02](RULES.md#anas-01.02)
 
 - Who acts, on what target, and from what starting state?
 - Which actions are allowed? How can the user tell whether the operation succeeded or failed?
@@ -124,7 +126,7 @@ Map each entry point to an operation and each operation to its AXP route, includ
 
 For each operation, record who owns it, whether agents can use it, why and how to test it. Revisit exclusions when an entry point changes. [02.05](RULES.md#anas-02.05)
 
-An unavailable implementation MUST remain a gap. Difficulty alone cannot justify marking it human-only, internal or inapplicable. [02.06](RULES.md#anas-02.06)
+An unavailable implementation must remain a gap. Difficulty alone cannot justify marking it human-only, internal or inapplicable. [02.06](RULES.md#anas-02.06)
 
 For example, policy may reserve final approval for a person while still letting an agent prepare and monitor the work.
 
@@ -134,9 +136,9 @@ For example, policy may reserve final approval for a person while still letting 
 
 **[ANAS-03](RULES.md#anas-03-full-parity).** A full-parity claim makes three commitments.
 
-1. **Scope.** You MUST name the reference build, platforms, roles and modes. [03.01](RULES.md#anas-03.01)
-2. **Outcomes.** You MUST demonstrate equivalent results for every in-scope operation, meaningful option, target and supported recovery path. [03.02](RULES.md#anas-03.02)
-3. **Controls.** Every interactive control MUST be discoverable and usable in its relevant state, or listed as an exception. Include popovers and permission prompts. [03.03](RULES.md#anas-03.03)
+1. **Scope.** You must name the reference build, platforms, roles and modes. [03.01](RULES.md#anas-03.01)
+2. **Outcomes.** You must demonstrate equivalent results for every in-scope operation, meaningful option, target and supported recovery path. [03.02](RULES.md#anas-03.02)
+3. **Controls.** Every interactive control must be discoverable and usable in its relevant state, or listed as an exception. Include popovers and permission prompts. [03.03](RULES.md#anas-03.03)
 
 Report missing product functionality separately. Parity with an incomplete browser says nothing about compatibility with every website.
 
@@ -156,13 +158,13 @@ Where an external authority reserves an action for a person, publish the boundar
 | Projection | Present an authorized, versioned view of authoritative facts | Tab strip, state resource, search index |
 | Persistence | Retain the facts covered by the durability contract | Saved document, session snapshot, receipt log |
 
-Every interface MUST enforce the same business rules for the same operation. A shared command service makes this easier to check. [04.02](RULES.md#anas-04.02)
+Every interface must enforce the same business rules for the same operation. A shared command service makes this easier to check. [04.02](RULES.md#anas-04.02)
 
 An existing command bus, UI dispatcher, library or remote API can serve this purpose. A separate process works if it calls the owner and observes the outcome. The application can use multiple databases, threads or languages.
 
-An adapter MAY manage protocol sessions, grants, subscriptions, request deduplication, artifact references and caches. [04.06](RULES.md#anas-04.06)
+An adapter may manage protocol sessions, grants, subscriptions, request deduplication, artifact references and caches. [04.06](RULES.md#anas-04.06)
 
-It MUST NOT create a separate set of business objects that can report success while the application fails. [04.03](RULES.md#anas-04.03)
+> [04.03](RULES.md#anas-04.03) **MUST NOT** — Report success from a shadow store that can operate independently of the application.
 
 A database can own bookmarks if the bookmark manager uses that database. Writing “playing” to a database cannot start an audio player.
 
@@ -189,7 +191,7 @@ Where the framework permits, define each operation once in a typed registry. Der
 - **Developer defines once:** typed parameters, bounds, domain logic, state transitions, permission requirements, preview/revision behaviour and expected outcome.
 - **Shared layer derives:** GUI command bindings, AXP capability registration, strict JSON Schemas, `CapabilityAnnotations`, grant enforcement, progress streaming and parity test scaffolding.
 
-A registry reduces boilerplate, but it does not replace independent discovery (**ANAS-02**). Assessment and CI MUST still scan user entry points outside the registry so GUI-only controls or direct mutations cannot hide from parity checks. [02.01](RULES.md#anas-02.01)
+A registry reduces boilerplate, but it does not replace independent discovery (**ANAS-02**). Assessment and CI must still scan user entry points outside the registry so GUI-only controls or direct mutations cannot hide from parity checks. [02.01](RULES.md#anas-02.01)
 
 ## 4. Build one operation end to end
 
@@ -204,7 +206,7 @@ A registry reduces boilerplate, but it does not replace independent discovery (*
 5. **Exercise a candidate build.** Use test-only registration or a private candidate to discover, describe and invoke the operation through a real client. Check the effect through a different observation path. Repeat in every claimed mode.
 6. **Publish together.** Ship the working handler, accurate schema, policy, state contract, tests and evidence together. Compare the packaged release surface with the tested one.
 
-A schema, interface trait or mock may precede implementation in a development branch. Production discovery MUST exclude unfinished actions and options. [05.07](RULES.md#anas-05.07)
+A schema, interface trait or mock may precede implementation in a development branch. Production discovery must exclude unfinished actions and options. [05.07](RULES.md#anas-05.07)
 
 A feature flag is useful only when an enabled release configuration also passes its tests. Enforce the same boundary for direct invocation, aliases, batches and generic dispatchers.
 
@@ -216,16 +218,16 @@ A feature flag is useful only when an enabled release configuration also passes 
 
 Use AXP 1.0.0 discovery and the profiles agreed on for the session. Keep the index compact. Provide argument and result details on demand.
 
-Each advertised capability MUST resolve to a real handler for all documented variants. Distinguish stable functionality from optional extensions. [06.02](RULES.md#anas-06.02) [06.03](RULES.md#anas-06.03)
+Each advertised capability must resolve to a real handler for all documented variants. Distinguish stable functionality from optional extensions. [06.02](RULES.md#anas-06.02) [06.03](RULES.md#anas-06.03)
 
 - Name capabilities by the user's intent. Prefer bounded, typed operations over a tool for each widget or an unrestricted string interpreter.
 - Split actions when permissions, risk, completion or recovery differ substantially.
 - Group related variants under typed parameters when they share permission and risk boundaries. Check and authorize each variant separately.
 - Keep `axp.index` compact. Several inventory entries can share a capability. There is no target tool count.
 - Define identifiers, units, bounds, defaults, ordering, pagination, preconditions, effects and result interpretation. Describe how to obtain valid identifiers and how to verify completion.
-- Mark read-only operations accurately. Reads MUST leave application state unchanged. If opening a message marks it read, expose that consequence as a mutation. [06.07](RULES.md#anas-06.07)
+- Mark read-only operations accurately. Reads must leave application state unchanged. If opening a message marks it read, expose that consequence as a mutation. [06.07](RULES.md#anas-06.07)
 - Distinguish unsupported functionality, missing permission, unavailable runtime dependency, invalid target, stale state and failed execution using the applicable protocol errors and safe, actionable details.
-- Constrain generic actions to the same permissions as specialized ones. If an operation is forbidden through its named capability, an alternate route MUST NOT silently bypass that restriction. [06.09](RULES.md#anas-06.09)
+- Constrain generic actions to the same permissions as specialized ones. If an operation is forbidden through its named capability, an alternate route must not silently bypass that restriction. [06.09](RULES.md#anas-06.09)
 
 A disabled control can be visible with a reason and a prerequisite. An installed capability may be temporarily unavailable. A permanent placeholder has no place in the advertised surface. Keep policy-sensitive resources hidden where disclosure itself would violate policy.
 
@@ -233,7 +235,7 @@ A disabled control can be visible with a reason and a prerequisite. An installed
 
 <a id="anas-07"></a>
 
-**[ANAS-07](RULES.md#anas-07-safe-execution).** Mutating capabilities MUST support preview, revision checks and idempotency. Bind each execution to its actor, resource scope and target. [07.01](RULES.md#anas-07.01) [07.03](RULES.md#anas-07.03) [07.04](RULES.md#anas-07.04) [07.05](RULES.md#anas-07.05) [07.06](RULES.md#anas-07.06)
+**[ANAS-07](RULES.md#anas-07-safe-execution).** Mutating capabilities must support preview, revision checks and idempotency. Bind each execution to its actor, resource scope and target. [07.01](RULES.md#anas-07.01) [07.03](RULES.md#anas-07.03) [07.04](RULES.md#anas-07.04) [07.05](RULES.md#anas-07.05) [07.06](RULES.md#anas-07.06)
 
 The following pseudocode illustrates the application logic. It does not define wire fields.
 
@@ -321,7 +323,7 @@ A window-management action that has no headless meaning must be described as suc
 
 <a id="anas-11"></a>
 
-**[ANAS-11](RULES.md#anas-11-graphical-interaction).** A graphical application MUST expose a live tree for the current view. Include menus, dialogs, nested views, overlays and application controls. [11.01](RULES.md#anas-11.01) [11.02](RULES.md#anas-11.02)
+**[ANAS-11](RULES.md#anas-11-graphical-interaction).** A graphical application must expose a live tree for the current view. Include menus, dialogs, nested views, overlays and application controls. [11.01](RULES.md#anas-11.01) [11.02](RULES.md#anas-11.02)
 
 | For each | Expose |
 | --- | --- |
@@ -367,7 +369,7 @@ On release of control, refresh state and revalidate targets, grants, approvals a
 
 <a id="anas-14"></a>
 
-**[ANAS-14](RULES.md#anas-14-jobs-and-streams).** Long-running work MUST have an observable lifecycle backed by the real worker. Define acceptance, progress where measurable, completion, failure, cancellation and recovery. [14.01](RULES.md#anas-14.01)
+**[ANAS-14](RULES.md#anas-14-jobs-and-streams).** Long-running work must have an observable lifecycle backed by the real worker. Define acceptance, progress where measurable, completion, failure, cancellation and recovery. [14.01](RULES.md#anas-14.01)
 
 Distinguish a cancellation request from a stopped worker. Check the final output and residual effects. Keep status, cancellation and response calls responsive under load.
 
@@ -397,7 +399,7 @@ If safe masking cannot be established, fail closed. Check thumbnails, recordings
 
 <a id="anas-16"></a>
 
-**[ANAS-16](RULES.md#anas-16-effect-tests).** Each advertised operation and materially distinct variant MUST have a repeatable test that can distinguish real execution from a plausible false success. [16.01](RULES.md#anas-16.01)
+**[ANAS-16](RULES.md#anas-16-effect-tests).** Each advertised operation and materially distinct variant must have a repeatable test that can distinguish real execution from a plausible false success. [16.01](RULES.md#anas-16.01)
 
 Use the release implementation, scoped disposable fixtures and a client that invokes the public AXP surface. Do not run destructive tests against real customer resources.
 
@@ -428,7 +430,7 @@ Keep fault injection outside production execution and certification. A verifier 
 
 <a id="anas-17"></a>
 
-**[ANAS-17](RULES.md#anas-17-independent-audit).** Engineering tests MAY inspect source, instrument calls, inject faults and use independent test infrastructure. Keep those results separate from the Platinum audit. [17.01](RULES.md#anas-17.01) [17.02](RULES.md#anas-17.02)
+**[ANAS-17](RULES.md#anas-17-independent-audit).** Engineering tests may inspect source, instrument calls, inject faults and use independent test infrastructure. Keep those results separate from the Platinum audit. [17.01](RULES.md#anas-17.01) [17.02](RULES.md#anas-17.02)
 
 During the audit, drive the application only through stable AXP 1.0.0 profiles. Exclude external UI drivers, debugging backdoors, direct disk inspection and outside media harnesses.
 
@@ -456,7 +458,7 @@ Read-only authority derives solely from the authoritative `axp.describe` contrac
 
 **[ANAS-19](RULES.md#anas-19-counterfactual-verification).** A test that checks only a success message can pass even when the application did nothing. Choose a result that you can observe independently.
 
-Every workflow MUST be tested with controlled inputs that vary from run to run. Save the seed and determine the expected results before invoking the application. [19.01](RULES.md#anas-19.01) [19.11](RULES.md#anas-19.11)
+Every workflow must be tested with controlled inputs that vary from run to run. Save the seed and determine the expected results before invoking the application. [19.01](RULES.md#anas-19.01) [19.11](RULES.md#anas-19.11)
 
 Use `axp-assess run-counterfactual` for supported cases. Apply the [operation-specific tests](OPERATIONS.md) here and in §16.
 
@@ -466,7 +468,7 @@ Start with a red label on one object. Keep a second object untouched.
 
 | Step | Action | What to verify | Rule |
 | --- | --- | --- | --- |
-| A → B | Set the label to blue. | Another consumer sees blue. A revision change alone MUST fail. | [19.02](RULES.md#anas-19.02) |
+| A → B | Set the label to blue. | Another consumer sees blue. A revision change alone must fail. | [19.02](RULES.md#anas-19.02) |
 | B → C | Set the label to green. | The same consumer now sees green. | [19.03](RULES.md#anas-19.03) |
 | C → C | Set it to green again. | The label stays green. The repeat earns no new mutation credit. | [19.04](RULES.md#anas-19.04) |
 | Control | Inspect the second object after each step. | Its label never changes. | [19.05](RULES.md#anas-19.05) |
@@ -478,18 +480,23 @@ For a toggle, another fresh call would change the value again. Check stability b
 
 Use at least two inputs or source states with different known answers. Verify both results and confirm that the read changes nothing.
 
-The test MUST reject a constant response, including a state resource that always returns `"entries": []` even after you add an entry. [19.07](RULES.md#anas-19.07)
+The test must reject a constant response, including a state resource that always returns `"entries": []` even after you add an entry. [19.07](RULES.md#anas-19.07)
 
 #### How to test the test
 
-- **During development**, fault-injection tests MUST put the defective component into the real execution path. Passing hardcoded values to a local helper cannot show whether the application catches the fault. [19.09](RULES.md#anas-19.09)
-- **For production acceptance**, tests MUST run the compiled application with normal grants enforced. Exclude mock adapters, synthetic images and runs with `--unsafe-disable-grants`. [19.08](RULES.md#anas-19.08) [19.10](RULES.md#anas-19.10)
+> [19.09](RULES.md#anas-19.09) **MUST** — Inject a defective component into the real execution path. Never test only a helper with hardcoded answers.
+
+Passing hardcoded values to a local helper cannot show whether the application catches the fault.
+
+> [19.08](RULES.md#anas-19.08) **MUST** — Run acceptance through the compiled release binary. Never substitute mock adapters or synthetic output.
+>
+> [19.10](RULES.md#anas-19.10) **MUST** — Keep production grants and isolation active. Reject `--unsafe-disable-grants` during acceptance.
 
 ### 11.5 What counts as evidence?
 
 <a id="anas-20"></a>
 
-**[ANAS-20](RULES.md#anas-20-evidence-integrity).** Every artifact MUST have one evidence class based on what ran and how it was launched. Editing JSON cannot change that class. [20.01](RULES.md#anas-20.01)
+**[ANAS-20](RULES.md#anas-20-evidence-integrity).** Every artifact must have one evidence class based on what ran and how it was launched. Editing JSON cannot change that class. [20.01](RULES.md#anas-20.01)
 
 The class tells you where evidence came from. The assurance level (`E0`–`E3`) tells you how the assessment was verified.
 
@@ -504,12 +511,12 @@ The class tells you where evidence came from. The assurance level (`E0`–`E3`) 
 
 Applicant-supplied flags and totals from `--self-audit` earn no points or invariant credit. [20.02](RULES.md#anas-20.02)
 
-External runners for blind agents, GUI perception, concurrency and human co-driving MUST submit raw observations linked to the assessment manifest. Use `--external-evidence` so the assessor can recompute each verdict. [20.03](RULES.md#anas-20.03)
+External runners for blind agents, GUI perception, concurrency and human co-driving must submit raw observations linked to the assessment manifest. Use `--external-evidence` so the assessor can recompute each verdict. [20.03](RULES.md#anas-20.03)
 
 | If the assessor finds | Required decision |
 | --- | --- |
-| Raw evidence is missing | The result MUST remain `unverified` and earn zero points. [20.04](RULES.md#anas-20.04) |
-| A claim contradicts the observations | The assessor MUST issue a blocking `evidence_integrity` ticket. [20.05](RULES.md#anas-20.05) |
+| Raw evidence is missing | The result must remain `unverified` and earn zero points. [20.04](RULES.md#anas-20.04) |
+| A claim contradicts the observations | The assessor must issue a blocking `evidence_integrity` ticket. [20.05](RULES.md#anas-20.05) |
 
 ## 12. Make release claims defensible
 
@@ -563,7 +570,9 @@ Use the upstream rules for self-assessed, verified, stale and revoked status. Si
 
 <a id="anas-21"></a>
 
-**[ANAS-21](RULES.md#anas-21-project-configuration).** Applications SHOULD use a single `axp.toml` at the repository root. [21.01](RULES.md#anas-21.01)
+**[ANAS-21](RULES.md#anas-21-project-configuration).** Choose a layout that keeps configuration and inventory easy to review.
+
+> [21.01](RULES.md#anas-21.01) **SHOULD** — Prefer a root `axp.toml` and compact `coverage/*.toml` inventories. Document equivalent configuration and inventory controls if you use another layout.
 
 | Section | What belongs here |
 | --- | --- |
@@ -574,11 +583,11 @@ Use the upstream rules for self-assessed, verified, stale and revoked status. Si
 
 The file layout is a recommendation. Maintaining the operation inventory, exercising a real tool and keeping trust decisions independent remain mandatory.
 
-**Application dispatch (HI-1).** Every application that exposes capabilities MUST declare a safe, side-effect-free `[conformance].tool`. Add `tool_params` when needed. Verify that `axp-conformance` runs with `with_application_tools`. [21.02](RULES.md#anas-21.02)
+**Application dispatch (HI-1).** Every application that exposes capabilities must declare a safe, side-effect-free `[conformance].tool`. Add `tool_params` when needed. Verify that `axp-conformance` runs with `with_application_tools`. [21.02](RULES.md#anas-21.02)
 
 A protocol-only run (`--no-tools`, recorded as `protocol_only_no_tools`) can earn at most `compatible`. It cannot qualify for Bronze through Platinum or count toward freezing the calibration rules.
 
-**Trust decisions.** The project file MUST NOT contain trust roots, signing keys, expected certification digests, self-audit claims or verdicts. [21.03](RULES.md#anas-21.03)
+**Trust decisions.** The project file must not contain trust roots, signing keys, expected certification digests, self-audit claims or verdicts. [21.03](RULES.md#anas-21.03)
 
 With `--trust-policy`, the verifier’s command-line pins and manifests take precedence over project settings. [21.04](RULES.md#anas-21.04)
 
@@ -699,31 +708,55 @@ Copy this into a design issue or repository document. It is a review template, n
 
 ### 16.2 Pull request checklist (mandatory)
 
-- [ ] I can trace each advertised action to its real authority and name the independent consumer that proves it worked.
-- [ ] `axp.toml` and compact `coverage/*.toml` reflect all newly reachable controls, options, and alternate routes; every `restricted` / `human_only` / `internal` entry has a product reason.
-- [ ] Schemas, `annotations.read_only`, and discovery describe only working behaviour in this build; no advertised `state://` URI returns hardcoded empty or fabricated data.
-- [ ] Counterfactual tests cover `A → B`, `B → C`, legitimate `C → C` (or 2+ distinct inputs for read-only), denial, failure, and untouched controls against the real compiled binary (zero mock acceptance wrappers, zero literal-fed tautological fault-injection helpers, zero `--unsafe-disable-grants`).
-- [ ] `[conformance].tool` exercises a real safe application capability (`with_application_tools`, not `--no-tools`).
-- [ ] Claimed modes, handoffs, persistence, and recovery have raw-observation evidence (`--external-evidence` / `--recovery-evidence`); missing collectors remain honestly `unverified` (never rescued by self-audit booleans).
-- [ ] No change to fixtures, policy, scoring, or denominators conceals an unsupported operation.
+Check every applicable item. For a recommendation, record the equivalent protection if you use another approach.
+
+- [ ] [ANAS-04.01](RULES.md#anas-04.01) **MUST** — Name one decision maker per fact, its object lifetime and change propagation.
+- [ ] [ANAS-16.05](RULES.md#anas-16.05) **MUST** — Verify through a consumer that depends on the actual effect independently of provider bookkeeping.
+- [ ] [ANAS-21.05](RULES.md#anas-21.05) **MUST** — Maintain compact exposure records for controls, variants and alternate routes with reasons for exclusions.
+- [ ] [ANAS-21.01](RULES.md#anas-21.01) **SHOULD** — Prefer a root `axp.toml` and compact `coverage/*.toml` inventories. Document equivalent configuration and inventory controls if you use another layout.
+- [ ] [ANAS-06.03](RULES.md#anas-06.03) **MUST** — Resolve each advertised capability and documented variant to its matching real handler.
+- [ ] [ANAS-06.07](RULES.md#anas-06.07) **MUST** (query) — Mark reads accurately. Preserve application state and reject fabricated or constant results when source data varies.
+- [ ] [ANAS-19.11](RULES.md#anas-19.11) **MUST** — Choose every applicable operation model. If a transition is undefined, justify an equivalent independent control. See [OPERATIONS.md](OPERATIONS.md).
+- [ ] [ANAS-19.05](RULES.md#anas-19.05) **MUST** — Verify unrelated targets, unauthorized scopes and collateral effects remain untouched.
+- [ ] [ANAS-16.06](RULES.md#anas-16.06) **MUST** — Exercise applicable conflict, replay, denial, dependency failure, cancellation and recovery paths.
+- [ ] [ANAS-19.08](RULES.md#anas-19.08) **MUST** — Run acceptance through the compiled release binary. Never substitute mock adapters or synthetic output.
+- [ ] [ANAS-19.09](RULES.md#anas-19.09) **MUST** (fault injection) — Inject a defective component into the real execution path. Never test only a helper with hardcoded answers.
+- [ ] [ANAS-19.10](RULES.md#anas-19.10) **MUST** — Keep production grants and isolation active. Reject `--unsafe-disable-grants` during acceptance.
+- [ ] [ANAS-21.02](RULES.md#anas-21.02) **MUST** (capabilities exposed) — Declare a safe side-effect-free conformance tool with needed parameters and exercise real application dispatch.
+- [ ] [ANAS-10.01](RULES.md#anas-10.01) **MUST** — Predefine allowed differences and compare equivalent workflows for identity, rules and durable content across promised modes.
+- [ ] [ANAS-20.03](RULES.md#anas-20.03) **MUST** (external audit) — Bind raw blind, GUI and co-driving observations to the manifest for independent recomputation.
+- [ ] [ANAS-20.07](RULES.md#anas-20.07) **MUST** (recovery claim) — Retain raw restart and recovery observations for the claimed candidate.
+- [ ] [ANAS-20.04](RULES.md#anas-20.04) **MUST** — Keep missing or inconclusive proof unverified with zero credit.
+- [ ] [ANAS-18.11](RULES.md#anas-18.11) **MUST** — Label samples and never extrapolate to untested work or claim execution from static metadata.
+- [ ] [ANAS-20.06](RULES.md#anas-20.06) **MUST** — Justify exclusions against actual surfaces and retain applicable failures.
 
 ### 16.3 Mandatory instructions for developers and coding agents
 
-**ANAS-01.04.** Repositories targeting AXP Native MUST include the following mandate verbatim (or by direct reference to `spec/anas/ANAS.md`) in `AGENTS.md` / `CONTRIBUTING.md`:
+Use this mandate verbatim or link directly to this section in `AGENTS.md` and `CONTRIBUTING.md`.
 
-> **ANAS Mandatory Compliance:** Follow the AXP Native Application Standard (`spec/anas/ANAS.md`) strictly. Before editing, locate the user entry point, the single owning authority (command/service/engine), every state consumer, and an independent observation path.
+> Follow ANAS 0.3.0 (draft). Before editing, trace the user action to its owner, its state consumers and an independent way to verify the result. Apply all relevant rules.
 >
-> **Forbidden shortcuts (automatic rejection):**
-> - Never create a provider-only shadow store, parallel UI/shell state, or hardcoded empty `state://` projection (`"entries": []`) to make discovery or tests pass.
-> - Never write tautological fault-injection tests that pass hardcoded literals to local helper predicates instead of injecting defective doubles into the real system.
-> - Never pass off mock/in-process adapter tests (`InProcessTestAdapter`, synthetic pixel buffers) or `--unsafe-disable-grants` runs as production behavioural verification.
-> - Never use `--no-tools`, self-audit booleans, repeated copies of one trivial step, or policy/denominator edits to inflate scores or coverage.
->
-> **Required proof**
-> - Connect GUI, headless and AXP paths to the same owner.
-> - Test every advertised operation through the real binary. Vary inputs and check untouched controls as described in §11.4.
-> - Maintain `axp.toml` and compact `coverage/*.toml` records under §12.4.
-> - Report changed files, the owner, commands run, observed effects, failures and gaps. Mark anything unobserved as `unverified`.
+> - [ANAS-01.04](RULES.md#anas-01.04) **MUST** — Include the instructions in §16.3 or link to them in your developer and agent guides.
+> - [ANAS-02.01](RULES.md#anas-02.01) **MUST** — Independently scan every supported user entry point in assessment and CI including conditional routes.
+> - [ANAS-04.01](RULES.md#anas-04.01) **MUST** — Name one decision maker per fact, its object lifetime and change propagation.
+> - [ANAS-04.03](RULES.md#anas-04.03) **MUST** — Never report success from a shadow store that can operate independently of the application.
+> - [ANAS-05.04](RULES.md#anas-05.04) **MUST** — Connect supported interfaces, views, storage and recovery to the same command path.
+> - [ANAS-06.07](RULES.md#anas-06.07) **MUST** (query) — Mark reads accurately. Preserve application state and reject fabricated or constant results when source data varies.
+> - [ANAS-16.01](RULES.md#anas-16.01) **MUST** — Give every advertised effect and materially distinct variant a repeatable false-success test.
+> - [ANAS-16.05](RULES.md#anas-16.05) **MUST** — Verify through a consumer that depends on the actual effect independently of provider bookkeeping.
+> - [ANAS-19.01](RULES.md#anas-19.01) **MUST** — Use controlled per-run seeds and independent expected outcomes for every workflow.
+> - [ANAS-19.11](RULES.md#anas-19.11) **MUST** — Choose every applicable operation model. If a transition is undefined, justify an equivalent independent control. See [OPERATIONS.md](OPERATIONS.md).
+> - [ANAS-19.05](RULES.md#anas-19.05) **MUST** — Verify unrelated targets, unauthorized scopes and collateral effects remain untouched.
+> - [ANAS-19.08](RULES.md#anas-19.08) **MUST** — Run acceptance through the compiled release binary. Never substitute mock adapters or synthetic output.
+> - [ANAS-19.09](RULES.md#anas-19.09) **MUST** (fault injection) — Inject a defective component into the real execution path. Never test only a helper with hardcoded answers.
+> - [ANAS-19.10](RULES.md#anas-19.10) **MUST** — Keep production grants and isolation active. Reject `--unsafe-disable-grants` during acceptance.
+> - [ANAS-21.01](RULES.md#anas-21.01) **SHOULD** — Prefer a root `axp.toml` and compact `coverage/*.toml` inventories. Document equivalent configuration and inventory controls if you use another layout.
+> - [ANAS-21.05](RULES.md#anas-21.05) **MUST** — Maintain compact exposure records for controls, variants and alternate routes with reasons for exclusions.
+> - [ANAS-21.02](RULES.md#anas-21.02) **MUST** (capabilities exposed) — Declare a safe side-effect-free conformance tool with needed parameters and exercise real application dispatch.
+> - [ANAS-17.06](RULES.md#anas-17.06) **MUST** (Native audit) — Follow Platinum rules for scenarios, budgets, probes, provenance and tickets. Never count copies of one scenario as independent tests.
+> - [ANAS-20.02](RULES.md#anas-20.02) **MUST** — Give self-audit booleans and aggregate counters zero points and invariant credit.
+> - [ANAS-20.04](RULES.md#anas-20.04) **MUST** — Keep missing or inconclusive proof unverified with zero credit.
+> - [ANAS-18.15](RULES.md#anas-18.15) **MUST** — Enforce §16.2 in pull requests and CI and report changes, authority, commands, effects, failures and gaps.
 
 ### 16.4 Evidence record example
 

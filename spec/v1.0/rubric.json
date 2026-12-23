@@ -24,6 +24,17 @@
       "not_applicable"
     ],
     "dimension_formula": "floor((10 * earned_applicable + floor(max_applicable / 2)) / max_applicable)",
+    "aggregate": {
+      "inputs": "integer dimension scores 0..10 after dimension_formula",
+      "include": "max_applicable > 0",
+      "denominator": "n = count(included dimensions)",
+      "formula": "floor((10 * sum(included scores) + floor(n / 2)) / n)",
+      "rounding": "integer_half_up",
+      "zero_denominator": 0,
+      "zero_credit": ["fail", "unverified", "missing_evidence"],
+      "exclusion": "Only justified not_applicable checks leave the denominator. Missing required check records invalidate the report.",
+      "precedence": "The score cannot override required conformance, applicable floors, invariants, blocking tickets or evidence caps."
+    },
     "tier_resolution": "Highest tier whose min_score, applicable dimension_floors, and required_invariants (all pass or not_applicable) are satisfied.",
     "surface_verification": "axp-assess verifies app_surfaces via live probes; false declarations fail if probes detect UI, media, stream, or mutating surfaces.",
     "revocation_policy": {

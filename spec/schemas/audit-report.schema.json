@@ -24,6 +24,17 @@
     "computed_verdict"
   ],
   "properties": {
+    "anas": {
+      "type": "object",
+      "description": "Engineering reference only. Absence means unspecified.",
+      "required": ["standard", "version", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "standard": { "const": "ANAS" },
+        "version": { "type": "string", "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$" },
+        "status": { "enum": ["draft", "stable"] }
+      }
+    },
     "schema_version": {
       "const": "1.0.0"
     },

@@ -36,6 +36,18 @@ function wilsonLowerBound95Pct(passed, total) {
   return round2(lb * 100.0)
 }
 
+// null means a dimension with no applicable checks. Keep earned zeroes.
+const rubric = JSON.parse(readFileSync(new URL('../v1.0/rubric.json', import.meta.url), 'utf8'))
+assert.equal(rubric.scoring.aggregate.rounding, 'integer_half_up')
+for (const {scores, expected} of vectors.aggregate) {
+  const applicable = scores.filter(x => x !== null)
+  const n = BigInt(applicable.length)
+  const sum = applicable.reduce((a, b) => a + BigInt(b), 0n)
+  const total = n ? (20n * sum + n) / (2n * n) : BigInt(rubric.scoring.aggregate.zero_denominator)
+  assert.equal(Number(total), expected, JSON.stringify(scores))
+}
+console.log(`PASS — ${vectors.aggregate.length} integer aggregate vectors`)
+
 for (const tc of vectors.geometric_mean) {
   const actual = weightedGeometricMean(tc.inputs)
   assert.equal(actual, tc.expected, `geometric_mean mismatch for ${JSON.stringify(tc.inputs)}`)

@@ -656,6 +656,21 @@ mod tests {
             serde_json::from_str(include_str!("../../../spec/vectors/scoring-vectors.json"))
                 .unwrap();
         let expected = reference_scoring_vectors();
+        let cases = on_disk["aggregate"].as_array().unwrap();
+        assert!(cases.len() >= 11);
+        for case in cases {
+            let scores: Vec<_> = case["scores"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| (s.as_u64().unwrap_or(0), !s.is_null()))
+                .collect();
+            assert_eq!(
+                crate::probes::compute_total_score_over_applicable(&scores),
+                case["expected"].as_u64().unwrap(),
+                "{case}"
+            );
+        }
         assert_eq!(on_disk["geometric_mean"], expected["geometric_mean"]);
         assert_eq!(on_disk["wilson_95_lb_pct"], expected["wilson_95_lb_pct"]);
     }

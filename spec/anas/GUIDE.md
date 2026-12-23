@@ -27,6 +27,28 @@
 
 An independent challenge also needs the production binary and its normal permissions. See [ANAS-19.08](RULES.md#anas-19.08) and [ANAS-19.10](RULES.md#anas-19.10).
 
+## Run a fresh challenge
+
+For a setter that accepts arbitrary test strings, use a disposable target and a separate control. Omit `value_b` and `value_c` from the plan.
+
+```sh
+axp-assess run-counterfactual "$ENDPOINT" plan.json --fresh --output observations.json
+```
+
+The runner draws a seed before opening a session. It derives two values and checks the observer’s A → B → C → C sequence. The last step must leave the result unchanged. It also checks the untouched records. A server that recognizes the published sample answers fails this test.
+
+Keep the run ID and suite digest in the assessor’s own records. When importing evidence under a trust policy, pin those values, the executable and the fixture independently. A seed in applicant JSON cannot establish who chose the inputs.
+
+A fixed plan remains useful for replay. For typed or read-only operations, use an independent fixture and the [appropriate model](OPERATIONS.md). The fresh string test cannot establish those outcomes.
+
+## Check production permissions
+
+The artifact probe uploads random bytes and checks the authorized read. It then tries full and range reads with a separate session that requested no grants. Both requests must deny access. A successful range request can disclose data even when a full read returns 403.
+
+The restart supervisor rejects a direct `--unsafe-disable-grants` argument. Review the actual launcher, wrappers, isolation and deployment separately. An endpoint cannot prove which binary the operator launched.
+
+To investigate a failed probe, run `axp-assess explain report.json --check d9.grants_and_delegation --json`. Compare the observed responses with the expected policy. AF-015 is a lead to investigate. The response alone cannot identify the faulty code.
+
 ## Look up a rule offline
 
 | To find | Run |
@@ -44,7 +66,7 @@ Surface searches include common rules. Check each condition and combine the resu
 
 ### AGENTS.md
 
-Follow the current [ANAS instructions for developers and coding agents](https://github.com/axp-foundation/axp-native/blob/main/spec/anas/ANAS.md#163-mandatory-instructions-for-developers-and-coding-agents).
+Follow the [ANAS Draft 0.3.0 instructions for developers and coding agents](https://github.com/axp-foundation/axp-native/blob/main/spec/anas/ANAS.md#163-mandatory-instructions-for-developers-and-coding-agents).
 
 - Before editing, find the user entry point and the component that owns the data (ANAS-02, ANAS-04).
 - Prove the effect through the running application (ANAS-16, ANAS-19).

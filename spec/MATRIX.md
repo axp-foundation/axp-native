@@ -8,6 +8,14 @@
 
 The Rust CI job runs `axp-assess calibrate-mutations`. A partial result may cover only a predicate or a tampered record. Manual review requires an engineering decision. Unimplemented means the map credits no automation.
 
+### Engineering evidence
+
+A partial rule can have a `manual_boundary`. This names the checks still owed by a reviewer. The manual-review total includes these mixed cases. Status counts remain mutually exclusive.
+
+An implemented rule needs a production symbol, a defined boundary, no outstanding gaps and paired positive and defective cases exercising that symbol under the same rule ID. CI checks case identities, mechanisms and evidence references against the executable mutation report. Use `--calibration` when validating or regenerating a registry with implemented rules.
+
+Reviewers decide whether the stated boundary covers the whole rule and whether the tests exercise it adequately. The validator checks the evidence structure. It cannot prove semantic completeness or the truth of arbitrary explanatory prose.
+
 Status legend:
 - **Implemented:** Enforced in code with automated regression tests.
 - **Partial:** Enforced for key cases; known edge cases or deeper verification still open.
@@ -56,6 +64,6 @@ Status legend:
 | Requirement | Implementation Site | Regression Test / CLI | Status |
 | --- | --- | --- | --- |
 | Single evidence eligibility authority | `crates/axp-assess/src/evidence.rs` | `axp-assess` unit suite | **Implemented** |
-| 56-case mutation calibration | `crates/axp-assess/src/mutation_calibration.rs` | `axp-assess calibrate-mutations` | **Implemented** |
+| 60-case mutation calibration | `crates/axp-assess/src/mutation_calibration.rs` | `axp-assess calibrate-mutations` | **Implemented** |
 | 18-field evidence-tamper suite | `crates/axp-assess/src/tamper_tests.rs` | `axp-assess` unit suite | **Implemented** |
 | Machine-verifiable `scoring_trace` explanation | `crates/axp-assess/src/main.rs` | `axp-assess explain` | **Implemented** |

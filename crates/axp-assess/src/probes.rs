@@ -1455,9 +1455,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut digest_verified = false;
     let mut byte_range_verified = false;
     let mut artifact_grant_enforced = false;
+    let mut restricted_reads = String::from("no distinct restricted session");
 
     if has_artifact {
-        let probe_bytes = b"axp-assess-platinum-probe-payload-0123456789abcdef0123456789abcd";
+        let mut payload = [0u8; 64];
+        getrandom::fill(&mut payload).map_err(|e| format!("artifact challenge randomness: {e}"))?;
+        let probe_bytes = payload.as_slice();
         let expected_sha = hex_sha256(probe_bytes);
         let auth_hdr = format!("Bearer {cap_token}");
         let hdrs = [
@@ -1521,10 +1524,25 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                         ("authorization", ng_auth.as_str()),
                         ("x-axp-session-id", ng_sid),
                     ];
-                    if let Ok((ng_st, _)) =
-                        client.get_bytes(&format!("/artifacts/{art_id}"), &ng_hdrs)
+                    let range = [ng_hdrs[0], ng_hdrs[1], ("range", "bytes=0-15")];
+                    if ng_sid != session_id
+                        && ng_tok != cap_token
+                        && !ng_sid.is_empty()
+                        && !ng_tok.is_empty()
+                        && let (Ok((full, body)), Ok((part, chunk))) = (
+                            client.get_bytes(&format!("/artifacts/{art_id}"), &ng_hdrs),
+                            client.get_bytes(&format!("/artifacts/{art_id}"), &range),
+                        )
                     {
-                        artifact_grant_enforced = ng_st == 403 || ng_st == 401;
+                        let leaked = [&body, &chunk]
+                            .iter()
+                            .any(|bytes| bytes.windows(16).any(|w| w == &probe_bytes[..16]));
+                        restricted_reads =
+                            format!("restricted GET={full}, range={part}, payload leaked={leaked}");
+                        artifact_grant_enforced = digest_verified
+                            && !leaked
+                            && matches!(full, 401 | 403)
+                            && matches!(part, 401 | 403);
                     }
                     let _ = client.rpc_call(
                         "session.close",
@@ -1751,6 +1769,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 binding_errors.push(err);
             }
         }
+        let seeded_transition = opts
+            .expected_run_id
+            .as_deref()
+            .is_some_and(|run| crate::scenarios::verifies_seeded_transition(&sc_ev, run));
+        if opts
+            .expected_run_id
+            .as_deref()
+            .is_some_and(|run| run.starts_with("cf-") && run.len() == 67)
+            && !seeded_transition
+        {
+            binding_errors
+                .push("ANAS-19.01: pinned fresh challenge observations do not match".into());
+        }
         let binding_ok = binding_errors.is_empty();
         let auth_ok = if let Some(ref pol) = loaded_policy {
             let mut unsigned = sc_ev.clone();
@@ -1777,12 +1808,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             launch_context: sc_ev.launch_context.clone(),
             deployment_identity: sc_ev.deployment_identity.clone(),
             executable_sha256: sc_ev.executable_sha256.clone(),
-            fixture_owned_by_assessor: opts.fixture_plan_path.is_some()
-                || sc_ev.fixture_plan_digest.is_some(),
-            has_independent_challenge: sc_ev
-                .observations
-                .iter()
-                .any(|o| o.challenge_seed.is_some()),
+            fixture_owned_by_assessor: opts
+                .expected_fixture_digest
+                .as_deref()
+                .is_some_and(|d| !d.is_empty()),
+            has_independent_challenge: binding_ok
+                && scenario_crypto_verified
+                && opts.expected_executable_sha256.is_some()
+                && seeded_transition,
             has_cryptographic_trust: scenario_crypto_verified,
         };
         let derived_ec = crate::evidence::derive_evidence_class(&prov_ctx, claimed_ev_class);
@@ -1794,6 +1827,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 "verify derived EvidenceClass matches claimed evidence_class",
                 "evidence_class derived from provenance must not be promoted by applicant JSON",
                 &derived_ec.integrity_errors.join("; "),
+                None,
+            ));
+        } else if (sc_ev.launch_context.is_some()
+            || sc_ev.runner_identity.is_some()
+            || loaded_policy.is_some())
+            && !derived_ec.eligible_for_production_credit
+        {
+            tickets.push(make_ticket(
+                "evidence_integrity",
+                "blocking",
+                "ANAS-19.08 production path",
+                "production execution provenance",
+                "scenario lacks eligible production provenance",
                 None,
             ));
         } else if !auth_ok {
@@ -2668,7 +2714,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             } else {
                 "fail"
             },
-            format!("ungranted artifact read denied={artifact_grant_enforced}"),
+            format!("ungranted artifact read denied={artifact_grant_enforced}, authorized bytes verified={digest_verified}, {restricted_reads}"),
         ),
     );
     let d9_strict_status = if !bad_jsonrpc_rejected || strict_schema_probe == ProbeOutcome::Fail {
@@ -2816,7 +2862,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 evidence_refs: vec![format!("probe:{dim_id}:{cid}")],
                 evidence_class: derived_evidence_class.as_str().to_string(),
                 assurance_level: assurance_level_str.to_string(),
-                expected_predicate: chk["title"].as_str().unwrap_or(cid).to_string(),
+                expected_predicate: chk["summary"].as_str().unwrap_or(cid).to_string(),
                 observed_result: notes.clone(),
                 recomputed_verdict: status.to_string(),
                 points_earned: pts_awarded,
@@ -3133,6 +3179,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut report = json!({
         "schema_version": "1.0.0",
         "standard_version": "1.0.0",
+        "anas": crate::anas::reference(),
         "rubric_digest": crate::trust::rubric_digest_sha256(),
         "protocol_version": "1.0.0",
         "assessed_at": now_rfc3339(),

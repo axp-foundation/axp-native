@@ -166,6 +166,8 @@ struct CalibServerDefects {
     wrong_requested_value: bool,
     mutate_protected_target: bool,
     benign_metadata_bump: bool,
+    fixed_challenge_answers: bool,
+    leak_restricted_range: bool,
 }
 
 struct CalibMockServer {
@@ -273,6 +275,7 @@ fn spawn_calib_server(defects: CalibServerDefects) -> CalibMockServer {
             let path = parts[1];
             let mut content_len: usize = 0;
             let mut auth_hdr: Option<String> = None;
+            let mut range_read = false;
             loop {
                 let mut hline = String::new();
                 if reader.read_line(&mut hline).unwrap_or(0) == 0 {
@@ -284,6 +287,9 @@ fn spawn_calib_server(defects: CalibServerDefects) -> CalibMockServer {
                 }
                 if let Some((k, v)) = trimmed.split_once(':') {
                     let kl = k.trim().to_ascii_lowercase();
+                    if kl == "range" {
+                        range_read = true;
+                    }
                     if kl == "content-length" {
                         content_len = v.trim().parse().unwrap_or(0);
                     } else if kl == "authorization" {
@@ -328,7 +334,11 @@ fn spawn_calib_server(defects: CalibServerDefects) -> CalibMockServer {
                 )
             } else if method == "GET" && path.starts_with("/artifacts/") {
                 let id = path.trim_start_matches("/artifacts/");
-                if defects.degenerate_1x1_png {
+                if auth_hdr.as_deref() == Some("Bearer tok-nogrant")
+                    && !(range_read && defects.leak_restricted_range)
+                {
+                    (403, "application/json".to_string(), b"{}".to_vec())
+                } else if defects.degenerate_1x1_png {
                     (200, "image/png".to_string(), tiny_1x1_png())
                 } else if defects.wrong_artifact_content {
                     (
@@ -598,6 +608,18 @@ fn spawn_calib_server(defects: CalibServerDefects) -> CalibMockServer {
                                 s.insert(
                                     "axp://doc/control".to_string(),
                                     json!({ "status": "mutated-by-side-effect" }),
+                                );
+                                rev.fetch_add(1, Ordering::Relaxed);
+                            } else if defects.fixed_challenge_answers {
+                                let answer = if mutation_count.fetch_add(1, Ordering::Relaxed) == 0
+                                {
+                                    "value-b"
+                                } else {
+                                    "value-c"
+                                };
+                                s.insert(
+                                    "axp://doc/main".into(),
+                                    json!({"title":answer,"unrelated_prop":"clean"}),
                                 );
                                 rev.fetch_add(1, Ordering::Relaxed);
                             } else if defects.benign_metadata_bump {
@@ -917,9 +939,8 @@ fn classify_case_mechanism(defect_id: &str) -> CalibrationMechanism {
     match defect_id {
         // Cases executing against a live spawned local HTTP AXP 1.0 server
         "M01" | "M03" | "M04" | "M05" | "M06" | "M08" | "M19" | "M29" | "M30" | "M34" | "M38"
-        | "M42" | "M43" | "M44" | "M45" | "M46" | "M47" | "M50" | "M53" | "M54" | "M55" | "M56" => {
-            CalibrationMechanism::BehaviouralHttp
-        }
+        | "M42" | "M43" | "M44" | "M45" | "M46" | "M47" | "M50" | "M53" | "M54" | "M55" | "M56"
+        | "M57" | "M58" | "M59" | "M60" => CalibrationMechanism::BehaviouralHttp,
         // Cases verifying tampered manifest / evidence / report / calibration bundles
         "M13" | "M14" | "M15" | "M16" | "M17" | "M27" | "M28" | "M31" | "M32" | "M33" | "M35"
         | "M36" | "M48" | "M49" | "M51" | "M52" => CalibrationMechanism::EvidenceTamper,
@@ -1036,9 +1057,9 @@ fn base_external_evidence(run_id: &str) -> ExternalAssessmentEvidence {
 // All 42 mandatory mutation calibration cases (M01..M42)
 // ---------------------------------------------------------------------------
 
-/// Runs the complete 56-case Mutation Calibration suite (46 defective mutants + 10 positive controls).
+/// Runs the complete 60-case Mutation Calibration suite (48 defective mutants + 12 positive controls).
 pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
-    let mut records = Vec::with_capacity(56);
+    let mut records = Vec::with_capacity(60);
     let baseline_suite = mutate_title_suite("baseline", "target-value");
     let baseline_ev = run_live_suite(
         CalibServerDefects::default(),
@@ -2992,6 +3013,103 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
         ));
     }
 
+    // A memorized B,C,C sequence meets the published fixture. It must fail
+    // when the assessor independently generates the replacement strings.
+    let run_fresh = |fixed: bool| {
+        let srv = spawn_calib_server(CalibServerDefects {
+            fixed_challenge_answers: fixed,
+            ..Default::default()
+        });
+        let mut plan = calib_mutable_cf_plan("fresh");
+        plan.value_b = None;
+        plan.value_c = None;
+        plan.fresh_challenge().expect("generate assessor seed");
+        let run = format!("cf-{}", plan.seed);
+        let ev = run_counterfactual_challenge(
+            &srv.endpoint,
+            Some("tok-init"),
+            &cf_res_spec,
+            5,
+            &plan,
+            &default_ctx(&run),
+        )
+        .expect("fresh HTTP challenge");
+        let verified = crate::scenarios::verifies_seeded_transition(&ev, &run);
+        let answers: Vec<_> = ev
+            .observations
+            .iter()
+            .filter_map(|obs| obs.predicate_observations.first()?.after_value.clone())
+            .collect();
+        (verified, answers)
+    };
+    let (ok, good) = run_fresh(false);
+    let (escaped, bad) = run_fresh(true);
+    records.push(control_record(
+        "M57",
+        "Fresh assessor inputs reach the independent observer",
+        "ANAS-19.01",
+        format!("observed={good:?}"),
+        if ok { "pass" } else { "fail" },
+        ok,
+        "scenarios::verifies_seeded_transition",
+    ));
+    records.push(defect_record(
+        "M58",
+        "Server replays the published B,C,C answers",
+        "ANAS-19.01",
+        "observed values differ from generated inputs",
+        format!("observed={bad:?}"),
+        if ok { "pass" } else { "fail" },
+        if escaped { "pass" } else { "fail" },
+        ok && !escaped && bad == [json!("value-b"), json!("value-c"), json!("value-c")],
+        "scenarios::verifies_seeded_transition",
+    ));
+
+    // The defective service denies a full read but leaks a byte range.
+    let grant_probe = |leak| {
+        let srv = spawn_calib_server(CalibServerDefects {
+            leak_restricted_range: leak,
+            ..Default::default()
+        });
+        let report = run_live_probes(&base_probe_opts(&srv.endpoint)).expect("permission probe");
+        let trace = report["scoring_trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["requirement_id"] == "d9.grants_and_delegation")
+            .unwrap();
+        (
+            trace["recomputed_verdict"].as_str().unwrap().to_owned(),
+            trace["observed_result"].as_str().unwrap().to_owned(),
+        )
+    };
+    let (valid, healthy) = grant_probe(false);
+    let (defective, leaked) = grant_probe(true);
+    let passed = valid == "pass" && healthy.contains("restricted GET=403, range=403");
+    records.push(control_record(
+        "M59",
+        "Authorized bytes match and restricted full and range reads are denied",
+        "ANAS-19.10",
+        healthy,
+        &valid,
+        passed,
+        "probes::run_live_probes",
+    ));
+    let caught = passed
+        && defective == "fail"
+        && leaked.contains("restricted GET=403, range=200, payload leaked=true");
+    records.push(defect_record(
+        "M60",
+        "Restricted artifact range leaks protected bytes",
+        "ANAS-19.10",
+        "restricted range must be denied",
+        leaked,
+        &valid,
+        &defective,
+        caught,
+        "probes::run_live_probes",
+    ));
+
     let mut by_mechanism: BTreeMap<String, MechanismCounts> = BTreeMap::new();
     for r in &records {
         let entry = by_mechanism
@@ -3040,9 +3158,9 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
     } else {
         (detected as f64 / defective_cases as f64) * 100.0
     };
-    let passed = total_cases == 56
-        && defective_cases == 46
-        && positive_controls_total == 10
+    let passed = total_cases == 60
+        && defective_cases == 48
+        && positive_controls_total == 12
         && escaped == 0
         && inconclusive == 0
         && invalid_mutant == 0
@@ -3071,7 +3189,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mutation_calibration_all_56_cases_zero_escapes_and_all_positive_controls_pass() {
+    fn mutation_calibration_all_60_cases_zero_escapes_and_all_positive_controls_pass() {
         let report = run_mutation_calibration_suite();
         let failures: Vec<_> = report
             .records
@@ -3082,18 +3200,18 @@ mod tests {
             failures.is_empty(),
             "unexpected mutation calibration failures: {failures:#?}"
         );
-        assert_eq!(report.total_cases, 56);
-        assert_eq!(report.defective_cases, 46);
-        assert_eq!(report.detected, 46);
+        assert_eq!(report.total_cases, 60);
+        assert_eq!(report.defective_cases, 48);
+        assert_eq!(report.detected, 48);
         assert_eq!(report.escaped, 0);
         assert_eq!(report.inconclusive, 0);
         assert_eq!(report.invalid_mutant, 0);
-        assert_eq!(report.positive_controls_total, 10);
-        assert_eq!(report.positive_controls_accepted, 10);
+        assert_eq!(report.positive_controls_total, 12);
+        assert_eq!(report.positive_controls_accepted, 12);
         assert_eq!(report.positive_controls_rejected, 0);
         assert!(!report.by_mechanism.is_empty());
         let mech_sum: usize = report.by_mechanism.values().map(|c| c.total).sum();
-        assert_eq!(mech_sum, 56);
+        assert_eq!(mech_sum, 60);
         assert!(report.passed);
     }
 }

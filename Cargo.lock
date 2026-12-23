@@ -89,6 +89,7 @@ dependencies = [
  "axp-coverage-codegraph",
  "clap",
  "ed25519-dalek",
+ "getrandom 0.4.4",
  "jsonschema",
  "serde",
  "serde_json",

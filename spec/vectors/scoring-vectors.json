@@ -1,6 +1,19 @@
 {
   "schema_version": "1.0",
   "rounding_rule": "round2(x) = floor(x * 100 + 0.5) / 100",
+  "aggregate": [
+    { "scores": [], "expected": 0 },
+    { "scores": [null, null], "expected": 0 },
+    { "scores": [0, null, 10], "expected": 50 },
+    { "scores": [10, 10, null], "expected": 100 },
+    { "scores": [1, 0, 0], "expected": 3 },
+    { "scores": [1, 1, 0], "expected": 7 },
+    { "scores": [8, 8, 8, 9], "expected": 83 },
+    { "scores": [2, 3], "expected": 25 },
+    { "scores": [7, 8], "expected": 75 },
+    { "scores": [9, 9, 9, 9, 9, 9, 9, 9, 9, 8], "expected": 89 },
+    { "scores": [9, 9, 9, 9, 9, 9, 9, 9, 9, 9], "expected": 90 }
+  ],
   "geometric_mean": [
     { "inputs": [[90.0, 0.5], [90.0, 0.5]], "expected": 90.00 },
     { "inputs": [[100.0, 0.9], [0.0, 0.1]], "expected": 0.00 },

@@ -269,6 +269,13 @@ impl Drop for ChildGuard {
 pub fn run_supervised_restart_probe(
     spec: &RestartProbeSpec,
 ) -> Result<RestartProbeOutcome, String> {
+    if spec
+        .args
+        .iter()
+        .any(|arg| arg.split('=').next() == Some("--unsafe-disable-grants"))
+    {
+        return Err("ANAS-19.10: refusing to launch with --unsafe-disable-grants".into());
+    }
     validate_endpoint_scheme(&spec.endpoint)?;
     // H-NEG-06: Refuse to launch or kill anything if the target endpoint is already occupied.
     if is_endpoint_reachable(&spec.endpoint) {
@@ -931,6 +938,18 @@ mod tests {
             fixture_id: Some(fixture_id.to_string()),
             expired_grant_check_capability: Some("expired.admin".to_string()),
         }
+    }
+
+    #[test]
+    fn refuses_disabled_grants_before_launch() {
+        let mut spec = spec_for_mode("unsafe", "pos_01", 0, Path::new("."));
+        spec.command = "not-a-real-command".to_owned();
+        spec.args.push("--unsafe-disable-grants".into());
+        assert!(
+            run_supervised_restart_probe(&spec)
+                .unwrap_err()
+                .contains("ANAS-19.10")
+        );
     }
 
     #[test]
