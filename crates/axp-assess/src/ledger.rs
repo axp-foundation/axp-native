@@ -27,6 +27,14 @@ pub struct ObligationRow {
     pub component: String,
     pub enforcement: String,
     pub evidence: String,
+    /// Engineering verification maturity level (`V0`..`V5`), distinct from E0..E3 evidence assurance.
+    pub verification_level: String,
+    /// Exact defective application behaviour exercised while keeping self-audit identical (required for V3+).
+    #[serde(default)]
+    pub behavioural_defect_fixture: String,
+    /// Separate upstream dependency if blocked outside `axp-native` (e.g. `ml-rust/axp`).
+    #[serde(default)]
+    pub upstream_dependency: Option<String>,
     pub positive_tests: Vec<String>,
     pub negative_tests: Vec<String>,
     pub ci_job: String,
@@ -63,6 +71,7 @@ pub fn validate_ledger(ledger: &ObligationLedger, repo_root: &Path) -> Vec<Strin
         "calibration",
         "static_coverage",
     ];
+    let valid_vlevels = ["V0", "V1", "V2", "V3", "V4", "V5"];
     let mut seen_ids = BTreeSet::new();
     let mut covered_clauses = BTreeSet::new();
 
@@ -81,6 +90,39 @@ pub fn validate_ledger(ledger: &ObligationLedger, repo_root: &Path) -> Vec<Strin
         }
         if !valid_categories.contains(&row.category.as_str()) {
             errors.push(format!("{}: invalid category '{}'", row.id, row.category));
+        }
+        if !valid_vlevels.contains(&row.verification_level.as_str()) {
+            errors.push(format!(
+                "{}: invalid verification_level '{}' (expected V0..V5)",
+                row.id, row.verification_level
+            ));
+        }
+        if matches!(row.verification_level.as_str(), "V3" | "V4" | "V5")
+            && row.behavioural_defect_fixture.trim().is_empty()
+        {
+            errors.push(format!(
+                "{}: verification_level={} requires non-empty behavioural_defect_fixture",
+                row.id, row.verification_level
+            ));
+        }
+        if let Some(ref dep) = row.upstream_dependency
+            && dep.trim().is_empty()
+        {
+            errors.push(format!(
+                "{}: upstream_dependency must be null or a non-empty description",
+                row.id
+            ));
+        }
+        // Prevent conflating V2 (evidence-processing test) with implemented V3+ behavioural verification
+        // on black-box certification rows.
+        if row.category == "black_box_cert"
+            && row.status == "implemented"
+            && matches!(row.verification_level.as_str(), "V0" | "V1" | "V2")
+        {
+            errors.push(format!(
+                "{}: black_box_cert row at {} cannot be marked status=implemented (must remain partial until V3 behavioural regression exists)",
+                row.id, row.verification_level
+            ));
         }
         if row.source_clause.trim().is_empty()
             || row.applicability.trim().is_empty()

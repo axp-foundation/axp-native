@@ -18,7 +18,10 @@
       ],
       "ci_job": "rust",
       "status": "partial",
-      "remaining_work": "Legacy --conformance-passed CLI boolean still accepted for local dev convenience; strict E3 CI runs must supply --conformance-bin or bound --conformance-evidence"
+      "remaining_work": "Legacy --conformance-passed CLI boolean still accepted for local dev convenience; strict E3 CI runs must supply --conformance-bin or bound --conformance-evidence",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Tampered/wrong-commit/unsigned ConformanceEvidence rejected even when --conformance-passed=true",
+      "upstream_dependency": "Upstream ml-rust/axp axp-conformance hardcodes workspace resource (blocks calibr & gliderun)"
     },
     {
       "id": "HI-2",
@@ -38,7 +41,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None for portable evidence verification; live GitHub branch-protection API fetch remains external to offline verifier"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Non-blocking/skipped CI workflow or unverified branch protection fails HI-2",
+      "upstream_dependency": null
     },
     {
       "id": "HI-3",
@@ -56,7 +62,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Certification workflow containing playwright fails HI-3 while dev-test playwright stays allowed",
+      "upstream_dependency": null
     },
     {
       "id": "HI-4",
@@ -75,8 +84,11 @@
         "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective HI-4 even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "HI-5",
@@ -96,7 +108,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "1x1 PNG stub, inline data: URI base64, and ungranted artifact read rejected",
+      "upstream_dependency": null
     },
     {
       "id": "HI-6",
@@ -116,7 +131,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Read-only mutating state, hung pending job, empty scenario predicates, already_satisfied noop, and self-reported traces rejected",
+      "upstream_dependency": null
     },
     {
       "id": "HI-7",
@@ -136,7 +154,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Cross-session revision drift, same-rev divergent content, hidden cross-session artifact, and self-reported coherence_trace rejected",
+      "upstream_dependency": null
     },
     {
       "id": "HI-8",
@@ -153,8 +174,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective HI-8 even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "D1",
@@ -173,7 +197,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D1 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D2",
@@ -192,7 +219,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D2 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D3",
@@ -211,7 +241,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D3 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D4",
@@ -230,7 +263,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D4 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D5",
@@ -249,7 +285,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D5 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D6",
@@ -267,7 +306,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D6 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D7",
@@ -286,7 +328,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D7 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D8",
@@ -305,7 +350,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D8 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D9",
@@ -324,7 +372,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D9 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "D10",
@@ -343,7 +394,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dimension D10 rollup verified against paired positive/negative probe fixtures and authoritative rubric recomputation",
+      "upstream_dependency": null
     },
     {
       "id": "TRUST-01",
@@ -361,7 +415,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "Production Fulcio/Sigstore root key rotation authority requires owner ratification"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Self-authorized key, wrong commit, tampered score, expired/missing valid_until, revoked key, and missing trust-policy rejected fail-closed",
+      "upstream_dependency": "Production OIDC/Sigstore root-of-trust key authority awaits owner ratification"
     },
     {
       "id": "TRUST-02",
@@ -378,8 +435,11 @@
         "badges/hosted/test.mjs"
       ],
       "ci_job": "badges",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective TRUST-02 even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "VERIFY-01",
@@ -397,7 +457,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Forged N/A, fabricated check IDs, tampered totals/tiers, and untrusted verified reports rejected",
+      "upstream_dependency": null
     },
     {
       "id": "CALIB-01",
@@ -415,7 +478,10 @@
       ],
       "ci_job": "rust",
       "status": "partial",
-      "remaining_work": "Calibration infrastructure and cross-language vectors implemented; >=4 distinct real application calibration datasets needed before freezing 1.0 weights"
+      "remaining_work": "Calibration infrastructure and cross-language vectors implemented; >=4 distinct real application calibration datasets needed before freezing 1.0 weights",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "Synthetic commit, unauthenticated verified report, and <3 passed scenarios rejected from freeze while retained in research_entries",
+      "upstream_dependency": "Requires >=4 distinct real applications passing axp-conformance + >=3 live scenarios"
     },
     {
       "id": "COV-01",
@@ -433,7 +499,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "15 calibration fixtures including unwired stubs, human_only exposure violations, and unresolved dynamic dispatch verified",
+      "upstream_dependency": null
     },
     {
       "id": "GOV-01",
@@ -451,7 +520,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "Owner ratification required for production root-of-trust authority and TTL policy before 1.0 freeze"
+      "remaining_work": "Owner ratification required for production root-of-trust authority and TTL policy before 1.0 freeze",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (governance specification and CI ledger enforcement)",
+      "upstream_dependency": "Owner ratification of production root-of-trust and credential TTL policy"
     },
     {
       "id": "d1.l0_discovery_document",
@@ -470,7 +542,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server omitting protocol_version on GET / fails d1.l0_discovery_document",
+      "upstream_dependency": null
     },
     {
       "id": "d1.session_open_profiles",
@@ -489,7 +564,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server omitting axp.core from session.open profiles fails d1.session_open_profiles",
+      "upstream_dependency": null
     },
     {
       "id": "d1.lazy_index_and_describe",
@@ -508,7 +586,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server returning empty axp.index fails d1.lazy_index_and_describe",
+      "upstream_dependency": null
     },
     {
       "id": "d1.local_endpoint_manifest",
@@ -527,7 +608,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Missing 0700/0600 manifest or non-unix endpoint fails d1.local_endpoint_manifest",
+      "upstream_dependency": null
     },
     {
       "id": "d1.blind_discovery_success",
@@ -545,8 +629,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d1.blind_discovery_success even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d2.typed_capability_schemas",
@@ -565,7 +652,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server omitting additionalProperties:false fails d2.typed_capability_schemas",
+      "upstream_dependency": null
     },
     {
       "id": "d2.capability_annotations",
@@ -584,7 +674,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server omitting annotations on axp.describe fails d2.capability_annotations",
+      "upstream_dependency": null
     },
     {
       "id": "d2.no_noop_stubs",
@@ -605,7 +698,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Read-only mutation, hung job, empty postconditions, and self-reported traces fail d2.no_noop_stubs",
+      "upstream_dependency": null
     },
     {
       "id": "d2.mutation_safety_contracts",
@@ -625,7 +721,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Dry-run mutating state or missing job.start fails/unverifies d2.mutation_safety_contracts",
+      "upstream_dependency": null
     },
     {
       "id": "d2.semantic_execution_coverage",
@@ -643,8 +742,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d2.semantic_execution_coverage even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d3.state_uri_addressing",
@@ -663,7 +765,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server returning empty state.list fails d3.state_uri_addressing",
+      "upstream_dependency": null
     },
     {
       "id": "d3.monotonic_revisions",
@@ -682,7 +787,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server omitting numeric revisions on state.read fails d3.monotonic_revisions",
+      "upstream_dependency": null
     },
     {
       "id": "d3.resumable_state_subscribe",
@@ -701,7 +809,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server returning 404 on POST /state/subscribe fails d3.resumable_state_subscribe",
+      "upstream_dependency": null
     },
     {
       "id": "d3.measured_ui_tree_projection",
@@ -722,7 +833,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "All-zero [0,0,0,0] and identical 1280x800 fabricated UI boxes rejected even when self-audit claims ui_tree_measured=true",
+      "upstream_dependency": null
     },
     {
       "id": "d3.unified_state_coherence",
@@ -743,7 +857,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Cross-session drift, same-rev divergent content, hidden artifact, and self-reported coherence_trace rejected",
+      "upstream_dependency": null
     },
     {
       "id": "d4.runtime_schema_introspection",
@@ -762,7 +879,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Multiline/empty capability descriptions fail d4.runtime_schema_introspection",
+      "upstream_dependency": null
     },
     {
       "id": "d4.typed_failure_diagnostics",
@@ -781,7 +901,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server accepting JSON-RPC 1.0 fails d4.typed_failure_diagnostics",
+      "upstream_dependency": null
     },
     {
       "id": "d4.constraint_and_unit_metadata",
@@ -800,7 +923,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server with non-strict schemas fails d4.constraint_and_unit_metadata",
+      "upstream_dependency": null
     },
     {
       "id": "d4.contextual_next_actions",
@@ -818,8 +944,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d4.contextual_next_actions even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d4.zero_docs_onboarding",
@@ -837,8 +966,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d4.zero_docs_onboarding even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d5.job_lifecycle_contract",
@@ -856,8 +988,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d5.job_lifecycle_contract even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d5.resumable_job_attach",
@@ -876,7 +1011,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Broken GET /job/attach (HTTP 500) fails d5.resumable_job_attach even with identical lying self_audit.job_attach_verified=true",
+      "upstream_dependency": null
     },
     {
       "id": "d5.nonblocking_control_calls",
@@ -895,7 +1033,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Slow job.status/job.respond/job.cancel (>250ms) fails d5.nonblocking_control_calls even with identical lying self_audit",
+      "upstream_dependency": null
     },
     {
       "id": "d5.timeouts_and_idempotency",
@@ -914,7 +1055,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Duplicate idempotency_key returning distinct job_ids fails d5.timeouts_and_idempotency even with identical lying self_audit.idempotency_verified=true",
+      "upstream_dependency": null
     },
     {
       "id": "d5.concurrent_job_resilience",
@@ -932,8 +1076,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d5.concurrent_job_resilience even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d6.artifact_offloaded_media",
@@ -954,7 +1101,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "1x1 PNG stub and inline base64 data URI fail d6.artifact_offloaded_media",
+      "upstream_dependency": null
     },
     {
       "id": "d6.zero_external_harness",
@@ -974,7 +1124,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Certification workflow containing playwright fails d6.zero_external_harness",
+      "upstream_dependency": null
     },
     {
       "id": "d6.frame_locked_masked_capture",
@@ -992,8 +1145,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d6.frame_locked_masked_capture even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d6.deterministic_perception_metrics",
@@ -1011,8 +1167,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d6.deterministic_perception_metrics even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d6.independent_checker_audit",
@@ -1030,8 +1189,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d6.independent_checker_audit even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d7.crash_safe_artifact_refs",
@@ -1049,8 +1211,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.crash_safe_artifact_refs even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": "External process supervisor required for live crash-restart verification"
     },
     {
       "id": "d7.reversible_mutations",
@@ -1068,8 +1233,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.reversible_mutations even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d7.atomic_writes_and_conflicts",
@@ -1088,7 +1256,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server omitting expected_revision parameter fails d7.atomic_writes_and_conflicts",
+      "upstream_dependency": null
     },
     {
       "id": "d7.durable_session_persistence",
@@ -1106,8 +1277,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.durable_session_persistence even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": "External process supervisor required for live crash-restart verification"
     },
     {
       "id": "d7.rollback_and_restart_audit",
@@ -1125,8 +1299,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.rollback_and_restart_audit even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": "External process supervisor required for live crash-restart verification"
     },
     {
       "id": "d8.standard_presence_uri",
@@ -1145,7 +1322,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server omitting state://host/presence fails d8.standard_presence_uri even with identical lying self_audit",
+      "upstream_dependency": null
     },
     {
       "id": "d8.human_priority_handoff",
@@ -1164,7 +1344,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Server executing mutation while state://host/presence reports active human fails d8.human_priority_handoff even with identical lying self_audit.co_driving_verified=true",
+      "upstream_dependency": null
     },
     {
       "id": "d8.approval_staging_and_respond",
@@ -1183,7 +1366,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Destructive capability exiting immediately without waiting_approval fails d8.approval_staging_and_respond even with identical lying self_audit.co_driving_verified=true",
+      "upstream_dependency": null
     },
     {
       "id": "d8.opaque_element_handles",
@@ -1202,7 +1388,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Degenerate all-zero/identical UI tree boxes fail d8.opaque_element_handles even with lying self_audit.ui_tree_measured=true",
+      "upstream_dependency": null
     },
     {
       "id": "d8.co_driving_conflict_audit",
@@ -1220,8 +1409,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d8.co_driving_conflict_audit even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d9.transport_and_origin_auth",
@@ -1240,7 +1432,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server accepting unauthenticated session.open fails d9.transport_and_origin_auth",
+      "upstream_dependency": null
     },
     {
       "id": "d9.grants_and_delegation",
@@ -1259,7 +1454,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server allowing ungranted artifact read fails d9.grants_and_delegation",
+      "upstream_dependency": null
     },
     {
       "id": "d9.strict_request_validation",
@@ -1279,7 +1477,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server accepting unknown __axp_assess_unexpected_field__ fails d9.strict_request_validation",
+      "upstream_dependency": null
     },
     {
       "id": "d9.honest_enforced_by_and_sandbox",
@@ -1298,7 +1499,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Server reporting enforced_by=process fails d9.honest_enforced_by_and_sandbox",
+      "upstream_dependency": null
     },
     {
       "id": "d9.mask_before_crop",
@@ -1316,8 +1520,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d9.mask_before_crop even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     },
     {
       "id": "d9.hidden_admin_approval_tools",
@@ -1336,7 +1543,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server exposing admin.approve_request in axp.index fails d9.hidden_admin_approval_tools",
+      "upstream_dependency": null
     },
     {
       "id": "d10.bounded_token_payloads",
@@ -1355,7 +1565,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server returning 70KB state.read payload fails d10.bounded_token_payloads",
+      "upstream_dependency": null
     },
     {
       "id": "d10.byte_range_artifact_reads",
@@ -1374,7 +1587,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server returning HTTP 200 instead of 206 on Range request fails d10.byte_range_artifact_reads",
+      "upstream_dependency": null
     },
     {
       "id": "d10.operational_limits_enforced",
@@ -1393,7 +1609,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server failing Range/artifact limits fails d10.operational_limits_enforced",
+      "upstream_dependency": null
     },
     {
       "id": "d10.batch_and_delta_efficiency",
@@ -1412,7 +1631,10 @@
       ],
       "ci_job": "rust",
       "status": "implemented",
-      "remaining_work": "None"
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Mock server returning -32601 on axp.describe_batch/state.read_batch fails d10.batch_and_delta_efficiency",
+      "upstream_dependency": null
     },
     {
       "id": "d10.friction_budgets_met",
@@ -1430,8 +1652,11 @@
         "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
       ],
       "ci_job": "rust",
-      "status": "implemented",
-      "remaining_work": "None"
+      "status": "partial",
+      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d10.friction_budgets_met even when self-audit claims pass",
+      "verification_level": "V2",
+      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "upstream_dependency": null
     }
   ]
 }

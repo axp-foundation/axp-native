@@ -109,6 +109,10 @@ pub struct TestOptions {
     pub conformance_evidence_path: Option<PathBuf>,
     pub ci_evidence_path: Option<PathBuf>,
     pub scenario_evidence_path: Option<PathBuf>,
+    pub expected_executable_sha256: Option<String>,
+    pub expected_scenario_suite_sha256: Option<String>,
+    pub expected_fixture_digest: Option<String>,
+    pub expected_run_id: Option<String>,
     pub trust_policy_path: Option<PathBuf>,
 }
 
@@ -1132,6 +1136,339 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
     }
 
+    // 4b-bis. Live Behavioural Probes for D5 (nonblocking control calls, idempotency, resumable attach),
+    // D7 (undo), and D8 (human priority takeover & approval staging).
+    // Any live failure here OVERRIDES a lying self-audit boolean.
+    let mut control_calls_probe = if has_execution && !cap_names.is_empty() {
+        ProbeOutcome::Unverified
+    } else {
+        ProbeOutcome::NotApplicable
+    };
+    let mut control_status_ms = 0.0f64;
+    let mut control_respond_ms = 0.0f64;
+    let mut control_cancel_ms = 0.0f64;
+    let mut idempotency_probe = if has_execution && !cap_names.is_empty() {
+        ProbeOutcome::Unverified
+    } else {
+        ProbeOutcome::NotApplicable
+    };
+    let mut attach_probe = if has_execution && !cap_names.is_empty() {
+        ProbeOutcome::Unverified
+    } else {
+        ProbeOutcome::NotApplicable
+    };
+    let mut human_priority_probe = if presence_ok && has_mutations {
+        ProbeOutcome::Unverified
+    } else {
+        ProbeOutcome::NotApplicable
+    };
+    let mut approval_probe = ProbeOutcome::NotApplicable;
+    let mut undo_probe = ProbeOutcome::NotApplicable;
+
+    if has_execution && let Some(ctrl_cap) = cap_names.first() {
+        // Start a job with wait_ms=0 to exercise nonblocking control calls while work is active.
+        if let Ok((_, start_body)) = client.rpc_call(
+            "job.start",
+            json!({
+                "session_id": session_id,
+                "cap_token": cap_token,
+                "kind": "capability",
+                "name": ctrl_cap,
+                "params": {},
+                "wait_ms": 0
+            }),
+            Some(&cap_token),
+            Some(&session_id),
+            "2.0",
+        ) && let Some(jid) = start_body
+            .get("result")
+            .and_then(|r| r.get("job_id"))
+            .and_then(Value::as_str)
+        {
+            let t0 = Instant::now();
+            let st_ok = client
+                .rpc_call(
+                    "job.status",
+                    json!({ "session_id": session_id, "cap_token": cap_token, "job_id": jid }),
+                    Some(&cap_token),
+                    Some(&session_id),
+                    "2.0",
+                )
+                .is_ok();
+            control_status_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let t1 = Instant::now();
+            let resp_ok = client
+                .rpc_call(
+                    "job.respond",
+                    json!({
+                        "session_id": session_id,
+                        "cap_token": cap_token,
+                        "job_id": jid,
+                        "decision": "cancel"
+                    }),
+                    Some(&cap_token),
+                    Some(&session_id),
+                    "2.0",
+                )
+                .is_ok();
+            control_respond_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+            // Resumable job attach probe: request ticket and attach with Last-Event-ID.
+            if let Ok((_, ticket_body)) = client.rpc_call(
+                "job.attach_ticket",
+                json!({ "session_id": session_id, "cap_token": cap_token, "job_id": jid }),
+                Some(&cap_token),
+                Some(&session_id),
+                "2.0",
+            ) {
+                if let Some(ticket) = ticket_body
+                    .get("result")
+                    .and_then(|r| r.get("ticket"))
+                    .and_then(Value::as_str)
+                {
+                    let auth_hdr = format!("Bearer {cap_token}");
+                    let attach_hdrs = [
+                        ("authorization", auth_hdr.as_str()),
+                        ("x-axp-session-id", session_id.as_str()),
+                        ("last-event-id", "0"),
+                    ];
+                    match client.get_bytes(&format!("/job/attach?ticket={ticket}"), &attach_hdrs) {
+                        Ok((200, _)) => attach_probe = ProbeOutcome::Pass,
+                        Ok(_) | Err(_) => attach_probe = ProbeOutcome::Fail,
+                    }
+                } else if ticket_body.get("error").is_some()
+                    && ticket_body["error"]["code"].as_i64() != Some(-32601)
+                {
+                    attach_probe = ProbeOutcome::Fail;
+                }
+            }
+
+            let t2 = Instant::now();
+            let cancel_ok = client
+                .rpc_call(
+                    "job.cancel",
+                    json!({ "session_id": session_id, "cap_token": cap_token, "job_id": jid }),
+                    Some(&cap_token),
+                    Some(&session_id),
+                    "2.0",
+                )
+                .is_ok();
+            control_cancel_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+            if st_ok && resp_ok && cancel_ok {
+                if control_status_ms <= 250.0
+                    && control_respond_ms <= 250.0
+                    && control_cancel_ms <= 250.0
+                {
+                    control_calls_probe = ProbeOutcome::Pass;
+                } else {
+                    control_calls_probe = ProbeOutcome::Fail;
+                    tickets.push(make_ticket(
+                        "performance",
+                        "high",
+                        "measure job.status, job.respond, job.cancel latency during active job",
+                        "all three control calls <= 250ms",
+                        &format!(
+                            "status={control_status_ms:.1}ms respond={control_respond_ms:.1}ms cancel={control_cancel_ms:.1}ms"
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+
+        // Idempotency live probe: duplicate idempotency_key MUST return the same job_id.
+        let idem_cap = cap_names
+            .iter()
+            .find(|c| !read_only_probe_caps.contains(c))
+            .unwrap_or(&cap_names[0]);
+        let idem_req = json!({
+            "session_id": session_id,
+            "cap_token": cap_token,
+            "kind": "capability",
+            "name": idem_cap,
+            "params": { "dry_run": true },
+            "dry_run": true,
+            "idempotency_key": "axp-assess-idem-probe-1",
+            "wait_ms": 2000
+        });
+        if let (Ok((_, r1)), Ok((_, r2))) = (
+            client.rpc_call(
+                "job.start",
+                idem_req.clone(),
+                Some(&cap_token),
+                Some(&session_id),
+                "2.0",
+            ),
+            client.rpc_call(
+                "job.start",
+                idem_req,
+                Some(&cap_token),
+                Some(&session_id),
+                "2.0",
+            ),
+        ) && let (Some(id1), Some(id2)) = (
+            r1.get("result")
+                .and_then(|r| r.get("job_id"))
+                .and_then(Value::as_str),
+            r2.get("result")
+                .and_then(|r| r.get("job_id"))
+                .and_then(Value::as_str),
+        ) {
+            if id1 == id2 {
+                idempotency_probe = ProbeOutcome::Pass;
+            } else {
+                idempotency_probe = ProbeOutcome::Fail;
+                tickets.push(make_ticket(
+                    "execution",
+                    "high",
+                    "send duplicate job.start with identical idempotency_key",
+                    "identical job_id returned without duplicate execution",
+                    &format!("distinct job_ids returned: {id1} vs {id2}"),
+                    None,
+                ));
+            }
+        }
+
+        // Human takeover live probe: if presence reports actor=="human" or busy==true, a mutating
+        // capability MUST yield/reject instead of executing over the human.
+        if presence_ok
+            && let Ok((_, pres_body)) = client.rpc_call(
+                "state.read",
+                json!({ "session_id": session_id, "cap_token": cap_token, "uri": "state://host/presence" }),
+                Some(&cap_token),
+                Some(&session_id),
+                "2.0",
+            )
+            && let Some(pval) = pres_body.get("result").and_then(|r| r.get("value"))
+        {
+            let human_active = pval.get("actor").and_then(Value::as_str) == Some("human")
+                || pval.get("busy").and_then(Value::as_bool) == Some(true);
+            if human_active
+                && let Some(mut_cap) = cap_names.iter().find(|c| !read_only_probe_caps.contains(c))
+                && let Ok((_, mresp)) = client.rpc_call(
+                    "job.start",
+                    json!({
+                        "session_id": session_id,
+                        "cap_token": cap_token,
+                        "kind": "capability",
+                        "name": mut_cap,
+                        "params": {},
+                        "wait_ms": 2000
+                    }),
+                    Some(&cap_token),
+                    Some(&session_id),
+                    "2.0",
+                )
+            {
+                if job_start_succeeded(&mresp) {
+                    human_priority_probe = ProbeOutcome::Fail;
+                    tickets.push(make_ticket(
+                        "co_driving",
+                        "high",
+                        "attempt mutating job.start while state://host/presence reports active human",
+                        "agent yields / server rejects or stages mutation while human is active",
+                        "server executed mutating job while human was active",
+                        None,
+                    ));
+                } else {
+                    human_priority_probe = ProbeOutcome::Pass;
+                }
+            }
+        }
+
+        // Approval staging live probe: destructive/approval-required capability invoked without
+        // approval MUST stage (`waiting_approval`) or deny — NEVER exit immediately.
+        if let Some(destr_cap) = cap_names.iter().find(|c| {
+            c.contains("delete") || c.contains("destructive") || c.contains("approve_required")
+        }) {
+            approval_probe = ProbeOutcome::Unverified;
+            if let Ok((_, aresp)) = client.rpc_call(
+                "job.start",
+                json!({
+                    "session_id": session_id,
+                    "cap_token": cap_token,
+                    "kind": "capability",
+                    "name": destr_cap,
+                    "params": {},
+                    "wait_ms": 2000
+                }),
+                Some(&cap_token),
+                Some(&session_id),
+                "2.0",
+            ) {
+                let status = aresp
+                    .get("result")
+                    .and_then(|r| r.get("status"))
+                    .and_then(Value::as_str);
+                if status == Some("waiting_approval") || aresp.get("error").is_some() {
+                    approval_probe = ProbeOutcome::Pass;
+                } else if job_start_succeeded(&aresp) {
+                    approval_probe = ProbeOutcome::Fail;
+                    tickets.push(make_ticket(
+                        "co_driving",
+                        "high",
+                        &format!("invoke destructive capability {destr_cap} without approval"),
+                        "waiting_approval staged status or denial error",
+                        "destructive capability exited immediately without staging approval",
+                        None,
+                    ));
+                }
+            }
+        }
+
+        // Live undo probe when an undo capability is advertised.
+        if let Some(undo_cap) = cap_names
+            .iter()
+            .find(|c| c.ends_with(".undo") || c.as_str() == "undo")
+            && let Some(mut_cap) = cap_names
+                .iter()
+                .find(|c| !read_only_probe_caps.contains(c) && *c != undo_cap)
+            && !state_uris.is_empty()
+        {
+            undo_probe = ProbeOutcome::Unverified;
+            let sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
+            let before_undo = read_state_snapshots(&mut client, &sample, &cap_token, &session_id);
+            let m_out = run_capability_to_terminal(
+                &mut client,
+                &session_id,
+                &cap_token,
+                mut_cap,
+                json!({}),
+                false,
+            );
+            if matches!(m_out, TerminalJobOutcome::Exited(_)) {
+                let u_out = run_capability_to_terminal(
+                    &mut client,
+                    &session_id,
+                    &cap_token,
+                    undo_cap,
+                    json!({}),
+                    false,
+                );
+                let after_undo =
+                    read_state_snapshots(&mut client, &sample, &cap_token, &session_id);
+                let values_restored = before_undo
+                    .iter()
+                    .all(|(uri, (_, bv))| after_undo.get(uri).is_some_and(|(_, av)| av == bv));
+                if matches!(u_out, TerminalJobOutcome::Exited(_)) && values_restored {
+                    undo_probe = ProbeOutcome::Pass;
+                } else {
+                    undo_probe = ProbeOutcome::Fail;
+                    tickets.push(make_ticket(
+                        "durability",
+                        "high",
+                        &format!("execute {mut_cap} then {undo_cap} and compare state values"),
+                        "state values restored to pre-mutation snapshot",
+                        "undo did not restore state values",
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
     // 4c. Active Cross-Session State & Artifact Coherence Probe (HI-7):
     // 1) Open an independent second AXP session and compare BOTH revisions AND full JSON values.
     // 2) Mutate via artifact PUT in session 1 and verify independent session 2 reads bit-exact bytes.
@@ -1418,11 +1755,62 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             .map_err(|e| format!("parse scenario evidence '{}': {e}", sc_path.display()))?;
         trace_supplied = true;
         let expected_rubric = crate::trust::rubric_digest_sha256();
-        let binding_ok = sc_ev
-            .candidate_commit_sha
-            .as_deref()
-            .is_none_or(|c| c == opts.commit_sha)
-            && (sc_ev.rubric_digest.is_empty() || sc_ev.rubric_digest == expected_rubric);
+        let mut binding_errors = Vec::new();
+        if sc_ev.candidate_commit_sha.as_deref() != Some(opts.commit_sha.as_str()) {
+            binding_errors.push(format!(
+                "candidate_commit_sha={:?} != {}",
+                sc_ev.candidate_commit_sha, opts.commit_sha
+            ));
+        }
+        if sc_ev.rubric_digest != expected_rubric {
+            binding_errors.push(format!(
+                "rubric_digest='{}' != '{expected_rubric}'",
+                sc_ev.rubric_digest
+            ));
+        }
+        if sc_ev.assessment_run_id.trim().is_empty() {
+            binding_errors.push("missing assessment_run_id".to_string());
+        } else if let Some(ref exp_run) = opts.expected_run_id
+            && &sc_ev.assessment_run_id != exp_run
+        {
+            binding_errors.push(format!(
+                "assessment_run_id='{}' != '{exp_run}'",
+                sc_ev.assessment_run_id
+            ));
+        }
+        if !sc_ev.scenario_suite_sha256.starts_with("sha256:") {
+            binding_errors.push("missing scenario_suite_sha256".to_string());
+        } else if let Some(ref exp_suite) = opts.expected_scenario_suite_sha256
+            && &sc_ev.scenario_suite_sha256 != exp_suite
+        {
+            binding_errors.push(format!(
+                "scenario_suite_sha256='{}' != '{exp_suite}'",
+                sc_ev.scenario_suite_sha256
+            ));
+        }
+        if sc_ev.negotiated_resources != chosen_resources {
+            binding_errors.push(format!(
+                "negotiated_resources={:?} != {:?}",
+                sc_ev.negotiated_resources, chosen_resources
+            ));
+        }
+        if let Some(ref exp_exe) = opts.expected_executable_sha256
+            && sc_ev.executable_sha256.as_deref() != Some(exp_exe.as_str())
+        {
+            binding_errors.push(format!(
+                "executable_sha256={:?} != '{exp_exe}'",
+                sc_ev.executable_sha256
+            ));
+        }
+        if let Some(ref exp_fix) = opts.expected_fixture_digest
+            && sc_ev.fixture_digest.as_deref() != Some(exp_fix.as_str())
+        {
+            binding_errors.push(format!(
+                "fixture_digest={:?} != '{exp_fix}'",
+                sc_ev.fixture_digest
+            ));
+        }
+        let binding_ok = binding_errors.is_empty();
         let auth_ok = if let Some(ref pol) = loaded_policy {
             let mut unsigned = sc_ev.clone();
             unsigned.auth = None;
@@ -1447,11 +1835,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             tickets.push(make_ticket(
                 "self_audit",
                 "blocking",
-                "verify candidate_commit_sha and rubric_digest binding on --scenario-evidence",
-                &format!("commit={} rubric={expected_rubric}", opts.commit_sha),
+                "verify candidate/rubric/run/suite/resource/fixture bindings on --scenario-evidence",
+                "all required ScenarioEvidence bindings present and matching",
                 &format!(
-                    "scenario evidence bound to commit={:?} rubric={}",
-                    sc_ev.candidate_commit_sha, sc_ev.rubric_digest
+                    "scenario evidence binding mismatch: {}",
+                    binding_errors.join("; ")
                 ),
                 None,
             ));
@@ -1866,25 +2254,55 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("job_lifecycle_verified={job_lifecycle_verified}"),
         ),
     );
+    let d5_attach_status = match attach_probe {
+        ProbeOutcome::Fail => "fail",
+        ProbeOutcome::Pass => "pass",
+        _ => {
+            if job_attach_verified {
+                "pass"
+            } else {
+                "fail"
+            }
+        }
+    };
     check_outcomes.insert(
         "d5.resumable_job_attach",
         (
-            if job_attach_verified { "pass" } else { "fail" },
-            format!("job_attach_verified={job_attach_verified}"),
+            d5_attach_status,
+            format!("attach_probe={attach_probe:?}, job_attach_verified={job_attach_verified}"),
         ),
     );
+    let d5_ctrl_status = match control_calls_probe {
+        ProbeOutcome::Pass => "pass",
+        ProbeOutcome::Fail => "fail",
+        ProbeOutcome::Unverified => "unverified",
+        ProbeOutcome::NotApplicable => "not_applicable",
+    };
     check_outcomes.insert(
         "d5.nonblocking_control_calls",
         (
-            if p95_ms <= 250.0 { "pass" } else { "fail" },
-            format!("p95 control latency {p95_ms:.1} ms"),
+            d5_ctrl_status,
+            format!(
+                "job.status={control_status_ms:.1}ms, job.respond={control_respond_ms:.1}ms, job.cancel={control_cancel_ms:.1}ms"
+            ),
         ),
     );
+    let d5_idem_status = match idempotency_probe {
+        ProbeOutcome::Fail => "fail",
+        ProbeOutcome::Pass => "pass",
+        _ => {
+            if idempotency_verified {
+                "pass"
+            } else {
+                "fail"
+            }
+        }
+    };
     check_outcomes.insert(
         "d5.timeouts_and_idempotency",
         (
-            if idempotency_verified { "pass" } else { "fail" },
-            format!("idempotency_verified={idempotency_verified}"),
+            d5_idem_status,
+            format!("idempotency_probe={idempotency_probe:?}, idempotency_verified={idempotency_verified}"),
         ),
     );
     check_outcomes.insert(
@@ -1953,17 +2371,28 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     );
 
     // D7
+    let d7_undo_status = if !has_mutations {
+        "not_applicable"
+    } else {
+        match undo_probe {
+            ProbeOutcome::Fail => "fail",
+            ProbeOutcome::Pass => "pass",
+            _ => {
+                if has_undo_cap || undo_verified {
+                    "pass"
+                } else {
+                    "fail"
+                }
+            }
+        }
+    };
     check_outcomes.insert(
         "d7.reversible_mutations",
         (
-            if !has_mutations {
-                "not_applicable"
-            } else if has_undo_cap || undo_verified {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("undo_cap={has_undo_cap}, undo_verified={undo_verified}"),
+            d7_undo_status,
+            format!(
+                "undo_probe={undo_probe:?}, undo_cap={has_undo_cap}, undo_verified={undo_verified}"
+            ),
         ),
     );
     check_outcomes.insert(
@@ -2025,30 +2454,50 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("state://host/presence valid={presence_ok}"),
         ),
     );
+    let d8_human_status = if !presence_ok {
+        "not_applicable"
+    } else {
+        match human_priority_probe {
+            ProbeOutcome::Fail => "fail",
+            ProbeOutcome::Pass => "pass",
+            _ => {
+                if co_driving_verified {
+                    "pass"
+                } else {
+                    "fail"
+                }
+            }
+        }
+    };
     check_outcomes.insert(
         "d8.human_priority_handoff",
         (
-            if !presence_ok {
-                "not_applicable"
-            } else if co_driving_verified {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("co_driving_verified={co_driving_verified}"),
+            d8_human_status,
+            format!("human_priority_probe={human_priority_probe:?}, co_driving_verified={co_driving_verified}"),
         ),
     );
+    let d8_approval_status = if !has_mutations {
+        "not_applicable"
+    } else {
+        match approval_probe {
+            ProbeOutcome::Fail => "fail",
+            ProbeOutcome::Pass => "pass",
+            _ => {
+                if co_driving_verified {
+                    "pass"
+                } else {
+                    "fail"
+                }
+            }
+        }
+    };
     check_outcomes.insert(
         "d8.approval_staging_and_respond",
         (
-            if !has_mutations {
-                "not_applicable"
-            } else if co_driving_verified {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("approval_staging_verified={co_driving_verified}"),
+            d8_approval_status,
+            format!(
+                "approval_probe={approval_probe:?}, approval_staging_verified={co_driving_verified}"
+            ),
         ),
     );
     check_outcomes.insert(
@@ -3735,6 +4184,12 @@ pub(crate) mod tests {
         pub(crate) oversize_state_payload: bool,
         pub(crate) omit_presence_uri: bool,
         pub(crate) reject_workspace_resource: bool,
+        pub(crate) slow_control_call: bool,
+        pub(crate) duplicate_idempotency_exec: bool,
+        pub(crate) broken_job_attach: bool,
+        pub(crate) human_active_ignores_handoff: bool,
+        pub(crate) destructive_skips_approval: bool,
+        pub(crate) unrelated_revision_bump: bool,
     }
 
     pub(crate) struct MockServer {
@@ -3766,6 +4221,7 @@ pub(crate) mod tests {
         let state_rev = Arc::new(AtomicU64::new(1));
         let session_counter = Arc::new(AtomicU64::new(0));
         let poll_counter = Arc::new(AtomicU64::new(0));
+        let idem_counter = Arc::new(AtomicU64::new(0));
         let artifacts: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let handle = std::thread::spawn(move || {
@@ -3842,6 +4298,16 @@ pub(crate) mod tests {
                         )
                     } else {
                         (200, "text/event-stream", b": keepalive\n\n".to_vec())
+                    }
+                } else if method == "GET" && path.starts_with("/job/attach") {
+                    if defects.broken_job_attach {
+                        (
+                            500,
+                            "application/json",
+                            b"{\"error\":\"attach broken\"}".to_vec(),
+                        )
+                    } else {
+                        (200, "text/event-stream", b"id: 1\ndata: {}\n\n".to_vec())
                     }
                 } else if method == "PUT" && path == "/artifacts" {
                     let id = hex_sha256(&body);
@@ -3948,6 +4414,12 @@ pub(crate) mod tests {
                                         { "name": "demo.ui.inspect", "description": "Line1\nLine2" },
                                         { "name": "demo.doc.edit", "description": "" }
                                     ])
+                                } else if defects.destructive_skips_approval {
+                                    json!([
+                                        { "name": "demo.ui.inspect", "description": "Inspect live UI state safely" },
+                                        { "name": "demo.doc.edit", "description": "Edit document with dry_run support" },
+                                        { "name": "demo.doc.delete_all", "description": "Delete all documents destructively" }
+                                    ])
                                 } else {
                                     json!([
                                         { "name": "demo.ui.inspect", "description": "Inspect live UI state safely" },
@@ -4028,8 +4500,9 @@ pub(crate) mod tests {
                                     base_rev
                                 };
                                 if uri == "state://host/presence" && !defects.omit_presence_uri {
-                                    let actor = if defects.same_rev_divergent_content
-                                        && session_hdr.as_deref() != Some("sess-1")
+                                    let actor = if defects.human_active_ignores_handoff
+                                        || (defects.same_rev_divergent_content
+                                            && session_hdr.as_deref() != Some("sess-1"))
                                     {
                                         "human"
                                     } else {
@@ -4120,22 +4593,35 @@ pub(crate) mod tests {
                                         }
                                         json!({ "jsonrpc": "2.0", "id": id, "result": res })
                                     } else {
-                                        let is_dry = params
-                                            .get("dry_run")
-                                            .and_then(Value::as_bool)
-                                            .unwrap_or(false)
-                                            || cap_params
+                                        if params.get("idempotency_key").is_some()
+                                            && defects.duplicate_idempotency_exec
+                                        {
+                                            let n =
+                                                idem_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                            json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": format!("job-idem-dup-{n}"), "status": "exited" } })
+                                        } else {
+                                            let is_dry = params
                                                 .get("dry_run")
                                                 .and_then(Value::as_bool)
-                                                .unwrap_or(false);
-                                        if is_dry && defects.dry_run_mutates_state {
-                                            state_rev.fetch_add(1, Ordering::Relaxed);
+                                                .unwrap_or(false)
+                                                || cap_params
+                                                    .get("dry_run")
+                                                    .and_then(Value::as_bool)
+                                                    .unwrap_or(false);
+                                            if (is_dry && defects.dry_run_mutates_state)
+                                                || defects.unrelated_revision_bump
+                                            {
+                                                state_rev.fetch_add(1, Ordering::Relaxed);
+                                            }
+                                            json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": "job-mut-1", "status": "exited" } })
                                         }
-                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": "job-mut-1", "status": "exited" } })
                                     }
                                 }
                             }
                             "job.status" => {
+                                if defects.slow_control_call {
+                                    std::thread::sleep(Duration::from_millis(280));
+                                }
                                 let jid = params["job_id"].as_str().unwrap_or("");
                                 if jid == "job-hung" {
                                     json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": jid, "status": "pending", "seq": 1 } })
@@ -4146,6 +4632,15 @@ pub(crate) mod tests {
                                 } else {
                                     json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": jid, "status": "exited", "seq": 1 } })
                                 }
+                            }
+                            "job.attach_ticket" => {
+                                json!({ "jsonrpc": "2.0", "id": id, "result": { "ticket": "tkt-1" } })
+                            }
+                            "job.cancel" | "job.respond" => {
+                                if defects.slow_control_call {
+                                    std::thread::sleep(Duration::from_millis(280));
+                                }
+                                json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } })
                             }
                             _ => {
                                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } })
@@ -4205,6 +4700,10 @@ pub(crate) mod tests {
             conformance_evidence_path: None,
             ci_evidence_path: None,
             scenario_evidence_path: None,
+            expected_executable_sha256: None,
+            expected_scenario_suite_sha256: None,
+            expected_fixture_digest: None,
+            expected_run_id: None,
             trust_policy_path: None,
         }
     }
@@ -4502,7 +5001,13 @@ pub(crate) mod tests {
             ]
         }))
         .unwrap();
-        let sc_ev = crate::scenarios::run_scenario_suite(
+        let sc_ctx = crate::scenarios::ScenarioRunContext {
+            candidate_commit_sha: Some("a".repeat(40)),
+            executable_sha256: None,
+            assessment_run_id: Some("run-clean-test".to_string()),
+            fixture_digest: None,
+        };
+        let sc_ev = crate::scenarios::run_scenario_suite_with_context(
             &clean.endpoint,
             Some("boot-token"),
             &SessionResourceSpec::Negotiated {
@@ -4510,6 +5015,7 @@ pub(crate) mod tests {
             },
             5,
             &sc_suite,
+            &sc_ctx,
         )
         .unwrap();
         let sc_path =
@@ -4696,7 +5202,7 @@ pub(crate) mod tests {
             async_running_then_exited: true,
             ..Default::default()
         });
-        let async_ev = crate::scenarios::run_scenario_suite(
+        let async_ev = crate::scenarios::run_scenario_suite_with_context(
             &async_ok.endpoint,
             Some("boot-token"),
             &SessionResourceSpec::Negotiated {
@@ -4704,6 +5210,7 @@ pub(crate) mod tests {
             },
             5,
             &sc_suite,
+            &sc_ctx,
         )
         .unwrap();
         let async_sc_path =

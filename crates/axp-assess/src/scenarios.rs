@@ -523,16 +523,18 @@ fn evaluate_predicate(
         Some(ptr) => v.pointer(ptr),
         None => Some(v),
     });
-    let state_changed =
-        after_target != before_target || before_entry.is_some_and(|(br, _)| *after_rev > *br);
+    // Only an actual change in the targeted field proves a fresh domain mutation.
+    // An unrelated revision increment on the containing resource MUST NOT turn an
+    // unchanged, already-satisfied target into a fresh mutation.
+    let target_changed = after_target != before_target;
 
     match pred.op.as_str() {
         "exists" => {
             let before_ok = before_target.is_some_and(|v| !v.is_null());
             if after_target.is_some_and(|v| !v.is_null()) {
-                if require_fresh_mutation && before_ok && !state_changed {
+                if require_fresh_mutation && before_ok && !target_changed {
                     Ok(PredicateOutcome::AlreadySatisfied)
-                } else if state_changed {
+                } else if target_changed {
                     Ok(PredicateOutcome::Changed)
                 } else {
                     Ok(PredicateOutcome::Unchanged)
@@ -544,9 +546,9 @@ fn evaluate_predicate(
         "equals" => {
             let before_ok = before_target == Some(&pred.expected);
             if after_target == Some(&pred.expected) {
-                if require_fresh_mutation && before_ok && !state_changed {
+                if require_fresh_mutation && before_ok && !target_changed {
                     Ok(PredicateOutcome::AlreadySatisfied)
-                } else if state_changed {
+                } else if target_changed {
                     Ok(PredicateOutcome::Changed)
                 } else {
                     Ok(PredicateOutcome::Unchanged)
@@ -561,9 +563,9 @@ fn evaluate_predicate(
         "not_equals" => {
             let before_ok = before_target != Some(&pred.expected);
             if after_target != Some(&pred.expected) {
-                if require_fresh_mutation && before_ok && !state_changed {
+                if require_fresh_mutation && before_ok && !target_changed {
                     Ok(PredicateOutcome::AlreadySatisfied)
-                } else if state_changed {
+                } else if target_changed {
                     Ok(PredicateOutcome::Changed)
                 } else {
                     Ok(PredicateOutcome::Unchanged)
@@ -582,9 +584,9 @@ fn evaluate_predicate(
                 .is_some_and(|s| s.contains(needle));
             let hay = after_target.and_then(Value::as_str).unwrap_or("");
             if hay.contains(needle) {
-                if require_fresh_mutation && before_ok && !state_changed {
+                if require_fresh_mutation && before_ok && !target_changed {
                     Ok(PredicateOutcome::AlreadySatisfied)
-                } else if state_changed {
+                } else if target_changed {
                     Ok(PredicateOutcome::Changed)
                 } else {
                     Ok(PredicateOutcome::Unchanged)

@@ -391,29 +391,61 @@ fn regress_d5_all_checks_paired_positive_and_negative() {
         find_check_status(&rep, "D5", "d5.concurrent_job_resilience"),
         "pass"
     );
+    drop(clean);
 
-    // Negative: omit self-audit -> lifecycle, attach, idempotency, concurrent all fail cleanly
-    let r = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
+    // V3 Behavioural Negative (IDENTICAL lying self-audit claiming everything passed):
+    // 1. Slow control calls (>250ms on job.status/job.respond/job.cancel) MUST FAIL d5.nonblocking_control_calls.
+    let d_slow = spawn_mock_axp_server(MockDefects {
+        slow_control_call: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(
+        d_slow.endpoint.clone(),
+        Some(sa_ok.clone()),
+    ))
+    .unwrap();
     assert_eq!(
-        find_check_status(&r, "D5", "d5.job_lifecycle_contract"),
+        find_check_status(&r, "D5", "d5.nonblocking_control_calls"),
         "fail"
     );
-    assert!(find_check_evidence(&r, "D5", "d5.job_lifecycle_contract").contains("false"));
-    assert_eq!(
-        find_check_status(&r, "D5", "d5.resumable_job_attach"),
-        "fail"
-    );
-    assert!(find_check_evidence(&r, "D5", "d5.resumable_job_attach").contains("false"));
+    assert!(find_check_evidence(&r, "D5", "d5.nonblocking_control_calls").contains("job.status="));
+    drop(d_slow);
+
+    // 2. Duplicate idempotency_key returning distinct job_ids MUST FAIL d5.timeouts_and_idempotency
+    //    EVEN THOUGH self_audit.idempotency_verified == true!
+    let d_idem = spawn_mock_axp_server(MockDefects {
+        duplicate_idempotency_exec: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(
+        d_idem.endpoint.clone(),
+        Some(sa_ok.clone()),
+    ))
+    .unwrap();
     assert_eq!(
         find_check_status(&r, "D5", "d5.timeouts_and_idempotency"),
         "fail"
     );
-    assert!(find_check_evidence(&r, "D5", "d5.timeouts_and_idempotency").contains("false"));
+    assert!(
+        find_check_evidence(&r, "D5", "d5.timeouts_and_idempotency")
+            .contains("idempotency_probe=Fail")
+    );
+    drop(d_idem);
+
+    // 3. Broken /job/attach endpoint MUST FAIL d5.resumable_job_attach
+    //    EVEN THOUGH self_audit.job_attach_verified == true!
+    let d_att = spawn_mock_axp_server(MockDefects {
+        broken_job_attach: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_att.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
     assert_eq!(
-        find_check_status(&r, "D5", "d5.concurrent_job_resilience"),
+        find_check_status(&r, "D5", "d5.resumable_job_attach"),
         "fail"
     );
-    drop(clean);
+    assert!(find_check_evidence(&r, "D5", "d5.resumable_job_attach").contains("attach_probe=Fail"));
+    drop(d_att);
+
     let _ = fs::remove_file(sa_ok);
 }
 
@@ -535,18 +567,56 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
     assert!(find_check_evidence(&r, "D7", "d7.atomic_writes_and_conflicts").contains("false"));
     drop(d_rev);
 
-    // Negative: d8.standard_presence_uri
+    // V3 Behavioural Negative (IDENTICAL lying self-audit): d8.standard_presence_uri
     let d_pres = spawn_mock_axp_server(MockDefects {
         omit_presence_uri: true,
         ..Default::default()
     });
-    let r = run_live_probes(&base_test_opts(d_pres.endpoint.clone(), None)).unwrap();
+    let r = run_live_probes(&base_test_opts(
+        d_pres.endpoint.clone(),
+        Some(sa_ok.clone()),
+    ))
+    .unwrap();
     assert_eq!(
         find_check_status(&r, "D8", "d8.standard_presence_uri"),
         "fail"
     );
     assert!(find_check_evidence(&r, "D8", "d8.standard_presence_uri").contains("false"));
     drop(d_pres);
+
+    // V3 Behavioural Negative (IDENTICAL lying self-audit): server executes mutation while
+    // state://host/presence reports active human -> MUST FAIL d8.human_priority_handoff!
+    let d_hum = spawn_mock_axp_server(MockDefects {
+        human_active_ignores_handoff: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_hum.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D8", "d8.human_priority_handoff"),
+        "fail"
+    );
+    assert!(
+        find_check_evidence(&r, "D8", "d8.human_priority_handoff")
+            .contains("human_priority_probe=Fail")
+    );
+    drop(d_hum);
+
+    // V3 Behavioural Negative (IDENTICAL lying self-audit): destructive capability exits
+    // immediately without staging approval -> MUST FAIL d8.approval_staging_and_respond!
+    let d_app = spawn_mock_axp_server(MockDefects {
+        destructive_skips_approval: true,
+        ..Default::default()
+    });
+    let r = run_live_probes(&base_test_opts(d_app.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D8", "d8.approval_staging_and_respond"),
+        "fail"
+    );
+    assert!(
+        find_check_evidence(&r, "D8", "d8.approval_staging_and_respond")
+            .contains("approval_probe=Fail")
+    );
+    drop(d_app);
 
     let _ = fs::remove_file(sa_ok);
 }
@@ -711,9 +781,12 @@ fn regress_d9_d10_all_checks_paired_positive_and_negative() {
 
 #[test]
 fn regress_semantic_mutation_already_satisfied_and_scenario_binding() {
-    // Server rejecting workspace resource tests automatic negotiation to resource-free `[]`.
+    // Server rejecting workspace resource + bumping revision WITHOUT changing `/actor` tests:
+    // 1) Automatic negotiation to resource-free `[]`.
+    // 2) Unrelated revision increment MUST NOT turn an already-satisfied target into a fresh mutation.
     let srv = spawn_mock_axp_server(MockDefects {
         reject_workspace_resource: true,
+        unrelated_revision_bump: true,
         ..Default::default()
     });
     let suite: ScenarioSuite = serde_json::from_value(json!({
@@ -780,8 +853,28 @@ fn regress_semantic_mutation_already_satisfied_and_scenario_binding() {
             .as_array()
             .is_some_and(|ts| ts.iter().any(|t| t["actual"]
                 .as_str()
-                .is_some_and(|s| s.contains("scenario evidence bound to commit")))),
+                .is_some_and(|s| s.contains("scenario evidence binding mismatch")))),
         "expected blocking ticket rejecting mismatched candidate_commit_sha on scenario_evidence"
+    );
+
+    // Missing candidate_commit_sha on ScenarioEvidence MUST also fail binding (no longer optional!).
+    let mut missing_commit = ev.clone();
+    missing_commit.candidate_commit_sha = None;
+    let miss_path = write_temp_json(
+        "missing-commit-sc",
+        &serde_json::to_value(&missing_commit).unwrap(),
+    );
+    let mut miss_opts = base_test_opts(srv.endpoint.clone(), None);
+    miss_opts.scenario_evidence_path = Some(miss_path.clone());
+    let rep_miss = run_live_probes(&miss_opts).unwrap();
+    let _ = fs::remove_file(miss_path);
+    assert!(
+        rep_miss["tickets"]
+            .as_array()
+            .is_some_and(|ts| ts.iter().any(|t| t["actual"]
+                .as_str()
+                .is_some_and(|s| s.contains("candidate_commit_sha=None")))),
+        "missing candidate_commit_sha must fail binding"
     );
     drop(srv);
 }

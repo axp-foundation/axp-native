@@ -105,6 +105,18 @@ enum Commands {
         /// Optional path to `ScenarioEvidence` JSON emitted by `axp-assess run-scenarios`.
         #[arg(long)]
         scenario_evidence: Option<PathBuf>,
+        /// Optional expected executable SHA-256 digest (`sha256:...`) required on `--scenario-evidence`.
+        #[arg(long)]
+        expected_executable_sha256: Option<String>,
+        /// Optional expected scenario suite SHA-256 digest (`sha256:...`) required on `--scenario-evidence`.
+        #[arg(long)]
+        expected_scenario_suite_sha256: Option<String>,
+        /// Optional expected fixture digest (`sha256:...`) required on `--scenario-evidence`.
+        #[arg(long)]
+        expected_fixture_digest: Option<String>,
+        /// Optional expected assessment run ID required on `--scenario-evidence`.
+        #[arg(long)]
+        expected_run_id: Option<String>,
         /// Optional verifier `trust-policy.json` to authenticate `--conformance-evidence`, `--ci-evidence`, and `--scenario-evidence`.
         #[arg(long)]
         trust_policy: Option<PathBuf>,
@@ -333,6 +345,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             conformance_evidence,
             ci_evidence,
             scenario_evidence,
+            expected_executable_sha256,
+            expected_scenario_suite_sha256,
+            expected_fixture_digest,
+            expected_run_id,
             trust_policy,
             json,
             output,
@@ -362,6 +378,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     conformance_evidence_path: conformance_evidence,
                     ci_evidence_path: ci_evidence,
                     scenario_evidence_path: scenario_evidence,
+                    expected_executable_sha256,
+                    expected_scenario_suite_sha256,
+                    expected_fixture_digest,
+                    expected_run_id,
                     trust_policy_path: trust_policy,
                 },
                 json,
