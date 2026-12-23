@@ -46,6 +46,8 @@ An app earns the highest tier whose minimum score, area floors, and required rul
 - [`spec/anas/ANAS.md`](./spec/anas/ANAS.md): AXP Native Application Standard (ANAS) — implementation standard for designing, building, verifying, and migrating real AXP Native applications (complements Platinum and Coverage; confers no badge)
 - [`spec/scoring/SCORING.md`](./spec/scoring/SCORING.md): AXP Native Scoring Specification (draft) — multilayer geometric-mean, Wilson reliability, Evidence Assurance Levels (`E0`–`E3`), and calibration protocol
 - [`spec/MATRIX.md`](./spec/MATRIX.md): Specification-to-implementation matrix tracking status across `axp-assess`, `axp-coverage`, schemas, rubric, and CI
+- [`spec/ledger.json`](./spec/ledger.json): Machine-checked obligation-level ledger validated in CI (`axp-assess check-ledger`)
+- [`spec/GOVERNANCE.md`](./spec/GOVERNANCE.md): Certification governance, evidence control, revocation/expiry, appeals, and future exam boundaries
 - [`badges/README.md`](./badges/README.md): All 20 static SVGs (`lustre`, `compact` light/dark, `seals`) and hosted badge contract
 - [`badges/hosted/README.md`](./badges/hosted/README.md): Hosted endpoint contract v1 (`badges.axp.dev`), reference resolver, and offline tests
 

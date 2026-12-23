@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -31,6 +32,10 @@ pub struct TestOptions {
     pub manifest_path: Option<PathBuf>,
     pub self_audit_path: Option<PathBuf>,
     pub repo_path: Option<PathBuf>,
+    pub conformance_bin: Option<PathBuf>,
+    pub conformance_evidence_path: Option<PathBuf>,
+    pub ci_evidence_path: Option<PathBuf>,
+    pub scenario_evidence_path: Option<PathBuf>,
 }
 
 /// Optional 2-session Blind Agent + Independent Checker evidence file (`--self-audit`).
@@ -111,7 +116,7 @@ enum EndpointTransport {
     },
 }
 
-struct AxpClient {
+pub(crate) struct AxpClient {
     transport: EndpointTransport,
     bootstrap_token: Option<String>,
     next_id: u64,
@@ -119,11 +124,12 @@ struct AxpClient {
 }
 
 impl AxpClient {
-    fn new(
+    pub(crate) fn new(
         endpoint: &str,
-        bootstrap_token: Option<String>,
+        bootstrap_token: Option<&str>,
         timeout_secs: u64,
     ) -> Result<Self, String> {
+        let bootstrap_token = bootstrap_token.map(String::from);
         let timeout = Duration::from_secs(timeout_secs.max(1));
         let transport = if let Some(sock) = endpoint.strip_prefix("unix://") {
             #[cfg(unix)]
@@ -269,6 +275,17 @@ impl AxpClient {
         let parsed: Value = serde_json::from_str(&text)
             .unwrap_or_else(|_| json!({ "_raw": text.as_ref(), "_http_status": status }));
         Ok((status, parsed))
+    }
+
+    pub(crate) fn open_session_pub(
+        &mut self,
+        workspace: &str,
+        sandbox_tier: Option<&str>,
+        grants: &[String],
+        use_token: bool,
+    ) -> Result<(u16, Value), String> {
+        let refs: Vec<&str> = grants.iter().map(String::as_str).collect();
+        self.open_session(workspace, sandbox_tier, &refs, use_token)
     }
 
     fn open_session(
@@ -448,7 +465,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         None => None,
     };
 
-    let mut client = AxpClient::new(&opts.endpoint, opts.token.clone(), opts.timeout_secs)?;
+    let mut client = AxpClient::new(&opts.endpoint, opts.token.as_deref(), opts.timeout_secs)?;
     let mut tickets: Vec<Value> = Vec::new();
     let mut inline_base64_violations: u64 = 0;
 
@@ -1287,6 +1304,38 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut verified_exec_caps: std::collections::BTreeSet<String> = live_verified_caps.clone();
     let mut unknown_exercised = 0usize;
     let mut trace_supplied = false;
+    if let Some(ref sc_path) = opts.scenario_evidence_path
+        && let Ok(raw) = fs::read_to_string(sc_path)
+        && let Ok(sc_ev) = serde_json::from_str::<crate::scenarios::ScenarioEvidence>(&raw)
+    {
+        trace_supplied = true;
+        if sc_ev.reused_job_ids_detected.is_empty() {
+            for obs in &sc_ev.observations {
+                if !cap_set.contains(obs.capability.as_str()) {
+                    unknown_exercised += 1;
+                    continue;
+                }
+                if obs.terminal_status == "exited"
+                    && obs.postcondition_verified
+                    && obs.job_id.as_deref().is_some_and(|j| !j.trim().is_empty())
+                {
+                    verified_exec_caps.insert(obs.capability.clone());
+                }
+            }
+        } else {
+            tickets.push(make_ticket(
+                "self_audit",
+                "blocking",
+                "inspect scenario_evidence for reused job_ids across distinct steps",
+                "every scenario step has a distinct job_id",
+                &format!(
+                    "reused job_ids detected: {:?}",
+                    sc_ev.reused_job_ids_detected
+                ),
+                None,
+            ));
+        }
+    }
     if let Some(traces) = sa.and_then(|s| s.execution_traces.as_ref()) {
         trace_supplied = true;
         for entry in traces {
@@ -2024,21 +2073,66 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     }
     let total_score = compute_total_score_over_applicable(&dim_applicability);
 
-    // Evaluate HI-1..HI-8
-    let hi_1 = if opts.conformance_passed {
-        "pass"
+    // Evaluate HI-1..HI-8 using bound execution/CI/isolation evidence when available.
+    let (hi_1, _hi_1_ev) = if let Some(ref bin_path) = opts.conformance_bin {
+        match crate::conformance::run_pinned_conformance(
+            bin_path,
+            &opts.endpoint,
+            &opts.commit_sha,
+            opts.timeout_secs,
+        ) {
+            Ok(ev) if ev.passed => (
+                "pass",
+                format!("executed {} sha256={}", ev.runner_binary, ev.runner_sha256),
+            ),
+            Ok(ev) => ("fail", format!("conformance exited {}", ev.exit_code)),
+            Err(e) => ("unverified", format!("conformance runner error: {e}")),
+        }
+    } else if let Some(ref ev_path) = opts.conformance_evidence_path {
+        match fs::read_to_string(ev_path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| {
+                serde_json::from_str::<crate::conformance::ConformanceEvidence>(&s)
+                    .map_err(|e| e.to_string())
+            })
+            .and_then(|ev| crate::conformance::validate_conformance_evidence(&ev, &opts.commit_sha))
+        {
+            Ok(()) => ("pass", "bound conformance evidence verified".to_string()),
+            Err(e) => ("fail", format!("invalid conformance evidence: {e}")),
+        }
+    } else if opts.conformance_passed {
+        ("pass", "CLI attestation (--conformance-passed)".to_string())
     } else {
-        "fail"
+        ("fail", "conformance not passed".to_string())
     };
-    let (ci_wired_effective, ci_evidence) = match &opts.repo_path {
-        Some(repo_root) => verify_ci_conformance_workflow(repo_root),
-        None => (
+    let (ci_wired_effective, ci_evidence) = if let Some(ref ci_path) = opts.ci_evidence_path {
+        match fs::read_to_string(ci_path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| {
+                serde_json::from_str::<crate::conformance::CiEvidence>(&s)
+                    .map_err(|e| e.to_string())
+            })
+            .and_then(|ev| crate::conformance::validate_ci_evidence(&ev, &opts.commit_sha))
+        {
+            Ok(()) => (
+                true,
+                "portable CI + branch protection evidence verified".to_string(),
+            ),
+            Err(e) => (false, format!("CI evidence rejected: {e}")),
+        }
+    } else if let Some(ref repo_root) = opts.repo_path {
+        verify_ci_conformance_workflow(repo_root)
+    } else {
+        (
             opts.ci_wired,
             format!("ci_wired={} (CLI attestation)", opts.ci_wired),
-        ),
+        )
     };
     let hi_2 = if ci_wired_effective { "pass" } else { "fail" };
-    let hi_3 = if external_harness_used {
+    let repo_harness_detected = opts.repo_path.as_deref().is_some_and(|r| {
+        crate::conformance::audit_repo_external_harness(r).forbidden_harness_detected
+    });
+    let hi_3 = if external_harness_used || repo_harness_detected {
         "fail"
     } else {
         "pass"
@@ -2174,6 +2268,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut report = json!({
         "schema_version": "1.0.0",
         "standard_version": "1.0.0",
+        "rubric_digest": crate::trust::rubric_digest_sha256(),
         "protocol_version": "1.0.0",
         "assessed_at": now_rfc3339(),
         "app": {
@@ -2428,7 +2523,7 @@ enum ProbeOutcome {
     NotApplicable,
 }
 
-enum TerminalJobOutcome {
+pub(crate) enum TerminalJobOutcome {
     Exited(Value),
     Failed(#[allow(dead_code)] String),
     NonTerminal(String),
@@ -2438,6 +2533,26 @@ enum TerminalJobOutcome {
         #[allow(dead_code)]
         message: String,
     },
+}
+
+pub(crate) fn run_capability_to_terminal_pub(
+    client: &mut AxpClient,
+    session_id: &str,
+    cap_token: &str,
+    cap: &str,
+    params: Value,
+    dry_run: bool,
+) -> TerminalJobOutcome {
+    run_capability_to_terminal(client, session_id, cap_token, cap, params, dry_run)
+}
+
+pub(crate) fn read_state_snapshots_pub(
+    client: &mut AxpClient,
+    uris: &[&str],
+    cap_token: &str,
+    session_id: &str,
+) -> BTreeMap<String, (u64, Value)> {
+    read_state_snapshots(client, uris, cap_token, session_id)
 }
 
 /// Invoke an AXP 1.0 capability via `job.start` and poll `job.status` until terminal completion.
@@ -2600,6 +2715,7 @@ fn evaluate_no_stubs_verified(
         && unknown_exercised == 0
 }
 
+#[cfg(test)]
 pub fn is_trusted_oidc_issuer(issuer: &str) -> bool {
     const TRUSTED_ISSUERS: &[&str] = &[
         "https://token.actions.githubusercontent.com",
@@ -2611,6 +2727,7 @@ pub fn is_trusted_oidc_issuer(issuer: &str) -> bool {
     TRUSTED_ISSUERS.contains(&normalized)
 }
 
+#[cfg(test)]
 pub fn has_valid_provenance(prov: &Value) -> bool {
     let Some(obj) = prov.as_object() else {
         return false;
@@ -2650,6 +2767,7 @@ pub fn has_valid_provenance(prov: &Value) -> bool {
 }
 
 /// Deterministic canonical JSON payload for cryptographic provenance signing & verification.
+#[cfg(test)]
 pub fn canonical_report_signing_payload(report: &Value) -> Vec<u8> {
     let canonical = json!({
         "app": report["app"],
@@ -2665,6 +2783,7 @@ pub fn canonical_report_signing_payload(report: &Value) -> Vec<u8> {
     serde_json::to_vec(&canonical).unwrap_or_default()
 }
 
+#[cfg(test)]
 fn decode_hex_bytes<const N: usize>(hex: &str) -> Result<[u8; N], String> {
     if hex.len() != N * 2 {
         return Err(format!("expected {} hex chars, got {}", N * 2, hex.len()));
@@ -2685,6 +2804,7 @@ fn decode_hex_bytes<const N: usize>(hex: &str) -> Result<[u8; N], String> {
 
 /// Cryptographically verify Ed25519 signature, canonical evidence digest, commit SHA binding,
 /// and trusted OIDC issuer on a `verification.status == "verified"` audit report.
+#[cfg(test)]
 pub fn verify_provenance_signature(report: &Value, prov: &Value) -> Result<(), String> {
     if !has_valid_provenance(prov) {
         return Err("incomplete or malformed provenance fields".to_string());
@@ -3784,7 +3904,62 @@ mod tests {
             manifest_path: None,
             self_audit_path,
             repo_path: None,
+            conformance_bin: None,
+            conformance_evidence_path: None,
+            ci_evidence_path: None,
+            scenario_evidence_path: None,
         }
+    }
+
+    #[test]
+    fn declarative_scenario_runner_verifies_independent_observer_and_unaffected_controls() {
+        let srv = spawn_mock_axp_server(MockDefects::default());
+        let suite: crate::scenarios::ScenarioSuite = serde_json::from_value(json!({
+            "schema_version": "1.0",
+            "suite_id": "generic-smoke",
+            "grants": ["tool:demo.*", "artifact.read(*)"],
+            "steps": [
+                {
+                    "id": "step-read-only",
+                    "capability": "demo.read",
+                    "operation": "demo.read",
+                    "variant": "read_only",
+                    "params": {},
+                    "expect_status": "exited",
+                    "observe_state_uris": ["state://host/presence"],
+                    "unaffected_state_uris": ["state://host/presence"],
+                    "predicates": [
+                        { "uri": "state://host/presence", "op": "unchanged_from_before" }
+                    ]
+                },
+                {
+                    "id": "step-invalid-schema",
+                    "capability": "demo.doc.edit",
+                    "operation": "demo.doc.edit",
+                    "variant": "invalid_input",
+                    "params": { "__axp_assess_unexpected_field__": true },
+                    "expect_status": "error",
+                    "expect_error_code": -32602,
+                    "unaffected_state_uris": ["state://host/presence"]
+                }
+            ]
+        }))
+        .unwrap();
+        let ev = crate::scenarios::run_scenario_suite(
+            &srv.endpoint,
+            Some("boot-token"),
+            "default",
+            5,
+            &suite,
+        )
+        .unwrap();
+        assert_eq!(ev.total_steps, 2);
+        assert_eq!(ev.passed_steps, 2, "{ev:?}");
+        assert!(ev.reused_job_ids_detected.is_empty());
+        assert_eq!(ev.distinct_variants.len(), 2);
+        let traces = crate::scenarios::to_execution_traces_json(&ev);
+        assert!(traces.as_array().is_some_and(|a| !a.is_empty()));
+        drop(srv);
     }
 
     fn find_check_status<'a>(report: &'a Value, dim: &str, check_id: &str) -> &'a str {

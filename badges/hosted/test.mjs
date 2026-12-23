@@ -42,4 +42,14 @@ const selfRec = {...active,verification_status:'self_assessed'}
 assert.deepEqual(get('.svg',selfRec),{file:'lustre/axp-gold.svg',selfAssessed:true,overlayLabel:'SELF-ASSESSED'})
 assert.deepEqual(get('/score.svg?theme=light',selfRec),{label:'AXP Native',message:'84/100',theme:'light',tier:'gold',selfAssessed:true,overlayLabel:'SELF-ASSESSED'})
 assert.equal(get('.json?format=shields',selfRec).message,'Gold (Self-Assessed)')
-console.log('PASS — 20 assets, labels, routes, themes, version pins, JSON, scores, self-assessed and failure cases')
+// Fail-closed: missing or unknown verification_status must never render as verified
+const unknownVer = {...active}
+delete unknownVer.verification_status
+assert.equal(get('.svg',unknownVer).selfAssessed,true)
+// Fail-closed: verified without provenance must fail 503
+const missingProv = {...active,verification_status:'verified',provenance:null}
+assert.throws(()=>get('.svg',missingProv),{status:503})
+// Fail-closed: expired valid_until must fail 410
+const expiredRec = {...active,valid_until:'2020-01-01T00:00:00Z'}
+assert.throws(()=>get('.svg',expiredRec),{status:410})
+console.log('PASS — 20 assets, labels, routes, themes, version pins, JSON, scores, self-assessed, fail-closed trust, and failure cases')

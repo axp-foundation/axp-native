@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axp.dev/schemas/v1.0/trust-policy.schema.json",
+  "title": "AXP Native Verifier Trust Policy",
+  "description": "Verifier-controlled trust policy defining authorized signing keys, allowed OIDC issuers/projects/workflows, key validity windows, and revocation lists.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["policy_version", "trusted_signers"],
+  "properties": {
+    "policy_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "require_non_expired": {
+      "type": "boolean",
+      "default": true
+    },
+    "allow_self_assessed": {
+      "type": "boolean",
+      "default": true
+    },
+    "revoked_key_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "revoked_digests": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+      "default": []
+    },
+    "trusted_signers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key_id", "public_key", "allowed_issuers", "allowed_projects", "allowed_workflows"],
+        "properties": {
+          "key_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "public_key": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "allowed_issuers": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "allowed_projects": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "allowed_workflows": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "not_before": { "type": "string", "format": "date-time" },
+          "not_after": { "type": "string", "format": "date-time" },
+          "revoked": { "type": "boolean", "default": false }
+        }
+      }
+    }
+  }
+}

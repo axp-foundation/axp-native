@@ -38,7 +38,17 @@ export function resolve(req, record) {
   if (!Object.hasOwn(tiers,tier) || (score === null ? tier !== 'compatible' :
       !Number.isInteger(score) || score < 0 || score > 100)) fail(503)
   const [label,message,color] = tiers[tier]
-  const selfAssessed = record.verification_status === 'self_assessed'
+  if (record.valid_until) {
+    const exp = Date.parse(record.valid_until)
+    if (!Number.isFinite(exp)) fail(503)
+    if (exp < Date.now()) fail(410)
+  }
+  const hasProvenance = record.provenance && typeof record.provenance.issuer === 'string' &&
+    record.provenance.issuer.length > 0 && typeof record.provenance.workflow === 'string' &&
+    record.provenance.workflow.length > 0 && typeof record.provenance.run_id === 'string' &&
+    record.provenance.run_id.length > 0
+  if (record.verification_status === 'verified' && !hasProvenance) fail(503)
+  const selfAssessed = record.verification_status !== 'verified'
   const file = 'axp-'+tier+'.svg'
   switch (req.kind) {
     case 'lustre': return selfAssessed ? {file:'lustre/'+file,selfAssessed:true,overlayLabel:'SELF-ASSESSED'} : 'lustre/'+file

@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "rounding_rule": "round2(x) = floor(x * 100 + 0.5) / 100",
+  "geometric_mean": [
+    { "inputs": [[90.0, 0.5], [90.0, 0.5]], "expected": 90.00 },
+    { "inputs": [[100.0, 0.9], [0.0, 0.1]], "expected": 0.00 },
+    { "inputs": [[100.0, 0.9], [20.0, 0.1]], "expected": 85.13 },
+    { "inputs": [[100.0, 0.9], [50.0, 0.1]], "expected": 93.30 },
+    { "inputs": [], "expected": 0.00 }
+  ],
+  "wilson_95_lb_pct": [
+    { "passed": 0, "total": 0, "expected": 0.00 },
+    { "passed": 3, "total": 3, "expected": 43.85 },
+    { "passed": 10, "total": 10, "expected": 72.25 },
+    { "passed": 100, "total": 100, "expected": 96.30 },
+    { "passed": 95, "total": 100, "expected": 88.82 }
+  ]
+}

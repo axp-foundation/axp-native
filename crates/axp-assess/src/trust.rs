@@ -1,0 +1,472 @@
+//! Verifier-controlled cryptographic trust policy and canonical signing for AXP Native audit reports.
+
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const RUBRIC_JSON: &str = include_str!("../../../spec/v1.0/rubric.json");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustPolicy {
+    pub policy_version: String,
+    #[serde(default = "default_true")]
+    pub require_non_expired: bool,
+    #[serde(default = "default_true")]
+    pub allow_self_assessed: bool,
+    #[serde(default)]
+    pub revoked_key_ids: Vec<String>,
+    #[serde(default)]
+    pub revoked_digests: Vec<String>,
+    pub trusted_signers: Vec<TrustedSigner>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedSigner {
+    pub key_id: String,
+    pub public_key: String,
+    pub allowed_issuers: Vec<String>,
+    pub allowed_projects: Vec<String>,
+    pub allowed_workflows: Vec<String>,
+    #[serde(default)]
+    pub not_before: Option<String>,
+    #[serde(default)]
+    pub not_after: Option<String>,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Deterministic SHA-256 digest of the authoritative embedded `rubric.json`.
+pub fn rubric_digest_sha256() -> String {
+    let digest = Sha256::digest(RUBRIC_JSON.as_bytes());
+    format!("sha256:{}", hex_encode(&digest))
+}
+
+/// Canonical JSON signing payload binding candidate, protocol, rubric, runner, surfaces,
+/// conformance, dimensions, invariants, verdict, and friction budgets.
+/// Excludes volatile signature fields and verification timestamps.
+pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
+    let canonical = json!({
+        "standard_version": report.get("standard_version").cloned().unwrap_or(Value::Null),
+        "protocol_version": report.get("protocol_version").cloned().unwrap_or(Value::Null),
+        "rubric_digest": report.get("rubric_digest").cloned().unwrap_or_else(|| json!(rubric_digest_sha256())),
+        "app": report.get("app").cloned().unwrap_or(Value::Null),
+        "app_surfaces": report.get("app_surfaces").cloned().unwrap_or(Value::Null),
+        "conformance": report.get("conformance").cloned().unwrap_or(Value::Null),
+        "dimensions": report.get("dimensions").cloned().unwrap_or(Value::Null),
+        "platinum_invariants": report.get("platinum_invariants").cloned().unwrap_or(Value::Null),
+        "computed_verdict": report.get("computed_verdict").cloned().unwrap_or(Value::Null),
+        "blind_agent_friction": report.get("blind_agent_friction").cloned().unwrap_or(Value::Null),
+    });
+    serde_json::to_vec(&canonical).unwrap_or_default()
+}
+
+/// Sign an audit report with an Ed25519 signing key (32-byte hex seed) and populate
+/// `verification` with `status: "verified"` and complete provenance fields.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_report(
+    report: &mut Value,
+    signing_key_hex: &str,
+    key_id: &str,
+    issuer: &str,
+    workflow: &str,
+    run_id: &str,
+    valid_until: Option<&str>,
+) -> Result<(), String> {
+    let seed = hex_decode_exact::<32>(signing_key_hex).ok_or_else(|| {
+        "signing key must be 64 lowercase hex chars (32-byte Ed25519 seed)".to_string()
+    })?;
+    let sk = SigningKey::from_bytes(&seed);
+    let vk = sk.verifying_key();
+    let commit_sha = report["app"]["commit_sha"]
+        .as_str()
+        .ok_or_else(|| "report missing app.commit_sha".to_string())?
+        .to_string();
+    let payload = canonical_signing_payload(report);
+    let digest = format!("sha256:{}", hex_encode(&Sha256::digest(&payload)));
+    let sig = sk.sign(&payload);
+    let mut ver = json!({
+        "status": "verified",
+        "provenance": {
+            "key_id": key_id,
+            "issuer": issuer,
+            "workflow": workflow,
+            "run_id": run_id,
+            "commit_sha": commit_sha,
+            "signature_digest": digest,
+            "public_key": hex_encode(vk.as_bytes()),
+            "signature": hex_encode(&sig.to_bytes()),
+        }
+    });
+    if let Some(vu) = valid_until {
+        ver["valid_until"] = json!(vu);
+    }
+    report["verification"] = ver;
+    Ok(())
+}
+
+/// Verify an audit report's `verification` block against a verifier-controlled `TrustPolicy`.
+///
+/// Fail-closed rules:
+/// - `status == "verified"` WITHOUT a `TrustPolicy` ALWAYS fails (applicant keys cannot self-authorize).
+/// - `provenance.public_key` MUST match a non-revoked signer in `policy.trusted_signers`.
+/// - `issuer`, `org/name`, `workflow`, `commit_sha`, key validity window, `valid_until`,
+///   `revoked_key_ids`, `revoked_digests`, SHA-256 canonical digest, and Ed25519 `verify_strict`
+///   must all pass.
+pub fn verify_report_trust(
+    report: &Value,
+    policy: Option<&TrustPolicy>,
+    now_unix: u64,
+) -> Result<(), String> {
+    let status = report["verification"]["status"]
+        .as_str()
+        .unwrap_or("self_assessed");
+    if status != "verified" {
+        if let Some(pol) = policy
+            && !pol.allow_self_assessed
+        {
+            return Err("trust policy rejects self_assessed reports".to_string());
+        }
+        return Ok(());
+    }
+
+    let Some(pol) = policy else {
+        return Err(
+            "verification.status is 'verified' but no verifier trust policy (--trust-policy) was provided; applicant-carried keys cannot self-authorize"
+                .to_string(),
+        );
+    };
+
+    if pol.policy_version != "1.0" {
+        return Err(format!(
+            "unsupported trust policy version '{}'",
+            pol.policy_version
+        ));
+    }
+
+    let prov = &report["verification"]["provenance"];
+    if !prov.is_object() {
+        return Err("verified report missing verification.provenance object".to_string());
+    }
+
+    let issuer = prov["issuer"].as_str().unwrap_or("");
+    let workflow = prov["workflow"].as_str().unwrap_or("");
+    let run_id = prov["run_id"].as_str().unwrap_or("");
+    let prov_sha = prov["commit_sha"].as_str().unwrap_or("");
+    let sig_digest = prov["signature_digest"].as_str().unwrap_or("");
+    let pub_hex = prov["public_key"].as_str().unwrap_or("");
+    let sig_hex = prov["signature"].as_str().unwrap_or("");
+    let key_id_opt = prov["key_id"].as_str();
+
+    if issuer.is_empty() || workflow.is_empty() || run_id.is_empty() {
+        return Err("provenance missing required issuer, workflow, or run_id".to_string());
+    }
+
+    let app_sha = report["app"]["commit_sha"].as_str().unwrap_or("");
+    if app_sha.is_empty() || prov_sha != app_sha {
+        return Err(format!(
+            "provenance commit_sha '{prov_sha}' does not match app.commit_sha '{app_sha}'"
+        ));
+    }
+
+    if pol.revoked_digests.iter().any(|d| d == sig_digest) {
+        return Err(format!("signature digest '{sig_digest}' is revoked"));
+    }
+
+    // Resolve signer strictly from verifier-controlled TrustPolicy (never trust an unlisted applicant key).
+    let signer = pol
+        .trusted_signers
+        .iter()
+        .find(|s| {
+            let pk_match = s.public_key.eq_ignore_ascii_case(pub_hex);
+            let kid_match = key_id_opt.is_none_or(|kid| s.key_id == kid);
+            pk_match && kid_match
+        })
+        .ok_or_else(|| {
+            format!(
+                "signer public key / key_id ({}) is not authorized by verifier trust policy",
+                key_id_opt.unwrap_or("<unspecified>")
+            )
+        })?;
+
+    if signer.revoked || pol.revoked_key_ids.iter().any(|k| k == &signer.key_id) {
+        return Err(format!("signer key '{}' is revoked", signer.key_id));
+    }
+
+    if !signer.allowed_issuers.iter().any(|i| i == issuer) {
+        return Err(format!(
+            "issuer '{issuer}' is not authorized for signer '{}'",
+            signer.key_id
+        ));
+    }
+
+    let project = format!(
+        "{}/{}",
+        report["app"]["org"].as_str().unwrap_or(""),
+        report["app"]["name"].as_str().unwrap_or("")
+    );
+    if !signer
+        .allowed_projects
+        .iter()
+        .any(|p| p == "*" || p == &project)
+    {
+        return Err(format!(
+            "project '{project}' is not authorized for signer '{}'",
+            signer.key_id
+        ));
+    }
+
+    if !signer
+        .allowed_workflows
+        .iter()
+        .any(|w| w == "*" || w == workflow)
+    {
+        return Err(format!(
+            "workflow '{workflow}' is not authorized for signer '{}'",
+            signer.key_id
+        ));
+    }
+
+    if let Some(nb) = signer.not_before.as_deref() {
+        let nb_ts = parse_rfc3339_utc(nb)
+            .ok_or_else(|| format!("invalid signer not_before timestamp '{nb}'"))?;
+        if now_unix < nb_ts {
+            return Err(format!("signer key '{}' is not yet valid", signer.key_id));
+        }
+    }
+    if let Some(na) = signer.not_after.as_deref() {
+        let na_ts = parse_rfc3339_utc(na)
+            .ok_or_else(|| format!("invalid signer not_after timestamp '{na}'"))?;
+        if now_unix > na_ts {
+            return Err(format!("signer key '{}' has expired", signer.key_id));
+        }
+    }
+
+    if pol.require_non_expired
+        && let Some(vu) = report["verification"]["valid_until"].as_str()
+    {
+        let vu_ts = parse_rfc3339_utc(vu)
+            .ok_or_else(|| format!("invalid verification.valid_until timestamp '{vu}'"))?;
+        if now_unix > vu_ts {
+            return Err(format!("report credential expired at '{vu}'"));
+        }
+    }
+
+    if let Some(rd) = report.get("rubric_digest").and_then(Value::as_str) {
+        let expected_rd = rubric_digest_sha256();
+        if rd != expected_rd {
+            return Err(format!(
+                "rubric_digest '{rd}' does not match authoritative rubric '{expected_rd}'"
+            ));
+        }
+    }
+
+    let payload = canonical_signing_payload(report);
+    let expected_digest = format!("sha256:{}", hex_encode(&Sha256::digest(&payload)));
+    if sig_digest != expected_digest {
+        return Err(format!(
+            "signature_digest '{sig_digest}' does not match canonical report digest '{expected_digest}'"
+        ));
+    }
+
+    let pk_bytes = hex_decode_exact::<32>(&signer.public_key)
+        .ok_or_else(|| "policy signer public_key must be 64 hex chars".to_string())?;
+    let sig_bytes = hex_decode_exact::<64>(sig_hex)
+        .ok_or_else(|| "provenance.signature must be 128 hex chars".to_string())?;
+
+    let vk = VerifyingKey::from_bytes(&pk_bytes)
+        .map_err(|e| format!("invalid Ed25519 verifying key: {e}"))?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    vk.verify_strict(&payload, &sig)
+        .map_err(|e| format!("Ed25519 signature verification failed: {e}"))
+}
+
+pub fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+pub fn hex_decode_exact<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    if hex.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    let bytes = hex.as_bytes();
+    for i in 0..N {
+        let hi = hex_nibble(bytes[2 * i])?;
+        let lo = hex_nibble(bytes[2 * i + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Minimal dependency-free RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) to Unix seconds parser.
+pub fn parse_rfc3339_utc(s: &str) -> Option<u64> {
+    let s = s.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let time_main = time.split('.').next()?;
+    let mut t = time_main.split(':');
+    let hour: u64 = t.next()?.parse().ok()?;
+    let min: u64 = t.next()?.parse().ok()?;
+    let sec: u64 = t.next()?.parse().ok()?;
+    if t.next().is_some() || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day)?;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m_adj = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + u64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + (doe as i64) - 719_468)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_report() -> Value {
+        json!({
+            "standard_version": "1.0.0",
+            "protocol_version": "1.0.0",
+            "app": {
+                "org": "axp-foundation",
+                "name": "demo",
+                "commit_sha": "a".repeat(40)
+            },
+            "app_surfaces": { "gui": false, "media": false, "streams": false, "mutations": false, "human_codriving": false },
+            "conformance": { "passed": true },
+            "dimensions": {},
+            "platinum_invariants": {},
+            "computed_verdict": { "total_score": 100, "tier": "platinum", "platinum_eligible": true },
+            "blind_agent_friction": { "scenarios_run": 3, "scenarios_passed": 3, "total_jobs": 10, "failed_jobs": 0, "retry_count": 0, "schema_errors": 0 }
+        })
+    }
+
+    fn test_key_hex() -> String {
+        hex_encode(&[0x42u8; 32])
+    }
+
+    fn test_policy(pub_hex: &str) -> TrustPolicy {
+        TrustPolicy {
+            policy_version: "1.0".to_string(),
+            require_non_expired: true,
+            allow_self_assessed: true,
+            revoked_key_ids: vec![],
+            revoked_digests: vec![],
+            trusted_signers: vec![TrustedSigner {
+                key_id: "ci-signer-2026".to_string(),
+                public_key: pub_hex.to_string(),
+                allowed_issuers: vec!["https://token.actions.githubusercontent.com".to_string()],
+                allowed_projects: vec!["axp-foundation/demo".to_string()],
+                allowed_workflows: vec!["axp-assess.yml".to_string()],
+                not_before: Some("2026-01-01T00:00:00Z".to_string()),
+                not_after: Some("2027-01-01T00:00:00Z".to_string()),
+                revoked: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn trust_policy_valid_and_defective_pairs() {
+        let mut rep = sample_report();
+        let sk_hex = test_key_hex();
+        sign_report(
+            &mut rep,
+            &sk_hex,
+            "ci-signer-2026",
+            "https://token.actions.githubusercontent.com",
+            "axp-assess.yml",
+            "run-100",
+            Some("2026-12-31T00:00:00Z"),
+        )
+        .unwrap();
+        let pub_hex = rep["verification"]["provenance"]["public_key"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let policy = test_policy(&pub_hex);
+        let now = parse_rfc3339_utc("2026-06-15T00:00:00Z").unwrap();
+
+        // 1. Valid authorized signer & matching evidence -> PASS
+        assert!(verify_report_trust(&rep, Some(&policy), now).is_ok());
+
+        // 2. Missing trust policy -> FAIL (cannot self-authorize)
+        assert!(verify_report_trust(&rep, None, now).is_err());
+
+        // 3. Applicant-selected unlisted key -> FAIL
+        let mut rogue = sample_report();
+        sign_report(
+            &mut rogue,
+            &hex_encode(&[0x99u8; 32]),
+            "rogue-key",
+            "https://token.actions.githubusercontent.com",
+            "axp-assess.yml",
+            "run-101",
+            Some("2026-12-31T00:00:00Z"),
+        )
+        .unwrap();
+        assert!(verify_report_trust(&rogue, Some(&policy), now).is_err());
+
+        // 4. Wrong project -> FAIL
+        let mut wrong_proj = rep.clone();
+        wrong_proj["app"]["name"] = json!("other-app");
+        assert!(verify_report_trust(&wrong_proj, Some(&policy), now).is_err());
+
+        // 5. Expired credential -> FAIL
+        let after_exp = parse_rfc3339_utc("2027-02-01T00:00:00Z").unwrap();
+        assert!(verify_report_trust(&rep, Some(&policy), after_exp).is_err());
+
+        // 6. Revoked key_id -> FAIL
+        let mut rev_pol = policy.clone();
+        rev_pol.revoked_key_ids.push("ci-signer-2026".to_string());
+        assert!(verify_report_trust(&rep, Some(&rev_pol), now).is_err());
+
+        // 7. Revoked digest (replay protection) -> FAIL
+        let mut rev_dig = policy.clone();
+        rev_dig.revoked_digests.push(
+            rep["verification"]["provenance"]["signature_digest"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+        assert!(verify_report_trust(&rep, Some(&rev_dig), now).is_err());
+
+        // 8. Tampered evidence after signing -> FAIL
+        let mut tampered = rep.clone();
+        tampered["computed_verdict"]["total_score"] = json!(99);
+        assert!(verify_report_trust(&tampered, Some(&policy), now).is_err());
+    }
+}

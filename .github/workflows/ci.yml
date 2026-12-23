@@ -32,8 +32,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --workspace
-      - name: Verify embedded rubric and CLI smoke
-        run: cargo run --bin axp-assess -- rubric --json > /dev/null
+      - name: Verify embedded rubric, ledger, and CLI smoke
+        run: |
+          cargo run --bin axp-assess -- rubric --json > /dev/null
+          cargo run --bin axp-assess -- check-ledger --ledger spec/ledger.json --repo .
 
   badges:
     name: Hosted Badge Contract Tests
@@ -43,5 +45,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run badge contract tests
-        run: node badges/hosted/test.mjs
+      - name: Run badge contract and cross-language scoring vector tests
+        run: |
+          node badges/hosted/test.mjs
+          node spec/vectors/verify-vectors.mjs

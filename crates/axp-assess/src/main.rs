@@ -4,7 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod calibrate;
+mod conformance;
+mod ledger;
 mod probes;
+mod scenarios;
+mod trust;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
@@ -29,6 +34,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// Run live black-box AXP 1.0.0 Platinum probes against an AXP server endpoint.
     Test {
@@ -73,9 +79,21 @@ enum Commands {
         /// Optional path to 2-session Blind Agent + Independent Checker trace JSON (`SelfAuditTrace`).
         #[arg(long)]
         self_audit: Option<PathBuf>,
-        /// Optional path to the target repository root for live CI workflow (`HI-2`) verification.
+        /// Optional path to the target repository root for live CI workflow (`HI-2`) and `HI-3` verification.
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// Optional path to a pinned `axp-conformance` binary to execute directly for `HI-1`.
+        #[arg(long)]
+        conformance_bin: Option<PathBuf>,
+        /// Optional path to bound `ConformanceEvidence` JSON for `HI-1`.
+        #[arg(long)]
+        conformance_evidence: Option<PathBuf>,
+        /// Optional path to portable `CiEvidence` JSON (with branch protection) for `HI-2`.
+        #[arg(long)]
+        ci_evidence: Option<PathBuf>,
+        /// Optional path to `ScenarioEvidence` JSON emitted by `axp-assess run-scenarios`.
+        #[arg(long)]
+        scenario_evidence: Option<PathBuf>,
         /// Emit schema-valid JSON audit report to stdout.
         #[arg(long)]
         json: bool,
@@ -109,13 +127,81 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Validate a JSON/TOML artifact against the embedded AXP Native 1.0 schemas.
+    /// Validate a JSON/TOML artifact against the embedded AXP Native 1.0 schemas and trust policy.
     Verify {
         /// Schema kind to validate against.
         #[arg(value_enum)]
         kind: SchemaKind,
         /// Path to the JSON or TOML file.
         file: PathBuf,
+        /// Path to verifier-controlled `trust-policy.json` (required for `verification.status == "verified"`).
+        #[arg(long)]
+        trust_policy: Option<PathBuf>,
+        /// Optional RFC 3339 UTC timestamp override for deterministic expiry verification.
+        #[arg(long)]
+        now: Option<String>,
+    },
+    /// Sign an `audit-report.json` with an Ed25519 key (32-byte hex seed) for isolated/CI provenance testing.
+    Sign {
+        /// Path to the input `audit-report.json`.
+        report: PathBuf,
+        /// 64-char hex Ed25519 signing seed.
+        #[arg(long)]
+        key_hex: String,
+        /// Key ID matching an entry in `trust-policy.json`.
+        #[arg(long)]
+        key_id: String,
+        /// OIDC issuer URL.
+        #[arg(long)]
+        issuer: String,
+        /// CI workflow filename or identifier.
+        #[arg(long)]
+        workflow: String,
+        /// CI run identifier.
+        #[arg(long)]
+        run_id: String,
+        /// Optional credential expiry (`YYYY-MM-DDTHH:MM:SSZ`).
+        #[arg(long)]
+        valid_until: Option<String>,
+        /// Output file path (overwrites input if omitted).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Execute a declarative `scenario.schema.json` suite against a live AXP 1.0 endpoint.
+    RunScenarios {
+        /// Base URL of the running AXP 1.0 server.
+        endpoint: String,
+        /// Path to the declarative scenario JSON file.
+        scenarios: PathBuf,
+        /// Optional bootstrap bearer token.
+        #[arg(long)]
+        token: Option<String>,
+        /// Workspace ID.
+        #[arg(long, default_value = "default")]
+        workspace: String,
+        /// Timeout in seconds.
+        #[arg(long, default_value_t = 15)]
+        timeout: u64,
+        /// Optional output path for `ScenarioEvidence` JSON.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Run the AXP Native Scoring calibration pipeline across one or more `audit-report.json` files.
+    Calibrate {
+        /// Input `audit-report.json` file paths.
+        reports: Vec<PathBuf>,
+        /// Optional output path for the calibration report JSON.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Validate the obligation-level ledger (`spec/ledger.json`) against embedded `rubric.json` and repo files.
+    CheckLedger {
+        /// Path to `spec/ledger.json`.
+        #[arg(long, default_value = "spec/ledger.json")]
+        ledger: PathBuf,
+        /// Repository root for enforcement path existence checks.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
     },
     /// Run static AXP Coverage 1.0 analysis (independent of certification scoring).
     #[cfg(feature = "coverage")]
@@ -199,6 +285,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             manifest,
             self_audit,
             repo,
+            conformance_bin,
+            conformance_evidence,
+            ci_evidence,
+            scenario_evidence,
             json,
             output,
         } => run_test(
@@ -218,6 +308,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 manifest_path: manifest,
                 self_audit_path: self_audit,
                 repo_path: repo,
+                conformance_bin,
+                conformance_evidence_path: conformance_evidence,
+                ci_evidence_path: ci_evidence,
+                scenario_evidence_path: scenario_evidence,
             },
             json,
             output.as_deref(),
@@ -262,7 +356,116 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Verify { kind, file } => verify_file(kind, &file),
+        Commands::Verify {
+            kind,
+            file,
+            trust_policy,
+            now,
+        } => verify_file(kind, &file, trust_policy.as_deref(), now.as_deref()),
+        Commands::Sign {
+            report,
+            key_hex,
+            key_id,
+            issuer,
+            workflow,
+            run_id,
+            valid_until,
+            output,
+        } => {
+            let raw = fs::read_to_string(&report)
+                .map_err(|e| format!("read {}: {e}", report.display()))?;
+            let mut val: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("parse {}: {e}", report.display()))?;
+            trust::sign_report(
+                &mut val,
+                &key_hex,
+                &key_id,
+                &issuer,
+                &workflow,
+                &run_id,
+                valid_until.as_deref(),
+            )?;
+            let serialized = serde_json::to_string_pretty(&val)
+                .map_err(|e| format!("serialize signed report: {e}"))?;
+            let dest = output.unwrap_or(report);
+            fs::write(&dest, format!("{serialized}\n"))
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+            println!("SIGNED: {}", dest.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::RunScenarios {
+            endpoint,
+            scenarios,
+            token,
+            workspace,
+            timeout,
+            output,
+        } => {
+            let raw = fs::read_to_string(&scenarios)
+                .map_err(|e| format!("read {}: {e}", scenarios.display()))?;
+            let suite: scenarios::ScenarioSuite = serde_json::from_str(&raw)
+                .map_err(|e| format!("parse scenario suite {}: {e}", scenarios.display()))?;
+            let ev = scenarios::run_scenario_suite(
+                &endpoint,
+                token.as_deref(),
+                &workspace,
+                timeout,
+                &suite,
+            )?;
+            let serialized = serde_json::to_string_pretty(&ev)
+                .map_err(|e| format!("serialize scenario evidence: {e}"))?;
+            if let Some(out) = output {
+                fs::write(&out, format!("{serialized}\n"))
+                    .map_err(|e| format!("write {}: {e}", out.display()))?;
+            } else {
+                println!("{serialized}");
+            }
+            if ev.passed_steps == ev.total_steps && ev.reused_job_ids_detected.is_empty() {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::FAILURE)
+            }
+        }
+        Commands::Calibrate { reports, output } => {
+            let mut loaded = Vec::with_capacity(reports.len());
+            for p in &reports {
+                let raw =
+                    fs::read_to_string(p).map_err(|e| format!("read {}: {e}", p.display()))?;
+                let val: Value = serde_json::from_str(&raw)
+                    .map_err(|e| format!("parse {}: {e}", p.display()))?;
+                loaded.push(val);
+            }
+            let cal = calibrate::run_calibration(&loaded);
+            let serialized = serde_json::to_string_pretty(&cal)
+                .map_err(|e| format!("serialize calibration report: {e}"))?;
+            if let Some(out) = output {
+                fs::write(&out, format!("{serialized}\n"))
+                    .map_err(|e| format!("write {}: {e}", out.display()))?;
+            } else {
+                println!("{serialized}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::CheckLedger { ledger, repo } => {
+            let raw = fs::read_to_string(&ledger)
+                .map_err(|e| format!("read {}: {e}", ledger.display()))?;
+            let parsed: ledger::ObligationLedger = serde_json::from_str(&raw)
+                .map_err(|e| format!("parse {}: {e}", ledger.display()))?;
+            let errs = ledger::validate_ledger(&parsed, &repo);
+            if errs.is_empty() {
+                println!(
+                    "LEDGER VALID: {} ({} rows)",
+                    ledger.display(),
+                    parsed.rows.len()
+                );
+                Ok(ExitCode::SUCCESS)
+            } else {
+                for e in &errs {
+                    eprintln!("LEDGER ERROR: {e}");
+                }
+                Ok(ExitCode::FAILURE)
+            }
+        }
         #[cfg(feature = "coverage")]
         Commands::Coverage {
             action,
@@ -414,7 +617,12 @@ fn run_profile(
     Ok(ExitCode::SUCCESS)
 }
 
-fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
+fn verify_file(
+    kind: SchemaKind,
+    path: &Path,
+    trust_policy_path: Option<&Path>,
+    now_override: Option<&str>,
+) -> Result<ExitCode, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let instance: Value = match kind {
         SchemaKind::ExposurePolicy if path.extension().and_then(|s| s.to_str()) == Some("toml") => {
@@ -444,7 +652,29 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
         .collect();
 
     if matches!(kind, SchemaKind::AuditReport) && errors.is_empty() {
-        errors.extend(verify_audit_report_semantics(&instance));
+        let policy = match trust_policy_path {
+            Some(p) => {
+                let raw_pol = fs::read_to_string(p)
+                    .map_err(|e| format!("read trust policy {}: {e}", p.display()))?;
+                let pol: trust::TrustPolicy = serde_json::from_str(&raw_pol)
+                    .map_err(|e| format!("parse trust policy {}: {e}", p.display()))?;
+                Some(pol)
+            }
+            None => None,
+        };
+        let now_unix = match now_override {
+            Some(ts) => trust::parse_rfc3339_utc(ts)
+                .ok_or_else(|| format!("invalid --now RFC 3339 UTC timestamp '{ts}'"))?,
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        };
+        errors.extend(verify_audit_report_semantics_with_policy(
+            &instance,
+            policy.as_ref(),
+            now_unix,
+        ));
     }
 
     if errors.is_empty() {
@@ -460,7 +690,20 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
 
 /// Independently recompute dimension scores, total score, invariants, and tier verdict
 /// from the underlying evidence in an `audit-report.json` so tampered verdicts fail `verify`.
+#[cfg(test)]
 fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    verify_audit_report_semantics_with_policy(instance, None, now)
+}
+
+fn verify_audit_report_semantics_with_policy(
+    instance: &Value,
+    policy: Option<&trust::TrustPolicy>,
+    now_unix: u64,
+) -> Vec<String> {
     let mut errors = Vec::new();
     let Ok(rubric) = serde_json::from_str::<Value>(RUBRIC_JSON) else {
         errors.push("failed to parse embedded rubric.json".to_string());
@@ -507,6 +750,31 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
                         continue;
                     };
                     let st = chk["status"].as_str().unwrap_or("fail");
+                    // Reject forged N/A on unconditional checks or checks whose declared surface is active.
+                    if st == "not_applicable" {
+                        let applies_when = rchk.get("applies_when").and_then(Value::as_str);
+                        let forged_na = match applies_when {
+                            None => true,
+                            Some(cond) => {
+                                let surfaces = &instance["app_surfaces"];
+                                (cond.contains("app_surfaces.gui == true")
+                                    && surfaces["gui"].as_bool() == Some(true))
+                                    || (cond.contains("app_surfaces.media == true")
+                                        && surfaces["media"].as_bool() == Some(true))
+                                    || (cond.contains("app_surfaces.streams == true")
+                                        && surfaces["streams"].as_bool() == Some(true))
+                                    || (cond.contains("app_surfaces.mutations == true")
+                                        && surfaces["mutations"].as_bool() == Some(true))
+                                    || (cond.contains("app_surfaces.human_codriving == true")
+                                        && surfaces["human_codriving"].as_bool() == Some(true))
+                            }
+                        };
+                        if forged_na {
+                            errors.push(format!(
+                                "/dimensions/{dim_id}/checks/{cid}: forged not_applicable on applicable check"
+                            ));
+                        }
+                    }
                     let claimed_possible = chk["points_possible"].as_u64().unwrap_or(0);
                     let claimed_awarded = chk["points_awarded"].as_u64().unwrap_or(0);
                     let expected_possible = if st == "not_applicable" { 0 } else { auth_pts };
@@ -526,6 +794,18 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
                         if st == "pass" {
                             earned += auth_pts;
                         }
+                    }
+                }
+            }
+            // Reject unexpected check IDs not defined in the authoritative rubric dimension.
+            if let Some(rchecks) = rdim["checks"].as_array() {
+                let valid_ids: std::collections::BTreeSet<&str> =
+                    rchecks.iter().filter_map(|c| c["id"].as_str()).collect();
+                for cid in report_checks.keys() {
+                    if !valid_ids.contains(cid) {
+                        errors.push(format!(
+                            "/dimensions/{dim_id}/checks: unexpected non-rubric check id `{cid}`"
+                        ));
                     }
                 }
             }
@@ -594,11 +874,8 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
         ));
     }
 
-    if instance["verification"]["status"].as_str() == Some("verified") {
-        let prov = &instance["verification"]["provenance"];
-        if let Err(err) = probes::verify_provenance_signature(instance, prov) {
-            errors.push(format!("/verification/provenance: {err}"));
-        }
+    if let Err(err) = trust::verify_report_trust(instance, policy, now_unix) {
+        errors.push(format!("/verification: {err}"));
     }
 
     if claimed_plat {
@@ -947,6 +1224,47 @@ mod tests {
             errs.iter()
                 .any(|e| e.contains("/computed_verdict/total_score")),
             "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn verify_audit_report_semantics_rejects_forged_na_and_untrusted_verified_status() {
+        let mut rep = json!({
+            "app": { "org": "axp-foundation", "name": "demo", "commit_sha": "a".repeat(40) },
+            "app_surfaces": { "gui": true, "media": false, "streams": false, "mutations": false, "human_codriving": false },
+            "conformance": { "passed": true },
+            "verification": { "status": "verified", "provenance": { "issuer": "https://token.actions.githubusercontent.com", "workflow": "ci.yml", "run_id": "1", "commit_sha": "a".repeat(40), "signature_digest": format!("sha256:{}", "0".repeat(64)), "public_key": "0".repeat(64), "signature": "0".repeat(128) } },
+            "dimensions": {
+                "D1": {
+                    "score": 10,
+                    "checks": [
+                        { "id": "d1.l0_discovery_document", "status": "not_applicable", "points_awarded": 0, "points_possible": 0 }
+                    ]
+                }
+            },
+            "platinum_invariants": {},
+            "tickets": [],
+            "computed_verdict": { "total_score": 100, "tier": "platinum", "platinum_eligible": true }
+        });
+        let errs = verify_audit_report_semantics(&rep);
+        assert!(
+            errs.iter().any(|e| e.contains("forged not_applicable")),
+            "expected forged N/A rejection: {errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("no verifier trust policy")),
+            "expected fail-closed missing trust policy rejection: {errs:?}"
+        );
+        // Also test unexpected check ID rejection
+        rep["dimensions"]["D1"]["checks"] = json!([
+            { "id": "d1.fake_injected_check", "status": "pass", "points_awarded": 10, "points_possible": 10 }
+        ]);
+        let errs2 = verify_audit_report_semantics(&rep);
+        assert!(
+            errs2
+                .iter()
+                .any(|e| e.contains("unexpected non-rubric check id")),
+            "expected unexpected check id rejection: {errs2:?}"
         );
     }
 }

@@ -30,6 +30,10 @@
     "standard_version": {
       "const": "1.0.0"
     },
+    "rubric_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "protocol_version": {
       "const": "1.0.0"
     },
@@ -94,6 +98,11 @@
           "additionalProperties": false,
           "required": ["issuer", "workflow", "run_id", "commit_sha", "signature_digest", "public_key", "signature"],
           "properties": {
+            "key_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
             "issuer": {
               "type": "string",
               "format": "uri"

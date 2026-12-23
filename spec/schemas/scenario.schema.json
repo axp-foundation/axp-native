@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axp.dev/schemas/v1.0/scenario.schema.json",
+  "title": "AXP Native Declarative Assessment Scenario Suite",
+  "description": "Generic, application-independent scenario specification for proving parameterized domain effects, independent consumer coherence (HI-7), layout reactivity (HI-4), and variant coverage (HI-6).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "suite_id", "steps"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "suite_id": { "type": "string", "minLength": 1 },
+    "grants": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "capability", "variant", "params", "expect_status"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "capability": { "type": "string", "minLength": 1 },
+          "operation": { "type": "string", "minLength": 1 },
+          "variant": {
+            "type": "string",
+            "enum": ["normal", "read_only", "dry_run", "invalid_input", "unauthorized", "resize_layout", "scroll_layout", "mask_crop", "recovery"]
+          },
+          "params": { "type": "object" },
+          "dry_run": { "type": "boolean", "default": false },
+          "use_unprivileged_session": { "type": "boolean", "default": false },
+          "expect_status": { "type": "string", "enum": ["exited", "error", "denied"] },
+          "expect_error_code": { "type": "integer" },
+          "observe_state_uris": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^state://" },
+            "default": []
+          },
+          "unaffected_state_uris": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^state://" },
+            "default": []
+          },
+          "predicates": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["uri", "op"],
+              "properties": {
+                "uri": { "type": "string", "pattern": "^state://" },
+                "pointer": { "type": "string" },
+                "op": {
+                  "type": "string",
+                  "enum": ["equals", "not_equals", "contains", "exists", "revision_gt", "changed_from_before", "unchanged_from_before"]
+                },
+                "expected": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
