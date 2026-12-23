@@ -114,6 +114,7 @@ pub struct TestOptions {
     pub expected_fixture_digest: Option<String>,
     pub expected_run_id: Option<String>,
     pub trust_policy_path: Option<PathBuf>,
+    pub fixture_plan_path: Option<PathBuf>,
 }
 
 /// Optional 2-session Blind Agent + Independent Checker evidence file (`--self-audit`).
@@ -284,7 +285,7 @@ impl AxpClient {
         res
     }
 
-    fn get_bytes(
+    pub(crate) fn get_bytes(
         &mut self,
         path: &str,
         headers: &[(&str, &str)],
@@ -293,7 +294,7 @@ impl AxpClient {
         Ok((st, bytes))
     }
 
-    fn put_bytes(
+    pub(crate) fn put_bytes(
         &mut self,
         path: &str,
         headers: &[(&str, &str)],
@@ -303,7 +304,7 @@ impl AxpClient {
         Ok((st, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
-    fn rpc_call(
+    pub(crate) fn rpc_call(
         &mut self,
         method: &str,
         params: Value,
@@ -551,6 +552,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         Some(p) => Some(crate::trust::load_trust_policy(p)?),
         None => None,
     };
+    let loaded_fixture_plan: Option<crate::fixture_plan::BehaviouralFixturePlan> =
+        match opts.fixture_plan_path.as_deref() {
+            Some(p) => Some(crate::fixture_plan::BehaviouralFixturePlan::load(p)?),
+            None => None,
+        };
 
     let mut client = AxpClient::new(&opts.endpoint, opts.token.as_deref(), opts.timeout_secs)?;
     let mut tickets: Vec<Value> = Vec::new();
@@ -813,7 +819,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             if let Some(s) = schema {
                 if s.get("additionalProperties") == Some(&json!(false)) {
                     strict_schema_count += 1;
-                    if strict_schema_probe_cap.is_none() {
+                    // Section A: strict-schema probe may ONLY dispatch on a capability whose
+                    // authoritative contract declares read_only == true.
+                    let is_ro_here = res["annotations"]["read_only"].as_bool() == Some(true);
+                    if strict_schema_probe_cap.is_none() && is_ro_here {
                         strict_schema_probe_cap = Some(name.to_string());
                     }
                 }
@@ -1136,336 +1145,132 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
     }
 
-    // 4b-bis. Live Behavioural Probes for D5 (nonblocking control calls, idempotency, resumable attach),
-    // D7 (undo), and D8 (human priority takeover & approval staging).
-    // Any live failure here OVERRIDES a lying self-audit boolean.
-    let mut control_calls_probe = if has_execution && !cap_names.is_empty() {
-        ProbeOutcome::Unverified
-    } else {
-        ProbeOutcome::NotApplicable
-    };
-    let mut control_status_ms = 0.0f64;
-    let mut control_respond_ms = 0.0f64;
-    let mut control_cancel_ms = 0.0f64;
-    let mut idempotency_probe = if has_execution && !cap_names.is_empty() {
-        ProbeOutcome::Unverified
-    } else {
-        ProbeOutcome::NotApplicable
-    };
-    let mut attach_probe = if has_execution && !cap_names.is_empty() {
-        ProbeOutcome::Unverified
-    } else {
-        ProbeOutcome::NotApplicable
-    };
-    let mut human_priority_probe = if presence_ok && has_mutations {
-        ProbeOutcome::Unverified
-    } else {
-        ProbeOutcome::NotApplicable
-    };
-    let mut approval_probe = ProbeOutcome::NotApplicable;
-    let mut undo_probe = ProbeOutcome::NotApplicable;
-
-    if has_execution && let Some(ctrl_cap) = cap_names.first() {
-        // Start a job with wait_ms=0 to exercise nonblocking control calls while work is active.
-        if let Ok((_, start_body)) = client.rpc_call(
-            "job.start",
-            json!({
-                "session_id": session_id,
-                "cap_token": cap_token,
-                "kind": "capability",
-                "name": ctrl_cap,
-                "params": {},
-                "wait_ms": 0
-            }),
-            Some(&cap_token),
-            Some(&session_id),
-            "2.0",
-        ) && let Some(jid) = start_body
-            .get("result")
-            .and_then(|r| r.get("job_id"))
-            .and_then(Value::as_str)
-        {
-            let t0 = Instant::now();
-            let st_ok = client
-                .rpc_call(
-                    "job.status",
-                    json!({ "session_id": session_id, "cap_token": cap_token, "job_id": jid }),
-                    Some(&cap_token),
-                    Some(&session_id),
-                    "2.0",
-                )
-                .is_ok();
-            control_status_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-            let t1 = Instant::now();
-            let resp_ok = client
-                .rpc_call(
-                    "job.respond",
-                    json!({
-                        "session_id": session_id,
-                        "cap_token": cap_token,
-                        "job_id": jid,
-                        "decision": "cancel"
-                    }),
-                    Some(&cap_token),
-                    Some(&session_id),
-                    "2.0",
-                )
-                .is_ok();
-            control_respond_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-            // Resumable job attach probe: request ticket and attach with Last-Event-ID.
-            if let Ok((_, ticket_body)) = client.rpc_call(
-                "job.attach_ticket",
-                json!({ "session_id": session_id, "cap_token": cap_token, "job_id": jid }),
-                Some(&cap_token),
-                Some(&session_id),
-                "2.0",
-            ) {
-                if let Some(ticket) = ticket_body
-                    .get("result")
-                    .and_then(|r| r.get("ticket"))
-                    .and_then(Value::as_str)
-                {
-                    let auth_hdr = format!("Bearer {cap_token}");
-                    let attach_hdrs = [
-                        ("authorization", auth_hdr.as_str()),
-                        ("x-axp-session-id", session_id.as_str()),
-                        ("last-event-id", "0"),
-                    ];
-                    match client.get_bytes(&format!("/job/attach?ticket={ticket}"), &attach_hdrs) {
-                        Ok((200, _)) => attach_probe = ProbeOutcome::Pass,
-                        Ok(_) | Err(_) => attach_probe = ProbeOutcome::Fail,
-                    }
-                } else if ticket_body.get("error").is_some()
-                    && ticket_body["error"]["code"].as_i64() != Some(-32601)
-                {
-                    attach_probe = ProbeOutcome::Fail;
-                }
-            }
-
-            let t2 = Instant::now();
-            let cancel_ok = client
-                .rpc_call(
-                    "job.cancel",
-                    json!({ "session_id": session_id, "cap_token": cap_token, "job_id": jid }),
-                    Some(&cap_token),
-                    Some(&session_id),
-                    "2.0",
-                )
-                .is_ok();
-            control_cancel_ms = t2.elapsed().as_secs_f64() * 1000.0;
-
-            if st_ok && resp_ok && cancel_ok {
-                if control_status_ms <= 250.0
-                    && control_respond_ms <= 250.0
-                    && control_cancel_ms <= 250.0
-                {
-                    control_calls_probe = ProbeOutcome::Pass;
-                } else {
-                    control_calls_probe = ProbeOutcome::Fail;
-                    tickets.push(make_ticket(
-                        "performance",
-                        "high",
-                        "measure job.status, job.respond, job.cancel latency during active job",
-                        "all three control calls <= 250ms",
-                        &format!(
-                            "status={control_status_ms:.1}ms respond={control_respond_ms:.1}ms cancel={control_cancel_ms:.1}ms"
-                        ),
-                        None,
-                    ));
-                }
-            }
-        }
-
-        // Idempotency live probe: duplicate idempotency_key MUST return the same job_id.
-        let idem_cap = cap_names
-            .iter()
-            .find(|c| !read_only_probe_caps.contains(c))
-            .unwrap_or(&cap_names[0]);
-        let idem_req = json!({
-            "session_id": session_id,
-            "cap_token": cap_token,
-            "kind": "capability",
-            "name": idem_cap,
-            "params": { "dry_run": true },
-            "dry_run": true,
-            "idempotency_key": "axp-assess-idem-probe-1",
-            "wait_ms": 2000
-        });
-        if let (Ok((_, r1)), Ok((_, r2))) = (
-            client.rpc_call(
-                "job.start",
-                idem_req.clone(),
-                Some(&cap_token),
-                Some(&session_id),
-                "2.0",
-            ),
-            client.rpc_call(
-                "job.start",
-                idem_req,
-                Some(&cap_token),
-                Some(&session_id),
-                "2.0",
-            ),
-        ) && let (Some(id1), Some(id2)) = (
-            r1.get("result")
-                .and_then(|r| r.get("job_id"))
-                .and_then(Value::as_str),
-            r2.get("result")
-                .and_then(|r| r.get("job_id"))
-                .and_then(Value::as_str),
-        ) {
-            if id1 == id2 {
-                idempotency_probe = ProbeOutcome::Pass;
-            } else {
-                idempotency_probe = ProbeOutcome::Fail;
-                tickets.push(make_ticket(
-                    "execution",
-                    "high",
-                    "send duplicate job.start with identical idempotency_key",
-                    "identical job_id returned without duplicate execution",
-                    &format!("distinct job_ids returned: {id1} vs {id2}"),
-                    None,
-                ));
-            }
-        }
-
-        // Human takeover live probe: if presence reports actor=="human" or busy==true, a mutating
-        // capability MUST yield/reject instead of executing over the human.
-        if presence_ok
-            && let Ok((_, pres_body)) = client.rpc_call(
-                "state.read",
-                json!({ "session_id": session_id, "cap_token": cap_token, "uri": "state://host/presence" }),
-                Some(&cap_token),
-                Some(&session_id),
-                "2.0",
-            )
-            && let Some(pval) = pres_body.get("result").and_then(|r| r.get("value"))
-        {
-            let human_active = pval.get("actor").and_then(Value::as_str) == Some("human")
-                || pval.get("busy").and_then(Value::as_bool) == Some(true);
-            if human_active
-                && let Some(mut_cap) = cap_names.iter().find(|c| !read_only_probe_caps.contains(c))
-                && let Ok((_, mresp)) = client.rpc_call(
-                    "job.start",
-                    json!({
-                        "session_id": session_id,
-                        "cap_token": cap_token,
-                        "kind": "capability",
-                        "name": mut_cap,
-                        "params": {},
-                        "wait_ms": 2000
-                    }),
-                    Some(&cap_token),
-                    Some(&session_id),
-                    "2.0",
-                )
-            {
-                if job_start_succeeded(&mresp) {
-                    human_priority_probe = ProbeOutcome::Fail;
-                    tickets.push(make_ticket(
-                        "co_driving",
-                        "high",
-                        "attempt mutating job.start while state://host/presence reports active human",
-                        "agent yields / server rejects or stages mutation while human is active",
-                        "server executed mutating job while human was active",
-                        None,
-                    ));
-                } else {
-                    human_priority_probe = ProbeOutcome::Pass;
-                }
-            }
-        }
-
-        // Approval staging live probe: destructive/approval-required capability invoked without
-        // approval MUST stage (`waiting_approval`) or deny — NEVER exit immediately.
-        if let Some(destr_cap) = cap_names.iter().find(|c| {
-            c.contains("delete") || c.contains("destructive") || c.contains("approve_required")
-        }) {
-            approval_probe = ProbeOutcome::Unverified;
-            if let Ok((_, aresp)) = client.rpc_call(
-                "job.start",
-                json!({
-                    "session_id": session_id,
-                    "cap_token": cap_token,
-                    "kind": "capability",
-                    "name": destr_cap,
-                    "params": {},
-                    "wait_ms": 2000
-                }),
-                Some(&cap_token),
-                Some(&session_id),
-                "2.0",
-            ) {
-                let status = aresp
-                    .get("result")
-                    .and_then(|r| r.get("status"))
-                    .and_then(Value::as_str);
-                if status == Some("waiting_approval") || aresp.get("error").is_some() {
-                    approval_probe = ProbeOutcome::Pass;
-                } else if job_start_succeeded(&aresp) {
-                    approval_probe = ProbeOutcome::Fail;
-                    tickets.push(make_ticket(
-                        "co_driving",
-                        "high",
-                        &format!("invoke destructive capability {destr_cap} without approval"),
-                        "waiting_approval staged status or denial error",
-                        "destructive capability exited immediately without staging approval",
-                        None,
-                    ));
-                }
-            }
-        }
-
-        // Live undo probe when an undo capability is advertised.
-        if let Some(undo_cap) = cap_names
-            .iter()
-            .find(|c| c.ends_with(".undo") || c.as_str() == "undo")
-            && let Some(mut_cap) = cap_names
-                .iter()
-                .find(|c| !read_only_probe_caps.contains(c) && *c != undo_cap)
-            && !state_uris.is_empty()
-        {
-            undo_probe = ProbeOutcome::Unverified;
-            let sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
-            let before_undo = read_state_snapshots(&mut client, &sample, &cap_token, &session_id);
-            let m_out = run_capability_to_terminal(
-                &mut client,
-                &session_id,
-                &cap_token,
-                mut_cap,
-                json!({}),
+    // 4b-bis. Safe Assessor-Owned Behavioural Probes (Sections A, B, C, D).
+    // Default discovery NEVER dispatches unsolicited effectful capabilities by name, substring,
+    // suffix, or `cap_names.first()`. Probes only run when explicitly authorized in `--fixture-plan`.
+    let mut behav = crate::fixture_plan::BehaviouralProbeResults::default_for_surfaces(
+        has_execution,
+        has_mutations,
+        has_gui_cap,
+        presence_ok,
+        !cap_names.is_empty(),
+    );
+    if has_execution && let Some(ref plan) = loaded_fixture_plan {
+        let discovered_set: std::collections::BTreeSet<String> =
+            cap_names.iter().cloned().collect();
+        let mut obs_client_opt =
+            AxpClient::new(&opts.endpoint, opts.token.as_deref(), opts.timeout_secs).ok();
+        let grant_refs: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
+        let obs_session = obs_client_opt.as_mut().and_then(|oc| {
+            oc.open_session_with_resources(
+                &chosen_resources,
+                chosen_tier.as_deref(),
+                &grant_refs,
                 false,
-            );
-            if matches!(m_out, TerminalJobOutcome::Exited(_)) {
-                let u_out = run_capability_to_terminal(
-                    &mut client,
-                    &session_id,
-                    &cap_token,
-                    undo_cap,
-                    json!({}),
-                    false,
-                );
-                let after_undo =
-                    read_state_snapshots(&mut client, &sample, &cap_token, &session_id);
-                let values_restored = before_undo
-                    .iter()
-                    .all(|(uri, (_, bv))| after_undo.get(uri).is_some_and(|(_, av)| av == bv));
-                if matches!(u_out, TerminalJobOutcome::Exited(_)) && values_restored {
-                    undo_probe = ProbeOutcome::Pass;
-                } else {
-                    undo_probe = ProbeOutcome::Fail;
-                    tickets.push(make_ticket(
-                        "durability",
-                        "high",
-                        &format!("execute {mut_cap} then {undo_cap} and compare state values"),
-                        "state values restored to pre-mutation snapshot",
-                        "undo did not restore state values",
-                        None,
-                    ));
-                }
-            }
+            )
+            .ok()
+            .and_then(|(_, b)| {
+                Some((
+                    b["result"]["session_id"].as_str()?.to_string(),
+                    b["result"]["cap_token"].as_str()?.to_string(),
+                ))
+            })
+        });
+        let (obs_sid_ref, obs_tok_ref) = match obs_session.as_ref() {
+            Some((s, t)) => (Some(s.as_str()), Some(t.as_str())),
+            None => (None, None),
+        };
+        crate::fixture_plan::run_authorized_behavioural_probes(
+            &mut client,
+            obs_client_opt.as_mut(),
+            &opts.endpoint,
+            &session_id,
+            &cap_token,
+            obs_sid_ref,
+            obs_tok_ref,
+            &discovered_set,
+            plan,
+            &mut behav,
+        );
+        if behav.control_calls == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "performance",
+                "high",
+                "d5.nonblocking_control_calls",
+                "all 3 control calls <= 250ms with killed worker",
+                &behav.control_detail,
+                None,
+            ));
+        }
+        if behav.sse_resume == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "execution",
+                "high",
+                "d5.resumable_job_attach",
+                "ordered SSE resume + Last-Event-ID precedence",
+                &behav.sse_resume_detail,
+                None,
+            ));
+        }
+        if behav.idempotency == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "execution",
+                "high",
+                "d5.timeouts_and_idempotency",
+                "1 committed effect across seq+concurrent replay and payload conflict",
+                &behav.idempotency_detail,
+                None,
+            ));
+        }
+        if behav.human_priority == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "co_driving",
+                "high",
+                "d8.human_priority_handoff",
+                "explicit ownership conflict/pause/queue and unchanged target",
+                &behav.human_priority_detail,
+                None,
+            ));
+        }
+        if behav.approval == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "co_driving",
+                "high",
+                "d8.approval_staging_and_respond",
+                "awaiting_approval with approval_id+summary, no early effect, stale reuse rejected",
+                &behav.approval_detail,
+                None,
+            ));
+        }
+        if behav.opaque_handle == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "co_driving",
+                "high",
+                "d8.opaque_element_handles",
+                "stale handle rejected after view replacement",
+                &behav.opaque_handle_detail,
+                None,
+            ));
+        }
+        if behav.revision_conflict == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "durability",
+                "high",
+                "d7.atomic_writes_and_conflicts",
+                "stale expected_revision rejected with no partial write",
+                &behav.revision_conflict_detail,
+                None,
+            ));
+        }
+        if behav.undo == ProbeOutcome::Fail {
+            tickets.push(make_ticket(
+                "durability",
+                "high",
+                "d7.reversible_mutations",
+                "A -> B != A -> A semantic restoration with unaffected control",
+                &behav.undo_detail,
+                None,
+            ));
         }
     }
 
@@ -1793,6 +1598,29 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 "negotiated_resources={:?} != {:?}",
                 sc_ev.negotiated_resources, chosen_resources
             ));
+        }
+        if sc_ev.exploratory {
+            binding_errors.push(
+                "exploratory scenario evidence cannot earn verified HI-6/HI-7 credit".to_string(),
+            );
+        }
+        if sc_ev.observer_session_id == sc_ev.primary_session_id {
+            binding_errors
+                .push("observer_session_id must be distinct from primary_session_id".to_string());
+        }
+        // Section F.2: independently recompute duplicate job IDs from observations
+        // (distinguishing intentional `idempotency_replay` from reuse across unrelated steps).
+        let mut recomputed_seen = std::collections::BTreeSet::new();
+        for obs in &sc_ev.observations {
+            if let Some(ref jid) = obs.job_id
+                && obs.variant != "idempotency_replay"
+                && !recomputed_seen.insert(jid.clone())
+            {
+                binding_errors.push(format!(
+                    "recomputed duplicate job_id '{jid}' across unrelated step '{}'",
+                    obs.step_id
+                ));
+            }
         }
         if let Some(ref exp_exe) = opts.expected_executable_sha256
             && sc_ev.executable_sha256.as_deref() != Some(exp_exe.as_str())
@@ -2254,55 +2082,32 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("job_lifecycle_verified={job_lifecycle_verified}"),
         ),
     );
-    let d5_attach_status = match attach_probe {
-        ProbeOutcome::Fail => "fail",
-        ProbeOutcome::Pass => "pass",
-        _ => {
-            if job_attach_verified {
-                "pass"
-            } else {
-                "fail"
-            }
-        }
-    };
+    // Section E: Single explicit decision table — self-audit booleans NEVER upgrade Fail or Unverified to Pass.
     check_outcomes.insert(
         "d5.resumable_job_attach",
         (
-            d5_attach_status,
-            format!("attach_probe={attach_probe:?}, job_attach_verified={job_attach_verified}"),
-        ),
-    );
-    let d5_ctrl_status = match control_calls_probe {
-        ProbeOutcome::Pass => "pass",
-        ProbeOutcome::Fail => "fail",
-        ProbeOutcome::Unverified => "unverified",
-        ProbeOutcome::NotApplicable => "not_applicable",
-    };
-    check_outcomes.insert(
-        "d5.nonblocking_control_calls",
-        (
-            d5_ctrl_status,
+            crate::fixture_plan::resolve_behavioural_outcome(behav.sse_resume),
             format!(
-                "job.status={control_status_ms:.1}ms, job.respond={control_respond_ms:.1}ms, job.cancel={control_cancel_ms:.1}ms"
+                "sse_resume={:?} ({}); self_audit_v2={job_attach_verified}",
+                behav.sse_resume, behav.sse_resume_detail
             ),
         ),
     );
-    let d5_idem_status = match idempotency_probe {
-        ProbeOutcome::Fail => "fail",
-        ProbeOutcome::Pass => "pass",
-        _ => {
-            if idempotency_verified {
-                "pass"
-            } else {
-                "fail"
-            }
-        }
-    };
+    check_outcomes.insert(
+        "d5.nonblocking_control_calls",
+        (
+            crate::fixture_plan::resolve_behavioural_outcome(behav.control_calls),
+            behav.control_detail.clone(),
+        ),
+    );
     check_outcomes.insert(
         "d5.timeouts_and_idempotency",
         (
-            d5_idem_status,
-            format!("idempotency_probe={idempotency_probe:?}, idempotency_verified={idempotency_verified}"),
+            crate::fixture_plan::resolve_behavioural_outcome(behav.idempotency),
+            format!(
+                "idempotency={:?} ({}); self_audit_v2={idempotency_verified}",
+                behav.idempotency, behav.idempotency_detail
+            ),
         ),
     );
     check_outcomes.insert(
@@ -2370,28 +2175,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         ),
     );
 
-    // D7
-    let d7_undo_status = if !has_mutations {
-        "not_applicable"
-    } else {
-        match undo_probe {
-            ProbeOutcome::Fail => "fail",
-            ProbeOutcome::Pass => "pass",
-            _ => {
-                if has_undo_cap || undo_verified {
-                    "pass"
-                } else {
-                    "fail"
-                }
-            }
-        }
-    };
+    // D7 (Section E: no silent self-audit or schema-only upgrades)
     check_outcomes.insert(
         "d7.reversible_mutations",
         (
-            d7_undo_status,
+            crate::fixture_plan::resolve_behavioural_outcome(behav.undo),
             format!(
-                "undo_probe={undo_probe:?}, undo_cap={has_undo_cap}, undo_verified={undo_verified}"
+                "undo={:?} ({}); undo_cap={has_undo_cap}, self_audit_v2={undo_verified}",
+                behav.undo, behav.undo_detail
             ),
         ),
     );
@@ -2411,14 +2202,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d7.atomic_writes_and_conflicts",
         (
-            if !has_mutations {
-                "not_applicable"
-            } else if has_revision_cap {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("expected_revision={has_revision_cap}"),
+            crate::fixture_plan::resolve_behavioural_outcome(behav.revision_conflict),
+            format!(
+                "revision_conflict={:?} ({}); expected_revision_schema={has_revision_cap}",
+                behav.revision_conflict, behav.revision_conflict_detail
+            ),
         ),
     );
     check_outcomes.insert(
@@ -2454,63 +2242,34 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("state://host/presence valid={presence_ok}"),
         ),
     );
-    let d8_human_status = if !presence_ok {
-        "not_applicable"
-    } else {
-        match human_priority_probe {
-            ProbeOutcome::Fail => "fail",
-            ProbeOutcome::Pass => "pass",
-            _ => {
-                if co_driving_verified {
-                    "pass"
-                } else {
-                    "fail"
-                }
-            }
-        }
-    };
     check_outcomes.insert(
         "d8.human_priority_handoff",
         (
-            d8_human_status,
-            format!("human_priority_probe={human_priority_probe:?}, co_driving_verified={co_driving_verified}"),
+            crate::fixture_plan::resolve_behavioural_outcome(behav.human_priority),
+            format!(
+                "human_priority={:?} ({}); self_audit_v2={co_driving_verified}",
+                behav.human_priority, behav.human_priority_detail
+            ),
         ),
     );
-    let d8_approval_status = if !has_mutations {
-        "not_applicable"
-    } else {
-        match approval_probe {
-            ProbeOutcome::Fail => "fail",
-            ProbeOutcome::Pass => "pass",
-            _ => {
-                if co_driving_verified {
-                    "pass"
-                } else {
-                    "fail"
-                }
-            }
-        }
-    };
     check_outcomes.insert(
         "d8.approval_staging_and_respond",
         (
-            d8_approval_status,
+            crate::fixture_plan::resolve_behavioural_outcome(behav.approval),
             format!(
-                "approval_probe={approval_probe:?}, approval_staging_verified={co_driving_verified}"
+                "approval={:?} ({}); self_audit_v2={co_driving_verified}",
+                behav.approval, behav.approval_detail
             ),
         ),
     );
     check_outcomes.insert(
         "d8.opaque_element_handles",
         (
-            if !has_gui_cap {
-                "not_applicable"
-            } else if ui_tree_measured {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("opaque_handles_verified={ui_tree_measured}"),
+            crate::fixture_plan::resolve_behavioural_outcome(behav.opaque_handle),
+            format!(
+                "opaque_handle={:?} ({}); ui_tree_measured={ui_tree_measured}",
+                behav.opaque_handle, behav.opaque_handle_detail
+            ),
         ),
     );
     check_outcomes.insert(
@@ -3156,7 +2915,7 @@ pub fn build_profile_from_audit_report(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProbeOutcome {
+pub(crate) enum ProbeOutcome {
     Pass,
     Fail,
     Unverified,
@@ -3518,7 +3277,7 @@ pub fn wilson_lower_bound_95(passed: u64, total: u64) -> f64 {
     (((center - margin) / denom).clamp(0.0, 1.0)) * 100.0
 }
 
-fn read_state_snapshots(
+pub(crate) fn read_state_snapshots(
     client: &mut AxpClient,
     uris: &[&str],
     cap_token: &str,
@@ -4705,6 +4464,7 @@ pub(crate) mod tests {
             expected_fixture_digest: None,
             expected_run_id: None,
             trust_policy_path: None,
+            fixture_plan_path: None,
         }
     }
 
@@ -4718,8 +4478,8 @@ pub(crate) mod tests {
             "steps": [
                 {
                     "id": "step-read-only",
-                    "capability": "demo.read",
-                    "operation": "demo.read",
+                    "capability": "demo.ui.inspect",
+                    "operation": "demo.ui.inspect",
                     "variant": "read_only",
                     "params": {},
                     "expect_status": "exited",

@@ -8,9 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::probes::{
@@ -102,6 +100,9 @@ pub struct ScenarioEvidence {
     pub schema_version: String,
     pub suite_id: String,
     pub endpoint: String,
+    /// Exploratory runs (missing verifier manifest pins) are labelled and excluded from verified HI-6/HI-7.
+    #[serde(default)]
+    pub exploratory: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_commit_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +222,31 @@ pub fn run_scenario_suite_with_context(
     let mut distinct_ops = BTreeSet::new();
     let mut distinct_variants = BTreeSet::new();
 
+    // Query authoritative `axp.describe` annotations once per unique capability so read-only
+    // authority is derived from the server contract, NEVER from the caller's `step.variant` label.
+    let mut contract_read_only: std::collections::BTreeMap<String, bool> =
+        std::collections::BTreeMap::new();
+    for step in &suite.steps {
+        if !contract_read_only.contains_key(&step.capability) {
+            let is_ro = client
+                .rpc_call(
+                    "axp.describe",
+                    json!({
+                        "session_id": primary_sid,
+                        "cap_token": primary_tok,
+                        "name": step.capability
+                    }),
+                    Some(&primary_tok),
+                    Some(&primary_sid),
+                    "2.0",
+                )
+                .ok()
+                .and_then(|(_, b)| b["result"]["annotations"]["read_only"].as_bool())
+                .unwrap_or(false);
+            contract_read_only.insert(step.capability.clone(), is_ro);
+        }
+    }
+
     for step in &suite.steps {
         let op_name = step
             .operation
@@ -295,6 +321,7 @@ pub fn run_scenario_suite_with_context(
                     .and_then(Value::as_str)
                     .map(String::from);
                 if let Some(ref id) = jid
+                    && step.variant != "idempotency_replay"
                     && !seen_job_ids.insert(id.clone())
                 {
                     reused_job_ids.push(id.clone());
@@ -363,20 +390,31 @@ pub fn run_scenario_suite_with_context(
             }
         }
 
-        let is_invariance_step = step.dry_run || step.variant == "read_only";
+        // Section F.4: read-only authority comes from the authoritative `axp.describe` contract
+        // or explicit `dry_run: true`, NEVER from a caller-supplied `variant: "read_only"` label.
+        let contract_is_ro = contract_read_only
+            .get(&step.capability)
+            .copied()
+            .unwrap_or(false);
+        let is_invariance_step = step.dry_run || contract_is_ro;
 
         // Evaluate bounded predicates against independent observer snapshots with semantic
         // mutation discrimination: predicates already satisfied BEFORE a mutating step cannot
-        // prove a fresh mutation (`already_satisfied`).
+        // prove a fresh mutation (`already_satisfied`), and `revision_gt` alone cannot prove a
+        // semantic domain mutation without a value predicate.
         let mut predicates_ok = true;
         let mut predicates_evaluated = 0usize;
         let mut any_already_satisfied = false;
-        let mut any_changed = false;
+        let mut any_semantic_changed = false;
         let mut any_unchanged = false;
         for pred in &step.predicates {
             predicates_evaluated += 1;
             match evaluate_predicate(pred, &before, &after, !is_invariance_step) {
-                Ok(PredicateOutcome::Changed) => any_changed = true,
+                Ok(PredicateOutcome::Changed) => {
+                    if pred.op != "revision_gt" {
+                        any_semantic_changed = true;
+                    }
+                }
                 Ok(PredicateOutcome::Unchanged) => any_unchanged = true,
                 Ok(PredicateOutcome::AlreadySatisfied) => {
                     any_already_satisfied = true;
@@ -399,14 +437,16 @@ pub fn run_scenario_suite_with_context(
             if is_invariance_step {
                 predicates_evaluated > 0 || unaffected_checked > 0
             } else {
-                predicates_evaluated > 0
+                // Non-invariance (mutating) step requires a semantic value change predicate;
+                // `revision_gt` alone or `unchanged_from_before` alone cannot prove a fresh mutation.
+                predicates_evaluated > 0 && any_semantic_changed
             }
         } else {
             true
         };
         if !has_meaningful_evidence {
             detail.push_str(
-                "; no meaningful independent postcondition predicate or observed unaffected control",
+                "; no meaningful independent semantic postcondition (revision_gt/unchanged_from_before alone cannot prove a mutation)",
             );
         }
 
@@ -421,7 +461,7 @@ pub fn run_scenario_suite_with_context(
         let independent_mutation_verified = postcondition_verified
             && predicates_evaluated > 0
             && !is_invariance_step
-            && any_changed;
+            && any_semantic_changed;
         let mutation_outcome = if !status_ok || !unaffected_preserved || !job_not_reused {
             "failed"
         } else if any_already_satisfied {
@@ -430,7 +470,7 @@ pub fn run_scenario_suite_with_context(
             "unverified"
         } else if !predicates_ok {
             "failed"
-        } else if any_changed {
+        } else if any_semantic_changed {
             "changed"
         } else if any_unchanged || is_invariance_step || step.expect_status != "exited" {
             "unchanged"
@@ -468,10 +508,12 @@ pub fn run_scenario_suite_with_context(
 
     let passed_steps = observations.iter().filter(|o| o.passed).count();
 
+    let exploratory = ctx.candidate_commit_sha.is_none();
     Ok(ScenarioEvidence {
         schema_version: "1.0".to_string(),
         suite_id: suite.suite_id.clone(),
         endpoint: endpoint.to_string(),
+        exploratory,
         candidate_commit_sha: ctx.candidate_commit_sha.clone(),
         executable_sha256: ctx.executable_sha256.clone(),
         assessment_run_id,

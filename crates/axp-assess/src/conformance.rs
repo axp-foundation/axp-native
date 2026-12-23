@@ -20,6 +20,11 @@ pub struct ConformanceEvidence {
     pub protocol_version: String,
     #[serde(default)]
     pub negotiated_resources: Vec<SessionResource>,
+    #[serde(default)]
+    pub invoked_args: Vec<String>,
+    /// Explicitly distinguishes protocol-only `--no-tools` runs from tested application actions.
+    #[serde(default)]
+    pub tool_coverage: String,
     pub runner_binary: String,
     pub runner_sha256: String,
     pub exit_code: i32,
@@ -114,6 +119,14 @@ pub fn run_pinned_conformance(
     #[cfg(not(unix))]
     let target_url = endpoint.to_string();
 
+    let mut invoked_args = vec![
+        "--url".to_string(),
+        endpoint.to_string(),
+        "--workspace".to_string(),
+        ws_dir.clone(),
+        "--timeout-secs".to_string(),
+        timeout_secs.to_string(),
+    ];
     let mut cmd = Command::new(conformance_bin);
     cmd.arg("--url")
         .arg(&target_url)
@@ -125,8 +138,14 @@ pub fn run_pinned_conformance(
         cmd.arg("--token").arg(tok);
     }
     for arg in extra_args {
+        invoked_args.push(arg.clone());
         cmd.arg(arg);
     }
+    let tool_coverage = if extra_args.iter().any(|a| a == "--no-tools") {
+        "protocol_only_no_tools".to_string()
+    } else {
+        "with_application_tools".to_string()
+    };
     let output = cmd
         .output()
         .map_err(|e| format!("execute {}: {e}", conformance_bin.display()))?;
@@ -147,6 +166,8 @@ pub fn run_pinned_conformance(
         endpoint: endpoint.to_string(),
         protocol_version: "1.0.0".to_string(),
         negotiated_resources: negotiated_resources.to_vec(),
+        invoked_args,
+        tool_coverage,
         runner_binary: conformance_bin.display().to_string(),
         runner_sha256,
         exit_code,
@@ -369,6 +390,8 @@ mod tests {
             endpoint: "http://127.0.0.1:7777".to_string(),
             protocol_version: "1.0.0".to_string(),
             negotiated_resources: Vec::new(),
+            invoked_args: Vec::new(),
+            tool_coverage: "with_application_tools".to_string(),
             runner_binary: "/usr/bin/axp-conformance".to_string(),
             runner_sha256: format!("sha256:{}", "b".repeat(64)),
             exit_code: 0,

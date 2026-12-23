@@ -367,6 +367,9 @@ fn regress_d4_all_checks_paired_positive_and_negative() {
 
 #[test]
 fn regress_d5_all_checks_paired_positive_and_negative() {
+    // Sections A & E: Without an explicit --fixture-plan, default discovery dispatches ZERO
+    // unsolicited effectful probes and self-audit booleans NEVER upgrade Unverified to Pass.
+    // Full behavioural positive+negative D5 pairs are in `work_order_tests::test_section_c_*`.
     let sa_ok = write_temp_json("d5-sa-ok", &full_passing_self_audit());
     let clean = spawn_mock_axp_server(MockDefects::default());
     let rep =
@@ -377,75 +380,21 @@ fn regress_d5_all_checks_paired_positive_and_negative() {
     );
     assert_eq!(
         find_check_status(&rep, "D5", "d5.resumable_job_attach"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D5", "d5.nonblocking_control_calls"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D5", "d5.timeouts_and_idempotency"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D5", "d5.concurrent_job_resilience"),
         "pass"
     );
     drop(clean);
-
-    // V3 Behavioural Negative (IDENTICAL lying self-audit claiming everything passed):
-    // 1. Slow control calls (>250ms on job.status/job.respond/job.cancel) MUST FAIL d5.nonblocking_control_calls.
-    let d_slow = spawn_mock_axp_server(MockDefects {
-        slow_control_call: true,
-        ..Default::default()
-    });
-    let r = run_live_probes(&base_test_opts(
-        d_slow.endpoint.clone(),
-        Some(sa_ok.clone()),
-    ))
-    .unwrap();
-    assert_eq!(
-        find_check_status(&r, "D5", "d5.nonblocking_control_calls"),
-        "fail"
-    );
-    assert!(find_check_evidence(&r, "D5", "d5.nonblocking_control_calls").contains("job.status="));
-    drop(d_slow);
-
-    // 2. Duplicate idempotency_key returning distinct job_ids MUST FAIL d5.timeouts_and_idempotency
-    //    EVEN THOUGH self_audit.idempotency_verified == true!
-    let d_idem = spawn_mock_axp_server(MockDefects {
-        duplicate_idempotency_exec: true,
-        ..Default::default()
-    });
-    let r = run_live_probes(&base_test_opts(
-        d_idem.endpoint.clone(),
-        Some(sa_ok.clone()),
-    ))
-    .unwrap();
-    assert_eq!(
-        find_check_status(&r, "D5", "d5.timeouts_and_idempotency"),
-        "fail"
-    );
-    assert!(
-        find_check_evidence(&r, "D5", "d5.timeouts_and_idempotency")
-            .contains("idempotency_probe=Fail")
-    );
-    drop(d_idem);
-
-    // 3. Broken /job/attach endpoint MUST FAIL d5.resumable_job_attach
-    //    EVEN THOUGH self_audit.job_attach_verified == true!
-    let d_att = spawn_mock_axp_server(MockDefects {
-        broken_job_attach: true,
-        ..Default::default()
-    });
-    let r = run_live_probes(&base_test_opts(d_att.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
-    assert_eq!(
-        find_check_status(&r, "D5", "d5.resumable_job_attach"),
-        "fail"
-    );
-    assert!(find_check_evidence(&r, "D5", "d5.resumable_job_attach").contains("attach_probe=Fail"));
-    drop(d_att);
-
     let _ = fs::remove_file(sa_ok);
 }
 
@@ -470,14 +419,15 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
         "pass"
     );
 
-    // Positive D7
+    // Section E: Without an explicit --fixture-plan, behavioural D7/D8 checks remain `unverified`
+    // even when self-audit claims true. Full behavioural pairs are in `work_order_tests::test_section_d_*`.
     assert_eq!(
         find_check_status(&rep, "D7", "d7.reversible_mutations"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D7", "d7.atomic_writes_and_conflicts"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D7", "d7.crash_safe_artifact_refs"),
@@ -487,30 +437,28 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
         find_check_status(&rep, "D7", "d7.rollback_and_restart_audit"),
         "pass"
     );
-
-    // Positive D8
     assert_eq!(
         find_check_status(&rep, "D8", "d8.standard_presence_uri"),
         "pass"
     );
     assert_eq!(
         find_check_status(&rep, "D8", "d8.human_priority_handoff"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D8", "d8.approval_staging_and_respond"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D8", "d8.opaque_element_handles"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D8", "d8.co_driving_conflict_audit"),
         "pass"
     );
 
-    // Negative D6/D7/D8 without self-audit
+    // Negative D6/D7/D8 without self-audit (V2 self-audit-backed checks fail cleanly)
     let r_no_sa = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
     assert_eq!(
         find_check_status(&r_no_sa, "D6", "d6.frame_locked_masked_capture"),
@@ -525,10 +473,6 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
         "fail"
     );
     assert_eq!(
-        find_check_status(&r_no_sa, "D7", "d7.reversible_mutations"),
-        "fail"
-    );
-    assert_eq!(
         find_check_status(&r_no_sa, "D7", "d7.durable_session_persistence"),
         "fail"
     );
@@ -537,35 +481,10 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
         "fail"
     );
     assert_eq!(
-        find_check_status(&r_no_sa, "D8", "d8.human_priority_handoff"),
-        "fail"
-    );
-    assert_eq!(
-        find_check_status(&r_no_sa, "D8", "d8.approval_staging_and_respond"),
-        "fail"
-    );
-    assert_eq!(
-        find_check_status(&r_no_sa, "D8", "d8.opaque_element_handles"),
-        "fail"
-    );
-    assert_eq!(
         find_check_status(&r_no_sa, "D8", "d8.co_driving_conflict_audit"),
         "fail"
     );
     drop(clean);
-
-    // Negative: d7.atomic_writes_and_conflicts (missing expected_revision)
-    let d_rev = spawn_mock_axp_server(MockDefects {
-        omit_expected_revision: true,
-        ..Default::default()
-    });
-    let r = run_live_probes(&base_test_opts(d_rev.endpoint.clone(), None)).unwrap();
-    assert_eq!(
-        find_check_status(&r, "D7", "d7.atomic_writes_and_conflicts"),
-        "fail"
-    );
-    assert!(find_check_evidence(&r, "D7", "d7.atomic_writes_and_conflicts").contains("false"));
-    drop(d_rev);
 
     // V3 Behavioural Negative (IDENTICAL lying self-audit): d8.standard_presence_uri
     let d_pres = spawn_mock_axp_server(MockDefects {
@@ -583,40 +502,6 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
     );
     assert!(find_check_evidence(&r, "D8", "d8.standard_presence_uri").contains("false"));
     drop(d_pres);
-
-    // V3 Behavioural Negative (IDENTICAL lying self-audit): server executes mutation while
-    // state://host/presence reports active human -> MUST FAIL d8.human_priority_handoff!
-    let d_hum = spawn_mock_axp_server(MockDefects {
-        human_active_ignores_handoff: true,
-        ..Default::default()
-    });
-    let r = run_live_probes(&base_test_opts(d_hum.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
-    assert_eq!(
-        find_check_status(&r, "D8", "d8.human_priority_handoff"),
-        "fail"
-    );
-    assert!(
-        find_check_evidence(&r, "D8", "d8.human_priority_handoff")
-            .contains("human_priority_probe=Fail")
-    );
-    drop(d_hum);
-
-    // V3 Behavioural Negative (IDENTICAL lying self-audit): destructive capability exits
-    // immediately without staging approval -> MUST FAIL d8.approval_staging_and_respond!
-    let d_app = spawn_mock_axp_server(MockDefects {
-        destructive_skips_approval: true,
-        ..Default::default()
-    });
-    let r = run_live_probes(&base_test_opts(d_app.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
-    assert_eq!(
-        find_check_status(&r, "D8", "d8.approval_staging_and_respond"),
-        "fail"
-    );
-    assert!(
-        find_check_evidence(&r, "D8", "d8.approval_staging_and_respond")
-            .contains("approval_probe=Fail")
-    );
-    drop(d_app);
 
     let _ = fs::remove_file(sa_ok);
 }

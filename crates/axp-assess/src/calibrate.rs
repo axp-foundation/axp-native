@@ -134,6 +134,25 @@ pub fn run_calibration(
         let sp_chk = rep["blind_agent_friction"]["scenarios_passed"]
             .as_u64()
             .unwrap_or(0);
+        // Section G: when explicit `scenario_ids` are provided, count distinct scenario identities
+        // instead of trusting potentially repeated counters.
+        let unique_scenario_count =
+            rep["blind_agent_friction"]["scenario_ids"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .collect::<BTreeSet<_>>()
+                        .len() as u64
+                });
+        if let Some(uniq) = unique_scenario_count
+            && uniq < 3
+        {
+            freeze_reasons.push(format!(
+                "fewer than 3 unique scenario identities ({uniq} unique)"
+            ));
+        }
         if sr_chk < 3 {
             freeze_reasons.push("fewer than 3 runtime scenarios_run".to_string());
         }

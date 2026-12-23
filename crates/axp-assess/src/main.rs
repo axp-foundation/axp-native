@@ -6,12 +6,16 @@ use std::process::ExitCode;
 
 mod calibrate;
 mod conformance;
+mod fixture_plan;
 mod ledger;
 mod probes;
 #[cfg(test)]
 mod rubric_regressions;
 mod scenarios;
+mod supervisor;
 mod trust;
+#[cfg(test)]
+mod work_order_tests;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
@@ -120,6 +124,9 @@ enum Commands {
         /// Optional verifier `trust-policy.json` to authenticate `--conformance-evidence`, `--ci-evidence`, and `--scenario-evidence`.
         #[arg(long)]
         trust_policy: Option<PathBuf>,
+        /// Optional assessor-owned `BehaviouralFixturePlan` JSON authorizing isolated disposable behavioural probes (D5/D7/D8).
+        #[arg(long)]
+        fixture_plan: Option<PathBuf>,
         /// Emit schema-valid JSON audit report to stdout.
         #[arg(long)]
         json: bool,
@@ -247,6 +254,15 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Run a disposable supervised crash-restart durability probe over AXP 1.0 (Section G).
+    ProbeRestart {
+        /// Path to `RestartProbeSpec` JSON.
+        #[arg(long)]
+        spec: PathBuf,
+        /// Optional output path for `RestartProbeOutcome` JSON.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Validate the obligation-level ledger (`spec/ledger.json`) against embedded `rubric.json` and repo files.
     CheckLedger {
         /// Path to `spec/ledger.json`.
@@ -350,6 +366,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             expected_fixture_digest,
             expected_run_id,
             trust_policy,
+            fixture_plan,
             json,
             output,
         } => {
@@ -383,6 +400,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     expected_fixture_digest,
                     expected_run_id,
                     trust_policy_path: trust_policy,
+                    fixture_plan_path: fixture_plan,
                 },
                 json,
                 output.as_deref(),
@@ -548,6 +566,26 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 println!("{serialized}");
             }
             Ok(ExitCode::SUCCESS)
+        }
+        Commands::ProbeRestart { spec, output } => {
+            let raw = fs::read_to_string(&spec)
+                .map_err(|e| format!("read restart spec {}: {e}", spec.display()))?;
+            let parsed: supervisor::RestartProbeSpec = serde_json::from_str(&raw)
+                .map_err(|e| format!("parse restart spec {}: {e}", spec.display()))?;
+            let outcome = supervisor::run_supervised_restart_probe(&parsed)?;
+            let serialized = serde_json::to_string_pretty(&outcome)
+                .map_err(|e| format!("serialize restart outcome: {e}"))?;
+            if let Some(out) = output {
+                fs::write(&out, &serialized)
+                    .map_err(|e| format!("write {}: {e}", out.display()))?;
+            } else {
+                println!("{serialized}");
+            }
+            if outcome.state_persisted && outcome.artifact_persisted {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(1))
+            }
         }
         Commands::CheckLedger { ledger, repo } => {
             let raw = fs::read_to_string(&ledger)

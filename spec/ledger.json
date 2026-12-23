@@ -1003,17 +1003,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "/job/attach streams resumable SSE using from_offset, with HTTP Last-Event-ID taking priority.",
       "positive_tests": [
-        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None",
       "verification_level": "V3",
-      "behavioural_defect_fixture": "Broken GET /job/attach (HTTP 500) fails d5.resumable_job_attach even with identical lying self_audit.job_attach_verified=true",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock with real SSE stream, Last-Event-ID vs from_offset precedence, empty 200, wrong content-type under identical lying self-audit",
       "upstream_dependency": null
     },
     {
@@ -1025,17 +1025,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "job.status, job.cancel, and job.respond never block behind heavy compute or media jobs.",
       "positive_tests": [
-        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None",
       "verification_level": "V3",
-      "behavioural_defect_fixture": "Slow job.status/job.respond/job.cancel (>250ms) fails d5.nonblocking_control_calls even with identical lying self_audit",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock with independent >250ms delays on job.status, job.respond (real approval_id), job.cancel, and cancel-exits-instead-of-killed under identical lying self-audit",
       "upstream_dependency": null
     },
     {
@@ -1047,17 +1047,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Supports wait_ms, explicit timeouts, idempotency_key deduplication, and structured failure termination.",
       "positive_tests": [
-        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d5_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None",
       "verification_level": "V3",
-      "behavioural_defect_fixture": "Duplicate idempotency_key returning distinct job_ids fails d5.timeouts_and_idempotency even with identical lying self_audit.idempotency_verified=true",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock with run-scoped key, seq+concurrent replay, effect_delta==2 with same job_id, and conflict payload acceptance under identical lying self-audit",
       "upstream_dependency": null
     },
     {
@@ -1226,17 +1226,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Mutating capabilities support undo_token or compensating rollback actions with verified state parity.",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.reversible_mutations even when self-audit claims pass",
-      "verification_level": "V2",
-      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
+      "status": "implemented",
+      "remaining_work": "None",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock testing baseline A -> distinct B -> undo -> A restoration + unaffected control vs no-op mutation/undo under identical lying self-audit",
       "upstream_dependency": null
     },
     {
@@ -1248,17 +1248,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Writes apply atomically and reject stale expected_revision values with revision_conflict.",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None",
       "verification_level": "V3",
-      "behavioural_defect_fixture": "Mock server omitting expected_revision parameter fails d7.atomic_writes_and_conflicts",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock with 2 sessions observing revision R, session A committing, session B stale write rejected vs ignored expected_revision under identical lying self-audit",
       "upstream_dependency": null
     },
     {
@@ -1336,17 +1336,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "When actor is human and busy is true (or within activity timeout), agent UI writes pause, queue, or return a conflict.",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None",
       "verification_level": "V3",
-      "behavioural_defect_fixture": "Server executing mutation while state://host/presence reports active human fails d8.human_priority_handoff even with identical lying self_audit.co_driving_verified=true",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock with active human presence + explicit ownership conflict + unchanged target vs mutation over active human under identical lying self-audit",
       "upstream_dependency": null
     },
     {
@@ -1358,17 +1358,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "High-impact capabilities declare requires_approval: true, pause in awaiting_approval, and resolve via job.respond.",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None",
       "verification_level": "V3",
-      "behavioural_defect_fixture": "Destructive capability exiting immediately without waiting_approval fails d8.approval_staging_and_respond even with identical lying self_audit.co_driving_verified=true",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock with awaiting_approval + approval_id/summary + no early effect + reject unchanged + stale reuse denied vs immediate exec/stale reuse under identical lying self-audit",
       "upstream_dependency": null
     },
     {
@@ -1380,17 +1380,17 @@
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "UI controls use session-scoped opaque element handles tied to the current revision and reject stale or forged handles.",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "work_order_tests::test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs",
+        "work_order_tests::test_section_e_decision_table_no_silent_self_audit_upgrades"
       ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None",
       "verification_level": "V3",
-      "behavioural_defect_fixture": "Degenerate all-zero/identical UI tree boxes fail d8.opaque_element_handles even with lying self_audit.ui_tree_measured=true",
+      "behavioural_defect_fixture": "Strict AXP 1.0 mock resolving handle -> using -> replacing view -> rejecting stale handle vs accepting stale handle under identical lying self-audit",
       "upstream_dependency": null
     },
     {
