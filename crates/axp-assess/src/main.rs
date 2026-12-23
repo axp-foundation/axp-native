@@ -9,6 +9,7 @@ mod conformance;
 mod fixture_plan;
 mod ledger;
 mod probes;
+mod protocol_schema;
 #[cfg(test)]
 mod rubric_regressions;
 mod scenarios;
@@ -127,6 +128,9 @@ enum Commands {
         /// Optional assessor-owned `BehaviouralFixturePlan` JSON authorizing isolated disposable behavioural probes (D5/D7/D8).
         #[arg(long)]
         fixture_plan: Option<PathBuf>,
+        /// Optional independently verified `RecoveryEvidence` JSON emitted by `axp-assess probe-restart` (Section H).
+        #[arg(long)]
+        recovery_evidence: Option<PathBuf>,
         /// Emit schema-valid JSON audit report to stdout.
         #[arg(long)]
         json: bool,
@@ -271,6 +275,9 @@ enum Commands {
         /// Repository root for enforcement path existence checks.
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// Optional output path for the 51-check behavioural verification summary Markdown table (Section I).
+        #[arg(long)]
+        summary_markdown: Option<PathBuf>,
     },
     /// Run static AXP Coverage 1.0 analysis (independent of certification scoring).
     #[cfg(feature = "coverage")]
@@ -367,6 +374,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             expected_run_id,
             trust_policy,
             fixture_plan,
+            recovery_evidence,
             json,
             output,
         } => {
@@ -401,6 +409,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     expected_run_id,
                     trust_policy_path: trust_policy,
                     fixture_plan_path: fixture_plan,
+                    recovery_evidence_path: recovery_evidence,
                 },
                 json,
                 output.as_deref(),
@@ -587,12 +596,22 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(1))
             }
         }
-        Commands::CheckLedger { ledger, repo } => {
+        Commands::CheckLedger {
+            ledger,
+            repo,
+            summary_markdown,
+        } => {
             let raw = fs::read_to_string(&ledger)
                 .map_err(|e| format!("read {}: {e}", ledger.display()))?;
             let parsed: ledger::ObligationLedger = serde_json::from_str(&raw)
                 .map_err(|e| format!("parse {}: {e}", ledger.display()))?;
             let errs = ledger::validate_ledger(&parsed, &repo);
+            if let Some(ref out_md) = summary_markdown {
+                let summary = ledger::generate_behavioural_summary(&parsed, &repo);
+                let md = ledger::render_behavioural_summary_markdown(&summary);
+                fs::write(out_md, md)
+                    .map_err(|e| format!("write summary {}: {e}", out_md.display()))?;
+            }
             if errs.is_empty() {
                 println!(
                     "LEDGER VALID: {} ({} rows)",

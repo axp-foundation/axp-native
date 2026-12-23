@@ -371,6 +371,59 @@
         "time_budget_s": {
           "type": "integer",
           "minimum": 1
+        },
+        "scenario_results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "scenario_id",
+              "definition_digest",
+              "fixture_id",
+              "assessment_run_id",
+              "attempt_id",
+              "outcome",
+              "is_retry",
+              "eligible"
+            ],
+            "properties": {
+              "scenario_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "definition_digest": {
+                "type": "string",
+                "pattern": "^(sha256:)?[0-9a-f]{64}$"
+              },
+              "fixture_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "assessment_run_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "attempt_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "outcome": {
+                "type": "string",
+                "enum": ["pass", "fail", "unverified"]
+              },
+              "is_retry": {
+                "type": "boolean"
+              },
+              "eligible": {
+                "type": "boolean"
+              },
+              "evidence_ref": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
         }
       }
     },

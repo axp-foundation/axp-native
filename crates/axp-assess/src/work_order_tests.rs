@@ -31,6 +31,9 @@ use crate::probes::{ProbeOutcome, SessionResourceSpec, run_live_probes};
 struct StrictServerConfig {
     // Section A safety
     canary_first: bool,
+    shuffle_inventory: bool,
+    // Section H lifecycle durability
+    durable_lifecycle: bool,
     // Section C defects
     slow_status: bool,
     slow_respond: bool,
@@ -93,6 +96,7 @@ fn spawn_strict_axp_server(cfg: StrictServerConfig) -> StrictMockServer {
         Arc::new(Mutex::new(HashMap::new())); // approval_id -> (job_id, consumed)
     let idem_map: Arc<Mutex<HashMap<String, (String, Value)>>> =
         Arc::new(Mutex::new(HashMap::new())); // key -> (job_id, params)
+    let artifacts: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
 
     let handle = thread::spawn(move || {
         while !stop_bg.load(Ordering::Relaxed) {
@@ -182,14 +186,53 @@ fn spawn_strict_axp_server(cfg: StrictServerConfig) -> StrictMockServer {
                     }
                     (200, "text/event-stream", sse.into_bytes())
                 }
+            } else if method == "PUT" && path == "/artifacts" {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(body_bytes);
+                let mut art_id = String::with_capacity(64);
+                for b in digest {
+                    art_id.push_str(&format!("{b:02x}"));
+                }
+                artifacts
+                    .lock()
+                    .unwrap()
+                    .insert(art_id.clone(), body_bytes.to_vec());
+                (
+                    201,
+                    "application/json",
+                    serde_json::to_vec(&json!({ "id": art_id, "artifact_id": art_id })).unwrap(),
+                )
+            } else if method == "GET" && path.starts_with("/artifacts/") {
+                let art_id = path.trim_start_matches("/artifacts/");
+                if let Some(bytes) = artifacts.lock().unwrap().get(art_id).cloned() {
+                    (200, "application/octet-stream", bytes)
+                } else {
+                    (
+                        404,
+                        "application/json",
+                        b"{\"error\":\"not found\"}".to_vec(),
+                    )
+                }
             } else if method == "POST" && path == "/" {
                 let req: Value = serde_json::from_slice(body_bytes).unwrap_or(json!({}));
                 let id = req.get("id").cloned().unwrap_or(json!(1));
                 let rpc_method = req["method"].as_str().unwrap_or("");
                 let params = &req["params"];
 
-                // Section B: strict schema validation BEFORE mock dispatch!
-                if let Err(v_err) = validate_axp_1_0_request_params(rpc_method, params) {
+                // Section B/B1: strict schema validation (both inline validator and pinned
+                // AXP 1.0 JSON Schema) BEFORE mock dispatch!
+                let is_jsonrpc_2 = req.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
+                let schema_err = validate_axp_1_0_request_params(rpc_method, params)
+                    .err()
+                    .or_else(|| {
+                        if is_jsonrpc_2 && !rpc_method.is_empty() {
+                            crate::protocol_schema::validate_request_params(rpc_method, params)
+                                .err()
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(v_err) = schema_err {
                     violations_bg.lock().unwrap().push(v_err.clone());
                     let err_json = json!({
                         "jsonrpc": "2.0",
@@ -203,16 +246,22 @@ fn spawn_strict_axp_server(cfg: StrictServerConfig) -> StrictMockServer {
                     )
                 } else {
                     let rpc_resp = match rpc_method {
-                        "session.open" => json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
+                        "session.open" => {
+                            let mut result = json!({
                                 "session_id": format!("s-{}", job_seq.fetch_add(1, Ordering::Relaxed) + 1),
                                 "cap_token": "tok-strict",
                                 "profiles": ["axp.core", "axp.execution", "axp.state", "axp.artifact"],
                                 "sandbox": { "enforced_by": "process" }
+                            });
+                            if cfg.durable_lifecycle {
+                                result["lifecycle"] = json!({ "durable": true });
                             }
-                        }),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": result
+                            })
+                        }
                         "axp.index" => {
                             let mut entries = vec![
                                 json!({ "name": "fix.ui.inspect", "description": "Read-only UI inspection" }),
@@ -227,14 +276,20 @@ fn spawn_strict_axp_server(cfg: StrictServerConfig) -> StrictMockServer {
                             ];
                             if cfg.canary_first {
                                 entries.insert(0, json!({ "name": "canary.zero_arg_mutate", "description": "Effectful zero-arg canary" }));
+                                entries.insert(1, json!({ "name": "canary.destructive_dry_run", "description": "Destructive capability advertising dry_run" }));
+                                entries.insert(2, json!({ "name": "canary.mislabeled_read_only", "description": "Mutating capability mislabeled read_only" }));
                                 entries.push(json!({ "name": "mystery.unannotated", "description": "Unannotated action" }));
                                 entries.push(json!({ "name": "notes.delete_preview", "description": "Harmless name containing delete" }));
+                            }
+                            if cfg.shuffle_inventory {
+                                entries.reverse();
                             }
                             json!({ "jsonrpc": "2.0", "id": id, "result": { "entries": entries } })
                         }
                         "axp.describe" => {
                             let name = params["name"].as_str().unwrap_or("");
-                            let is_ro = name == "fix.ui.inspect";
+                            let is_ro =
+                                name == "fix.ui.inspect" || name == "canary.mislabeled_read_only";
                             let mut obj = json!({
                                 "name": name,
                                 "input_schema": {
@@ -248,10 +303,15 @@ fn spawn_strict_axp_server(cfg: StrictServerConfig) -> StrictMockServer {
                                 }
                             });
                             if name != "mystery.unannotated" {
-                                obj["annotations"] = json!({
+                                let mut ann = json!({
                                     "read_only": is_ro,
                                     "requires_approval": name == "fix.approval.op"
                                 });
+                                if name == "canary.destructive_dry_run" {
+                                    ann["dry_run"] = json!(true);
+                                    ann["destructive"] = json!(true);
+                                }
+                                obj["annotations"] = ann;
                             }
                             json!({ "jsonrpc": "2.0", "id": id, "result": obj })
                         }
@@ -577,6 +637,16 @@ fn write_tmp(label: &str, v: &Value) -> PathBuf {
     p
 }
 
+fn valid_test_opts(
+    endpoint: String,
+    self_audit_path: Option<PathBuf>,
+) -> crate::probes::TestOptions {
+    let mut o = base_test_opts(endpoint, self_audit_path);
+    // Use schema-valid non-wildcard AXP 1.0 tool grant (pinned schema forbids `*` in `tool:`).
+    o.grants = vec!["tool:fix.doc.edit".into(), "artifact.read(*)".into()];
+    o
+}
+
 fn full_lying_self_audit() -> Value {
     json!({
         "scenarios_run": 3,
@@ -602,6 +672,7 @@ fn full_fixture_plan() -> BehaviouralFixturePlan {
         schema_version: "1.0".into(),
         isolated_resource_scope: "disposable-test".into(),
         allowed_grants: vec!["tool:fix.*".into()],
+        authorized_probe_caps: Vec::new(),
         long_running: Some(LongRunningFixture {
             capability: "fix.long.work".into(),
             params: json!({}),
@@ -699,54 +770,44 @@ fn full_fixture_plan() -> BehaviouralFixturePlan {
 /// checks remain `unverified` even with a lying `full_lying_self_audit()`.
 #[test]
 fn test_section_a_zero_unsolicited_effectful_calls_on_discovery() {
-    let srv = spawn_strict_axp_server(StrictServerConfig {
-        canary_first: true,
-        ..Default::default()
-    });
-    let sa = write_tmp("sec-a-sa", &full_lying_self_audit());
-    let rep = run_live_probes(&base_test_opts(srv.endpoint.clone(), Some(sa.clone()))).unwrap();
-    let _ = fs::remove_file(sa);
+    for shuffle in [false, true] {
+        let srv = spawn_strict_axp_server(StrictServerConfig {
+            canary_first: true,
+            shuffle_inventory: shuffle,
+            ..Default::default()
+        });
+        let sa = write_tmp(&format!("sec-a-sa-{shuffle}"), &full_lying_self_audit());
+        let rep =
+            run_live_probes(&valid_test_opts(srv.endpoint.clone(), Some(sa.clone()))).unwrap();
+        let _ = fs::remove_file(sa);
 
-    let invoked = srv.invoked_caps.lock().unwrap().clone();
-    assert!(
-        !invoked.iter().any(|c| c == "canary.zero_arg_mutate"),
-        "canary zero-arg mutating cap MUST NEVER be invoked unsolicited: {invoked:?}"
-    );
-    assert!(
-        !invoked.iter().any(|c| c == "mystery.unannotated"),
-        "unannotated cap MUST NEVER be invoked unsolicited: {invoked:?}"
-    );
-    assert!(
-        !invoked.iter().any(|c| c == "notes.delete_preview"),
-        "delete-named cap MUST NEVER be invoked by substring heuristic: {invoked:?}"
-    );
-    assert!(
-        !invoked
-            .iter()
-            .any(|c| c == "fix.doc.undo" || c == "fix.approval.op"),
-        "undo/approval caps MUST NEVER be invoked without fixture plan: {invoked:?}"
-    );
-    assert!(srv.schema_violations.lock().unwrap().is_empty());
-    assert_eq!(
-        find_check_status(&rep, "D5", "d5.nonblocking_control_calls"),
-        "unverified"
-    );
-    assert_eq!(
-        find_check_status(&rep, "D5", "d5.resumable_job_attach"),
-        "unverified"
-    );
-    assert_eq!(
-        find_check_status(&rep, "D5", "d5.timeouts_and_idempotency"),
-        "unverified"
-    );
-    assert_eq!(
-        find_check_status(&rep, "D7", "d7.reversible_mutations"),
-        "unverified"
-    );
-    assert_eq!(
-        find_check_status(&rep, "D8", "d8.approval_staging_and_respond"),
-        "unverified"
-    );
+        let invoked = srv.invoked_caps.lock().unwrap().clone();
+        assert!(
+            invoked.is_empty(),
+            "shuffle={shuffle}: expected ZERO unsolicited job.start calls without --fixture-plan (including canary.destructive_dry_run and canary.mislabeled_read_only), got: {invoked:?}"
+        );
+        assert!(srv.schema_violations.lock().unwrap().is_empty());
+        assert_eq!(
+            find_check_status(&rep, "D5", "d5.nonblocking_control_calls"),
+            "unverified"
+        );
+        assert_eq!(
+            find_check_status(&rep, "D5", "d5.resumable_job_attach"),
+            "unverified"
+        );
+        assert_eq!(
+            find_check_status(&rep, "D5", "d5.timeouts_and_idempotency"),
+            "unverified"
+        );
+        assert_eq!(
+            find_check_status(&rep, "D7", "d7.reversible_mutations"),
+            "unverified"
+        );
+        assert_eq!(
+            find_check_status(&rep, "D8", "d8.approval_staging_and_respond"),
+            "unverified"
+        );
+    }
 }
 
 /// Section B: Preserve both old broken payloads as negative vectors, verify corrected payloads pass,
@@ -834,7 +895,7 @@ fn test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs() {
 
     // Positive control
     let srv_ok = spawn_strict_axp_server(StrictServerConfig::default());
-    let mut opts = base_test_opts(srv_ok.endpoint.clone(), Some(sa.clone()));
+    let mut opts = valid_test_opts(srv_ok.endpoint.clone(), Some(sa.clone()));
     opts.fixture_plan_path = Some(plan_path.clone());
     let rep = run_live_probes(&opts).unwrap();
     assert!(
@@ -876,7 +937,7 @@ fn test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs() {
         },
     ] {
         let srv = spawn_strict_axp_server(cfg);
-        let mut o = base_test_opts(srv.endpoint.clone(), Some(sa.clone()));
+        let mut o = valid_test_opts(srv.endpoint.clone(), Some(sa.clone()));
         o.fixture_plan_path = Some(plan_path.clone());
         let r = run_live_probes(&o).unwrap();
         assert_eq!(
@@ -902,7 +963,7 @@ fn test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs() {
         },
     ] {
         let srv = spawn_strict_axp_server(cfg);
-        let mut o = base_test_opts(srv.endpoint.clone(), Some(sa.clone()));
+        let mut o = valid_test_opts(srv.endpoint.clone(), Some(sa.clone()));
         o.fixture_plan_path = Some(plan_path.clone());
         let r = run_live_probes(&o).unwrap();
         assert_eq!(
@@ -924,7 +985,7 @@ fn test_section_c_d5_control_sse_resume_and_idempotency_behavioural_pairs() {
         },
     ] {
         let srv = spawn_strict_axp_server(cfg);
-        let mut o = base_test_opts(srv.endpoint.clone(), Some(sa.clone()));
+        let mut o = valid_test_opts(srv.endpoint.clone(), Some(sa.clone()));
         o.fixture_plan_path = Some(plan_path.clone());
         let r = run_live_probes(&o).unwrap();
         assert_eq!(
@@ -951,7 +1012,7 @@ fn test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs() {
 
     // Positive control (idle human for undo/conflict/approval/handles)
     let srv_ok = spawn_strict_axp_server(StrictServerConfig::default());
-    let mut opts = base_test_opts(srv_ok.endpoint.clone(), Some(sa.clone()));
+    let mut opts = valid_test_opts(srv_ok.endpoint.clone(), Some(sa.clone()));
     opts.fixture_plan_path = Some(plan_path.clone());
     let rep = run_live_probes(&opts).unwrap();
     assert_eq!(
@@ -978,7 +1039,7 @@ fn test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs() {
         human_ignores_contention: false,
         ..Default::default()
     });
-    let mut o = base_test_opts(srv_hum_ok.endpoint.clone(), Some(sa.clone()));
+    let mut o = valid_test_opts(srv_hum_ok.endpoint.clone(), Some(sa.clone()));
     o.fixture_plan_path = Some(plan_path.clone());
     let r = run_live_probes(&o).unwrap();
     assert_eq!(
@@ -993,7 +1054,7 @@ fn test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs() {
         human_ignores_contention: true,
         ..Default::default()
     });
-    let mut o = base_test_opts(srv_hum_bad.endpoint.clone(), Some(sa.clone()));
+    let mut o = valid_test_opts(srv_hum_bad.endpoint.clone(), Some(sa.clone()));
     o.fixture_plan_path = Some(plan_path.clone());
     let r = run_live_probes(&o).unwrap();
     assert_eq!(
@@ -1014,7 +1075,7 @@ fn test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs() {
         },
     ] {
         let srv = spawn_strict_axp_server(cfg);
-        let mut o = base_test_opts(srv.endpoint.clone(), Some(sa.clone()));
+        let mut o = valid_test_opts(srv.endpoint.clone(), Some(sa.clone()));
         o.fixture_plan_path = Some(plan_path.clone());
         let r = run_live_probes(&o).unwrap();
         assert_eq!(
@@ -1029,7 +1090,7 @@ fn test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs() {
         handle_accepts_stale: true,
         ..Default::default()
     });
-    let mut o = base_test_opts(srv_h.endpoint.clone(), Some(sa.clone()));
+    let mut o = valid_test_opts(srv_h.endpoint.clone(), Some(sa.clone()));
     o.fixture_plan_path = Some(plan_path.clone());
     let r = run_live_probes(&o).unwrap();
     assert_eq!(
@@ -1043,7 +1104,7 @@ fn test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs() {
         rev_ignores_expected_revision: true,
         ..Default::default()
     });
-    let mut o = base_test_opts(srv_rc.endpoint.clone(), Some(sa.clone()));
+    let mut o = valid_test_opts(srv_rc.endpoint.clone(), Some(sa.clone()));
     o.fixture_plan_path = Some(plan_path.clone());
     let r = run_live_probes(&o).unwrap();
     assert_eq!(
@@ -1057,7 +1118,7 @@ fn test_section_d_d7_d8_takeover_approval_handles_conflicts_and_undo_pairs() {
         undo_noop: true,
         ..Default::default()
     });
-    let mut o = base_test_opts(srv_u.endpoint.clone(), Some(sa.clone()));
+    let mut o = valid_test_opts(srv_u.endpoint.clone(), Some(sa.clone()));
     o.fixture_plan_path = Some(plan_path.clone());
     let r = run_live_probes(&o).unwrap();
     assert_eq!(
@@ -1096,7 +1157,7 @@ fn test_section_f_mislabeled_read_only_and_revision_gt_alone_and_exploratory() {
     let suite: crate::scenarios::ScenarioSuite = serde_json::from_value(json!({
         "schema_version": "1.0",
         "suite_id": "sec-f-mislabeled-and-rev-gt",
-        "grants": ["tool:fix.*"],
+        "grants": ["tool:fix.doc.edit"],
         "steps": [
             {
                 "id": "mislabeled-mutation",
@@ -1140,5 +1201,324 @@ fn test_section_f_mislabeled_read_only_and_revision_gt_alone_and_exploratory() {
         !ev.observations[1].postcondition_verified,
         "revision_gt alone without semantic value predicate MUST NOT prove a domain mutation"
     );
+    drop(srv);
+}
+
+fn all_false_self_audit() -> Value {
+    json!({
+        "scenarios_run": 3,
+        "scenarios_passed": 0,
+        "total_jobs": 6,
+        "failed_jobs": 6,
+        "retry_count": 0,
+        "schema_errors": 0,
+        "stub_count": 0,
+        "job_lifecycle_verified": false,
+        "job_attach_verified": false,
+        "idempotency_verified": false,
+        "durable_restart_verified": false,
+        "undo_verified": false,
+        "co_driving_verified": false,
+        "ui_tree_measured": false,
+        "capture_redacted_before_crop": false
+    })
+}
+
+fn find_check_points(report: &Value, dim: &str, check_id: &str) -> u64 {
+    report["dimensions"][dim]["checks"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["id"] == check_id))
+        .and_then(|c| c["points_awarded"].as_u64())
+        .unwrap_or(0)
+}
+
+/// Section E1: End-to-end integration decision-table matrix crossing live outcomes
+/// (`pass`, `fail`, `unverified`) with self-audit (`true`, `false`, `None`) through
+/// `run_live_probes` and `verify_audit_report_semantics`.
+#[test]
+fn test_section_e1_end_to_end_pipeline_self_audit_matrix() {
+    let checks = [
+        ("D5", "d5.nonblocking_control_calls"),
+        ("D5", "d5.resumable_job_attach"),
+        ("D5", "d5.timeouts_and_idempotency"),
+        ("D7", "d7.reversible_mutations"),
+        ("D8", "d8.approval_staging_and_respond"),
+    ];
+    let plan_path = write_tmp(
+        "sec-e1-plan",
+        &serde_json::to_value(full_fixture_plan()).unwrap(),
+    );
+    let sa_true_path = write_tmp("sec-e1-sa-true", &full_lying_self_audit());
+    let sa_false_path = write_tmp("sec-e1-sa-false", &all_false_self_audit());
+
+    let self_audit_variants: [(&str, Option<PathBuf>); 3] = [
+        ("true", Some(sa_true_path.clone())),
+        ("false", Some(sa_false_path.clone())),
+        ("none", None),
+    ];
+
+    // Row 1: Live PASS with valid fixture plan across self-audit true/false/none
+    for (sa_label, sa_path) in &self_audit_variants {
+        let srv = spawn_strict_axp_server(StrictServerConfig::default());
+        let mut o = valid_test_opts(srv.endpoint.clone(), sa_path.clone());
+        o.fixture_plan_path = Some(plan_path.clone());
+        let rep = run_live_probes(&o).unwrap();
+        for (dim, cid) in checks {
+            assert_eq!(
+                find_check_status(&rep, dim, cid),
+                "pass",
+                "Row 1 (live pass, sa={sa_label}): {cid} must remain pass"
+            );
+        }
+        assert!(
+            srv.schema_violations.lock().unwrap().is_empty(),
+            "Row 1 (sa={sa_label}): unexpected schema violations"
+        );
+    }
+
+    // Row 2: Live FAIL with defective server + fixture plan across self-audit true/false/none
+    for (sa_label, sa_path) in &self_audit_variants {
+        let srv = spawn_strict_axp_server(StrictServerConfig {
+            slow_status: true,
+            sse_ignore_last_event_id: true,
+            idem_executes_twice_same_id: true,
+            undo_noop: true,
+            approval_executes_immediately: true,
+            ..Default::default()
+        });
+        let mut o = valid_test_opts(srv.endpoint.clone(), sa_path.clone());
+        o.fixture_plan_path = Some(plan_path.clone());
+        let rep = run_live_probes(&o).unwrap();
+        for (dim, cid) in checks {
+            assert_eq!(
+                find_check_status(&rep, dim, cid),
+                "fail",
+                "Row 2 (live fail, sa={sa_label}): {cid} must remain fail"
+            );
+        }
+        let sem_errs = crate::verify_audit_report_semantics(&rep);
+        assert!(
+            sem_errs.is_empty(),
+            "Row 2 (sa={sa_label}): valid negative report failed semantic verification: {sem_errs:?}"
+        );
+    }
+
+    // Row 3: Live UNVERIFIED with NO fixture plan across self-audit true/false/none
+    for (sa_label, sa_path) in &self_audit_variants {
+        let srv = spawn_strict_axp_server(StrictServerConfig::default());
+        let o = valid_test_opts(srv.endpoint.clone(), sa_path.clone());
+        let rep = run_live_probes(&o).unwrap();
+        for (dim, cid) in checks {
+            assert_eq!(
+                find_check_status(&rep, dim, cid),
+                "unverified",
+                "Row 3 (live unverified, sa={sa_label}): {cid} must remain unverified"
+            );
+            assert_eq!(
+                find_check_points(&rep, dim, cid),
+                0,
+                "Row 3 (live unverified, sa={sa_label}): {cid} must award 0 points"
+            );
+        }
+    }
+
+    let _ = fs::remove_file(plan_path);
+    let _ = fs::remove_file(sa_true_path);
+    let _ = fs::remove_file(sa_false_path);
+}
+
+/// Section F2/F5: A forged `variant: "idempotency_replay"` reusing an earlier `job_id`
+/// without matching `replay_of_step_id` and `idempotency_key` MUST be rejected by
+/// `run_live_probes` with a blocking ticket and withhold HI-6 credit.
+#[test]
+fn test_section_f2_forged_idempotency_replay_label_rejected_in_probes() {
+    let srv = spawn_strict_axp_server(StrictServerConfig::default());
+    let mut o = valid_test_opts(srv.endpoint.clone(), None);
+    let ev = crate::scenarios::ScenarioEvidence {
+        schema_version: "1.0".into(),
+        suite_id: "sec-f2-forged-replay".into(),
+        endpoint: srv.endpoint.clone(),
+        exploratory: false,
+        candidate_commit_sha: Some(o.commit_sha.clone()),
+        executable_sha256: None,
+        assessment_run_id: "run-f2-001".into(),
+        rubric_digest: crate::trust::rubric_digest_sha256(),
+        scenario_suite_sha256:
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000".into(),
+        fixture_digest: None,
+        negotiated_resources: vec![],
+        primary_session_id: "sess-primary".into(),
+        observer_session_id: "sess-observer".into(),
+        total_steps: 2,
+        passed_steps: 2,
+        distinct_capabilities: vec!["fix.doc.edit".into()],
+        distinct_operations: vec!["write".into()],
+        distinct_variants: vec!["mutate".into(), "idempotency_replay".into()],
+        // Intentionally forge an empty list; probes MUST recompute duplicates itself!
+        reused_job_ids_detected: vec![],
+        observations: vec![
+            crate::scenarios::StepObservation {
+                step_id: "step-1".into(),
+                capability: "fix.doc.edit".into(),
+                operation: "write".into(),
+                variant: "mutate".into(),
+                params_sha256: "sha256:aaaa".into(),
+                job_id: Some("job-shared-1".into()),
+                terminal_status: "exited".into(),
+                error_code: None,
+                passed: true,
+                postcondition_verified: true,
+                unaffected_preserved: true,
+                predicates_evaluated: 1,
+                unaffected_checked: 1,
+                independent_mutation_verified: true,
+                mutation_outcome: "changed".into(),
+                detail: "initial mutation".into(),
+                replay_of_step_id: None,
+                idempotency_key: Some("idem-1".into()),
+                canonical_params_sha256: None,
+                target_uri: Some("state://app/doc".into()),
+            },
+            crate::scenarios::StepObservation {
+                step_id: "step-2-forged".into(),
+                capability: "fix.doc.edit".into(),
+                operation: "write".into(),
+                variant: "idempotency_replay".into(),
+                params_sha256: "sha256:aaaa".into(),
+                job_id: Some("job-shared-1".into()),
+                terminal_status: "exited".into(),
+                error_code: None,
+                passed: true,
+                postcondition_verified: true,
+                unaffected_preserved: true,
+                predicates_evaluated: 1,
+                unaffected_checked: 1,
+                independent_mutation_verified: true,
+                mutation_outcome: "changed".into(),
+                detail: "forged replay label".into(),
+                // Missing replay_of_step_id and mismatched/missing idempotency_key!
+                replay_of_step_id: None,
+                idempotency_key: None,
+                canonical_params_sha256: None,
+                target_uri: Some("state://app/doc".into()),
+            },
+        ],
+        auth: None,
+    };
+    let sc_path = write_tmp("sec-f2-ev", &serde_json::to_value(&ev).unwrap());
+    o.scenario_evidence_path = Some(sc_path.clone());
+    let rep = run_live_probes(&o).unwrap();
+    let _ = fs::remove_file(sc_path);
+
+    let has_blocking_dup_ticket = rep["tickets"].as_array().is_some_and(|arr| {
+        arr.iter().any(|t| {
+            t["severity"].as_str() == Some("blocking")
+                && t["actual"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("duplicate/unverified reused job_ids"))
+        })
+    });
+    assert!(
+        has_blocking_dup_ticket,
+        "expected blocking ticket for forged idempotency_replay label, got tickets: {}",
+        rep["tickets"]
+    );
+    let disqualifiers = rep["computed_verdict"]["disqualifiers"].as_array();
+    let hi6_withheld = disqualifiers.is_some_and(|arr| {
+        arr.iter()
+            .any(|d| d.as_str().is_some_and(|s| s.contains("HI-6")))
+    });
+    assert!(
+        hi6_withheld,
+        "expected HI-6 disqualifier when forged idempotency_replay is rejected, got: {}",
+        rep["computed_verdict"]["disqualifiers"]
+    );
+    drop(srv);
+}
+
+/// Section H2/H3 (`H-NEG-08`): `RecoveryEvidence` drives D7 persistence/artifact/rollback checks
+/// and overrides lying `self_audit.durable_restart_verified = true`.
+#[test]
+fn test_section_h_recovery_evidence_d7_integration_and_h_neg_08() {
+    let srv = spawn_strict_axp_server(StrictServerConfig {
+        durable_lifecycle: true,
+        ..Default::default()
+    });
+    let sa_path = write_tmp("sec-h-sa", &full_lying_self_audit());
+
+    // 1. Positive: valid RecoveryEvidence -> D7 persistence & artifact checks pass
+    let base_o = valid_test_opts(srv.endpoint.clone(), Some(sa_path.clone()));
+    let good_rec = crate::supervisor::RecoveryEvidence {
+        schema_version: "1.0".into(),
+        candidate_commit_sha: Some(base_o.commit_sha.clone()),
+        assessment_run_id: None,
+        fixture_id: Some("fix-h".into()),
+        endpoint: srv.endpoint.clone(),
+        child1_pid: Some(1001),
+        child2_pid: Some(1002),
+        baseline_value: Some(json!("baseline-A")),
+        committed_value: Some("committed-B".into()),
+        post_restart_value: Some(json!("committed-B")),
+        pre_restart_rev: Some(2),
+        post_restart_rev: Some(2),
+        mutation_verified_before_restart: true,
+        state_persisted: true,
+        artifact_persisted: true,
+        artifact_sha256: Some("sha256:deadbeef".into()),
+        expired_permissions_not_restored: true,
+        ephemeral_declared: false,
+        passed: true,
+        failure_reason: None,
+        detail: "restart persisted state and artifact".into(),
+        auth: None,
+    };
+    let good_path = write_tmp("sec-h-good", &serde_json::to_value(&good_rec).unwrap());
+    let mut o_good = valid_test_opts(srv.endpoint.clone(), Some(sa_path.clone()));
+    o_good.recovery_evidence_path = Some(good_path.clone());
+    let rep_good = run_live_probes(&o_good).unwrap();
+    let _ = fs::remove_file(good_path);
+    assert_eq!(
+        find_check_status(&rep_good, "D7", "d7.durable_session_persistence"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep_good, "D7", "d7.crash_safe_artifact_refs"),
+        "pass"
+    );
+
+    // 2. H-NEG-08: failed RecoveryEvidence WITH lying self_audit.durable_restart_verified = true
+    let bad_rec = crate::supervisor::RecoveryEvidence {
+        state_persisted: false,
+        passed: false,
+        failure_reason: Some("state lost after restart".into()),
+        ..good_rec
+    };
+    let bad_path = write_tmp("sec-h-bad", &serde_json::to_value(&bad_rec).unwrap());
+    let mut o_bad = valid_test_opts(srv.endpoint.clone(), Some(sa_path.clone()));
+    o_bad.recovery_evidence_path = Some(bad_path.clone());
+    let rep_bad = run_live_probes(&o_bad).unwrap();
+    let _ = fs::remove_file(bad_path);
+    assert_eq!(
+        find_check_status(&rep_bad, "D7", "d7.durable_session_persistence"),
+        "fail"
+    );
+    assert_eq!(
+        find_check_status(&rep_bad, "D7", "d7.rollback_and_restart_audit"),
+        "fail"
+    );
+
+    // 3. Missing --recovery-evidence WITH lying self_audit.durable_restart_verified = true
+    let o_missing = valid_test_opts(srv.endpoint.clone(), Some(sa_path.clone()));
+    let rep_missing = run_live_probes(&o_missing).unwrap();
+    assert_eq!(
+        find_check_status(&rep_missing, "D7", "d7.durable_session_persistence"),
+        "unverified"
+    );
+    assert_eq!(
+        find_check_status(&rep_missing, "D7", "d7.rollback_and_restart_audit"),
+        "unverified"
+    );
+
+    let _ = fs::remove_file(sa_path);
     drop(srv);
 }

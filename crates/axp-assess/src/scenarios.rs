@@ -58,6 +58,14 @@ pub struct ScenarioStep {
     pub unaffected_state_uris: Vec<String>,
     #[serde(default)]
     pub predicates: Vec<StatePredicate>,
+    #[serde(default)]
+    pub replay_of_step_id: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub canonical_params_sha256: Option<String>,
+    #[serde(default)]
+    pub target_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +101,223 @@ pub struct StepObservation {
     #[serde(default)]
     pub mutation_outcome: String,
     pub detail: String,
+    #[serde(default)]
+    pub replay_of_step_id: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub canonical_params_sha256: Option<String>,
+    #[serde(default)]
+    pub target_uri: Option<String>,
+}
+
+/// Assessor-controlled manifest binding a scenario run to a specific candidate, executable,
+/// protocol/profile/standard version, rubric, negotiated resources, grants, suite, and fixture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssessmentManifest {
+    pub schema_version: String,
+    pub candidate_app: String,
+    pub candidate_commit_sha: String,
+    #[serde(default)]
+    pub executable_sha256: Option<String>,
+    pub assessment_run_id: String,
+    pub protocol_version: String,
+    #[serde(default)]
+    pub negotiated_profiles: Vec<String>,
+    pub standard_version: String,
+    pub rubric_digest: String,
+    #[serde(default)]
+    pub negotiated_resources: Vec<SessionResource>,
+    #[serde(default)]
+    pub grants: Vec<String>,
+    #[serde(default)]
+    pub fixture_plan_digest: Option<String>,
+    pub scenario_suite_sha256: String,
+    #[serde(default)]
+    pub fixture_digest: Option<String>,
+    #[serde(default)]
+    pub exploratory: bool,
+}
+
+impl ScenarioEvidence {
+    /// Returns `true` only when every non-exploratory manifest pin is present and non-empty.
+    #[cfg(test)]
+    pub fn is_fully_bound(&self) -> bool {
+        !self.exploratory
+            && self
+                .candidate_commit_sha
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            && self
+                .executable_sha256
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            && !self.assessment_run_id.is_empty()
+            && !self.rubric_digest.is_empty()
+            && !self.scenario_suite_sha256.is_empty()
+            && self
+                .fixture_digest
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+    }
+}
+
+/// Recompute duplicate job IDs across `observations`.
+///
+/// A reused `job_id` is permitted only as a legitimate `idempotency_replay` referencing an earlier
+/// observation with the same `job_id`, `capability`, `operation`, `params_sha256`, `target_uri`,
+/// and a non-empty matching `idempotency_key`.
+pub fn recompute_duplicate_job_ids(observations: &[StepObservation]) -> Vec<String> {
+    let mut first_by_job_id: BTreeMap<&str, &StepObservation> = BTreeMap::new();
+    let mut by_step_id: BTreeMap<&str, &StepObservation> = BTreeMap::new();
+    let mut duplicates = Vec::new();
+
+    for obs in observations {
+        if let Some(jid) = obs.job_id.as_deref() {
+            if first_by_job_id.contains_key(jid) {
+                let valid_replay = obs.variant == "idempotency_replay"
+                    && obs.replay_of_step_id.as_deref().is_some_and(|orig_id| {
+                        by_step_id.get(orig_id).is_some_and(|orig| {
+                            orig.job_id.as_deref() == Some(jid)
+                                && orig.capability == obs.capability
+                                && orig.operation == obs.operation
+                                && orig.params_sha256 == obs.params_sha256
+                                && orig.target_uri == obs.target_uri
+                                && obs.idempotency_key.as_deref().is_some_and(|k| {
+                                    !k.is_empty() && orig.idempotency_key.as_deref() == Some(k)
+                                })
+                        })
+                    });
+                if !valid_replay {
+                    duplicates.push(jid.to_string());
+                }
+            } else {
+                first_by_job_id.insert(jid, obs);
+            }
+        }
+        by_step_id.insert(obs.step_id.as_str(), obs);
+    }
+
+    duplicates
+}
+
+/// Verify `ScenarioEvidence` against an assessor-controlled `AssessmentManifest`.
+/// Returns a list of binding/integrity errors; empty means fully verified.
+pub fn verify_scenario_evidence_against_manifest(
+    ev: &ScenarioEvidence,
+    manifest: &AssessmentManifest,
+    expected_step_ids: Option<&[String]>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+
+    if manifest.schema_version != "1.0" {
+        errors.push(format!(
+            "unsupported manifest schema_version '{}'",
+            manifest.schema_version
+        ));
+    }
+    if ev.schema_version != "1.0" {
+        errors.push(format!(
+            "unsupported evidence schema_version '{}'",
+            ev.schema_version
+        ));
+    }
+    if manifest.exploratory || ev.exploratory {
+        errors.push(
+            "exploratory run cannot satisfy non-exploratory manifest verification".to_string(),
+        );
+    }
+    if manifest.candidate_commit_sha.is_empty() {
+        errors.push("manifest candidate_commit_sha is empty".to_string());
+    } else if ev.candidate_commit_sha.as_deref() != Some(manifest.candidate_commit_sha.as_str()) {
+        errors.push(format!(
+            "candidate_commit_sha mismatch: expected '{}', got {:?}",
+            manifest.candidate_commit_sha, ev.candidate_commit_sha
+        ));
+    }
+    if let Some(expected_exe) = &manifest.executable_sha256
+        && ev.executable_sha256.as_deref() != Some(expected_exe.as_str())
+    {
+        errors.push(format!(
+            "executable_sha256 mismatch: expected '{}', got {:?}",
+            expected_exe, ev.executable_sha256
+        ));
+    }
+    if manifest.assessment_run_id.is_empty() || ev.assessment_run_id != manifest.assessment_run_id {
+        errors.push(format!(
+            "assessment_run_id mismatch: expected '{}', got '{}'",
+            manifest.assessment_run_id, ev.assessment_run_id
+        ));
+    }
+    if manifest.rubric_digest.is_empty() || ev.rubric_digest != manifest.rubric_digest {
+        errors.push(format!(
+            "rubric_digest mismatch: expected '{}', got '{}'",
+            manifest.rubric_digest, ev.rubric_digest
+        ));
+    }
+    if ev.negotiated_resources != manifest.negotiated_resources {
+        errors.push("negotiated_resources mismatch against manifest".to_string());
+    }
+    if manifest.scenario_suite_sha256.is_empty()
+        || ev.scenario_suite_sha256 != manifest.scenario_suite_sha256
+    {
+        errors.push(format!(
+            "scenario_suite_sha256 mismatch: expected '{}', got '{}'",
+            manifest.scenario_suite_sha256, ev.scenario_suite_sha256
+        ));
+    }
+    if let Some(expected_fix) = &manifest.fixture_digest
+        && ev.fixture_digest.as_deref() != Some(expected_fix.as_str())
+    {
+        errors.push(format!(
+            "fixture_digest mismatch: expected '{}', got {:?}",
+            expected_fix, ev.fixture_digest
+        ));
+    }
+    if ev.primary_session_id.is_empty()
+        || ev.observer_session_id.is_empty()
+        || ev.primary_session_id == ev.observer_session_id
+    {
+        errors.push(
+            "observer session must be non-empty and distinct from primary session".to_string(),
+        );
+    }
+    if let Some(expected_ids) = expected_step_ids {
+        let present: BTreeSet<&str> = ev.observations.iter().map(|o| o.step_id.as_str()).collect();
+        for id in expected_ids {
+            if !present.contains(id.as_str()) {
+                errors.push(format!("missing expected step '{id}'"));
+            }
+        }
+    }
+    let dups = recompute_duplicate_job_ids(&ev.observations);
+    if !dups.is_empty() {
+        errors.push(format!("duplicate/unverified reused job_ids: {dups:?}"));
+    }
+
+    errors
+}
+
+fn canonical_json_value(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut sorted = serde_json::Map::new();
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            for k in keys {
+                sorted.insert(k.clone(), canonical_json_value(&map[k]));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(canonical_json_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn canonical_params_sha256(params: &Value) -> String {
+    let canon = canonical_json_value(params);
+    let bytes = serde_json::to_vec(&canon).unwrap_or_default();
+    format!("sha256:{}", hex_encode(&Sha256::digest(&bytes)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,8 +441,6 @@ pub fn run_scenario_suite_with_context(
         });
 
     let mut observations = Vec::with_capacity(suite.steps.len());
-    let mut seen_job_ids = BTreeSet::new();
-    let mut reused_job_ids = Vec::new();
     let mut distinct_caps = BTreeSet::new();
     let mut distinct_ops = BTreeSet::new();
     let mut distinct_variants = BTreeSet::new();
@@ -254,6 +477,10 @@ pub fn run_scenario_suite_with_context(
             .unwrap_or_else(|| step.capability.clone());
         let params_bytes = serde_json::to_vec(&step.params).unwrap_or_default();
         let params_sha256 = format!("sha256:{}", hex_encode(&Sha256::digest(&params_bytes)));
+        let canon_sha256 = step
+            .canonical_params_sha256
+            .clone()
+            .unwrap_or_else(|| canonical_params_sha256(&step.params));
 
         let mut all_uris: Vec<&str> = step.observe_state_uris.iter().map(String::as_str).collect();
         for u in &step.unaffected_state_uris {
@@ -294,6 +521,10 @@ pub fn run_scenario_suite_with_context(
                     mutation_outcome: "unverified".to_string(),
                     detail: "cannot establish unprivileged session — refusing privileged fallback"
                         .to_string(),
+                    replay_of_step_id: step.replay_of_step_id.clone(),
+                    idempotency_key: step.idempotency_key.clone(),
+                    canonical_params_sha256: Some(canon_sha256),
+                    target_uri: step.target_uri.clone(),
                 });
                 continue;
             }
@@ -320,12 +551,6 @@ pub fn run_scenario_suite_with_context(
                     .or_else(|| res.get("result").and_then(|r| r.get("job_id")))
                     .and_then(Value::as_str)
                     .map(String::from);
-                if let Some(ref id) = jid
-                    && step.variant != "idempotency_replay"
-                    && !seen_job_ids.insert(id.clone())
-                {
-                    reused_job_ids.push(id.clone());
-                }
                 let ok = step.expect_status == "exited";
                 (
                     jid,
@@ -411,7 +636,7 @@ pub fn run_scenario_suite_with_context(
             predicates_evaluated += 1;
             match evaluate_predicate(pred, &before, &after, !is_invariance_step) {
                 Ok(PredicateOutcome::Changed) => {
-                    if pred.op != "revision_gt" {
+                    if pred.op != "revision_gt" && pred.op != "unchanged_from_before" {
                         any_semantic_changed = true;
                     }
                 }
@@ -450,9 +675,37 @@ pub fn run_scenario_suite_with_context(
             );
         }
 
-        let job_not_reused = job_id
-            .as_ref()
-            .is_none_or(|id| !reused_job_ids.contains(id));
+        let candidate_obs = StepObservation {
+            step_id: step.id.clone(),
+            capability: step.capability.clone(),
+            operation: op_name.clone(),
+            variant: step.variant.clone(),
+            params_sha256: params_sha256.clone(),
+            job_id: job_id.clone(),
+            terminal_status,
+            error_code,
+            passed: false,
+            postcondition_verified: false,
+            unaffected_preserved,
+            predicates_evaluated,
+            unaffected_checked,
+            independent_mutation_verified: false,
+            mutation_outcome: String::new(),
+            detail,
+            replay_of_step_id: step.replay_of_step_id.clone(),
+            idempotency_key: step.idempotency_key.clone(),
+            canonical_params_sha256: Some(canon_sha256),
+            target_uri: step.target_uri.clone(),
+        };
+        observations.push(candidate_obs);
+        let current_dups = recompute_duplicate_job_ids(&observations);
+        let obs = observations.last_mut().expect("just pushed observation");
+
+        let job_not_reused = job_id.as_ref().is_none_or(|id| !current_dups.contains(id));
+        if !job_not_reused {
+            obs.detail
+                .push_str("; reused job_id without valid idempotency_replay proof");
+        }
         let postcondition_verified = status_ok
             && predicates_ok
             && unaffected_preserved
@@ -480,32 +733,19 @@ pub fn run_scenario_suite_with_context(
         .to_string();
         let passed = postcondition_verified;
 
+        obs.passed = passed;
+        obs.postcondition_verified = postcondition_verified;
+        obs.independent_mutation_verified = independent_mutation_verified;
+        obs.mutation_outcome = mutation_outcome;
+
         if passed {
             distinct_caps.insert(step.capability.clone());
-            distinct_ops.insert(op_name.clone());
+            distinct_ops.insert(op_name);
             distinct_variants.insert(step.variant.clone());
         }
-
-        observations.push(StepObservation {
-            step_id: step.id.clone(),
-            capability: step.capability.clone(),
-            operation: op_name,
-            variant: step.variant.clone(),
-            params_sha256,
-            job_id,
-            terminal_status,
-            error_code,
-            passed,
-            postcondition_verified,
-            unaffected_preserved,
-            predicates_evaluated,
-            unaffected_checked,
-            independent_mutation_verified,
-            mutation_outcome,
-            detail,
-        });
     }
 
+    let reused_job_ids = recompute_duplicate_job_ids(&observations);
     let passed_steps = observations.iter().filter(|o| o.passed).count();
 
     let exploratory = ctx.candidate_commit_sha.is_none();
@@ -603,8 +843,20 @@ fn evaluate_predicate(
             }
         }
         "not_equals" => {
-            let before_ok = before_target != Some(&pred.expected);
-            if after_target != Some(&pred.expected) {
+            if require_fresh_mutation && before_entry.is_none() {
+                return Err(format!(
+                    "uri '{}' missing from observer before-snapshot for not_equals mutation check",
+                    pred.uri
+                ));
+            }
+            let Some(after_val_target) = after_target else {
+                return Err(format!(
+                    "{}{:?} missing from observer after-snapshot (cannot satisfy not_equals)",
+                    pred.uri, pred.pointer
+                ));
+            };
+            let before_ok = before_target.is_some_and(|v| v != &pred.expected);
+            if after_val_target != &pred.expected {
                 if require_fresh_mutation && before_ok && !target_changed {
                     Ok(PredicateOutcome::AlreadySatisfied)
                 } else if target_changed {
@@ -641,8 +893,22 @@ fn evaluate_predicate(
             }
         }
         "revision_gt" => {
-            let before_rev = before_entry.map_or(0, |(r, _)| *r);
-            if *after_rev > before_rev {
+            let Some((before_rev, _)) = before_entry else {
+                if require_fresh_mutation {
+                    return Err(format!(
+                        "uri '{}' missing from observer before-snapshot for revision_gt mutation check",
+                        pred.uri
+                    ));
+                }
+                if *after_rev > 0 {
+                    return Ok(PredicateOutcome::Changed);
+                }
+                return Err(format!(
+                    "{} revision did not advance (before=0, after={after_rev})",
+                    pred.uri
+                ));
+            };
+            if after_rev > before_rev {
                 Ok(PredicateOutcome::Changed)
             } else {
                 Err(format!(
@@ -652,6 +918,12 @@ fn evaluate_predicate(
             }
         }
         "changed_from_before" => {
+            if require_fresh_mutation && before_entry.is_none() {
+                return Err(format!(
+                    "uri '{}' missing from observer before-snapshot for changed_from_before mutation check",
+                    pred.uri
+                ));
+            }
             if after_target != before_target {
                 Ok(PredicateOutcome::Changed)
             } else {
@@ -689,4 +961,313 @@ pub fn to_execution_traces_json(ev: &ScenarioEvidence) -> Value {
         })
         .collect();
     json!(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_obs(
+        step_id: &str,
+        variant: &str,
+        job_id: Option<&str>,
+        replay_of: Option<&str>,
+        idem_key: Option<&str>,
+        params_sha: &str,
+        target_uri: Option<&str>,
+    ) -> StepObservation {
+        StepObservation {
+            step_id: step_id.to_string(),
+            capability: "task.create".to_string(),
+            operation: "create".to_string(),
+            variant: variant.to_string(),
+            params_sha256: params_sha.to_string(),
+            job_id: job_id.map(String::from),
+            terminal_status: "exited".to_string(),
+            error_code: None,
+            passed: true,
+            postcondition_verified: true,
+            unaffected_preserved: true,
+            predicates_evaluated: 1,
+            unaffected_checked: 1,
+            independent_mutation_verified: true,
+            mutation_outcome: "changed".to_string(),
+            detail: "ok".to_string(),
+            replay_of_step_id: replay_of.map(String::from),
+            idempotency_key: idem_key.map(String::from),
+            canonical_params_sha256: Some(params_sha.to_string()),
+            target_uri: target_uri.map(String::from),
+        }
+    }
+
+    fn sample_manifest() -> AssessmentManifest {
+        AssessmentManifest {
+            schema_version: "1.0".to_string(),
+            candidate_app: "demo-app".to_string(),
+            candidate_commit_sha: "abc123".to_string(),
+            executable_sha256: Some("sha256:exe1".to_string()),
+            assessment_run_id: "run-42".to_string(),
+            protocol_version: "1.0".to_string(),
+            negotiated_profiles: vec!["core".to_string()],
+            standard_version: "1.0".to_string(),
+            rubric_digest: "sha256:rubric1".to_string(),
+            negotiated_resources: vec![],
+            grants: vec!["write".to_string()],
+            fixture_plan_digest: Some("sha256:plan1".to_string()),
+            scenario_suite_sha256: "sha256:suite1".to_string(),
+            fixture_digest: Some("sha256:fix1".to_string()),
+            exploratory: false,
+        }
+    }
+
+    fn sample_evidence() -> ScenarioEvidence {
+        ScenarioEvidence {
+            schema_version: "1.0".to_string(),
+            suite_id: "suite-1".to_string(),
+            endpoint: "http://127.0.0.1:0".to_string(),
+            exploratory: false,
+            candidate_commit_sha: Some("abc123".to_string()),
+            executable_sha256: Some("sha256:exe1".to_string()),
+            assessment_run_id: "run-42".to_string(),
+            rubric_digest: "sha256:rubric1".to_string(),
+            scenario_suite_sha256: "sha256:suite1".to_string(),
+            fixture_digest: Some("sha256:fix1".to_string()),
+            negotiated_resources: vec![],
+            primary_session_id: "sess-1".to_string(),
+            observer_session_id: "sess-2".to_string(),
+            total_steps: 1,
+            passed_steps: 1,
+            distinct_capabilities: vec!["task.create".to_string()],
+            distinct_operations: vec!["create".to_string()],
+            distinct_variants: vec!["normal".to_string()],
+            reused_job_ids_detected: vec![],
+            observations: vec![sample_obs(
+                "s1",
+                "normal",
+                Some("job-1"),
+                None,
+                Some("idem-1"),
+                "sha256:p1",
+                Some("state://tasks/1"),
+            )],
+            auth: None,
+        }
+    }
+
+    #[test]
+    fn f1_manifest_verification_valid_and_fully_bound() {
+        let manifest = sample_manifest();
+        let ev = sample_evidence();
+        assert!(ev.is_fully_bound());
+        let errs = verify_scenario_evidence_against_manifest(&ev, &manifest, Some(&["s1".into()]));
+        assert!(errs.is_empty(), "unexpected errors: {errs:?}");
+    }
+
+    #[test]
+    fn f1_manifest_verification_catches_bindings_and_exploratory() {
+        let manifest = sample_manifest();
+        let mut ev = sample_evidence();
+        ev.exploratory = true;
+        ev.candidate_commit_sha = Some("stale".to_string());
+        ev.executable_sha256 = None;
+        ev.assessment_run_id = "other-run".to_string();
+        ev.rubric_digest = "sha256:wrong".to_string();
+        ev.scenario_suite_sha256 = "sha256:wrong".to_string();
+        ev.fixture_digest = Some("sha256:wrong".to_string());
+        ev.observer_session_id = ev.primary_session_id.clone();
+
+        assert!(!ev.is_fully_bound());
+        let errs = verify_scenario_evidence_against_manifest(
+            &ev,
+            &manifest,
+            Some(&["s1".into(), "s2".into()]),
+        );
+        assert!(errs.iter().any(|e| e.contains("exploratory")));
+        assert!(errs.iter().any(|e| e.contains("candidate_commit_sha")));
+        assert!(errs.iter().any(|e| e.contains("executable_sha256")));
+        assert!(errs.iter().any(|e| e.contains("assessment_run_id")));
+        assert!(errs.iter().any(|e| e.contains("rubric_digest")));
+        assert!(errs.iter().any(|e| e.contains("scenario_suite_sha256")));
+        assert!(errs.iter().any(|e| e.contains("fixture_digest")));
+        assert!(errs.iter().any(|e| e.contains("observer session")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("missing expected step 's2'"))
+        );
+    }
+
+    #[test]
+    fn f1_manifest_verification_catches_missing_commit_and_resource_mismatch() {
+        let mut manifest = sample_manifest();
+        manifest.negotiated_resources = vec![SessionResource {
+            kind: "workspace".to_string(),
+            id: "ws-a".to_string(),
+        }];
+        let mut ev = sample_evidence();
+        ev.candidate_commit_sha = None;
+        assert!(!ev.is_fully_bound());
+        let errs = verify_scenario_evidence_against_manifest(&ev, &manifest, None);
+        assert!(errs.iter().any(|e| e.contains("candidate_commit_sha")));
+        assert!(errs.iter().any(|e| e.contains("negotiated_resources")));
+    }
+
+    #[test]
+    fn f2_recompute_duplicate_job_ids_allows_valid_replay_and_rejects_forged() {
+        let orig = sample_obs(
+            "s1",
+            "normal",
+            Some("job-1"),
+            None,
+            Some("idem-abc"),
+            "sha256:p1",
+            Some("state://tasks/1"),
+        );
+        let valid_replay = sample_obs(
+            "s2",
+            "idempotency_replay",
+            Some("job-1"),
+            Some("s1"),
+            Some("idem-abc"),
+            "sha256:p1",
+            Some("state://tasks/1"),
+        );
+        assert!(recompute_duplicate_job_ids(&[orig.clone(), valid_replay]).is_empty());
+
+        // Forged replay: missing replay_of_step_id
+        let forged_no_ref = sample_obs(
+            "s2",
+            "idempotency_replay",
+            Some("job-1"),
+            None,
+            Some("idem-abc"),
+            "sha256:p1",
+            Some("state://tasks/1"),
+        );
+        assert_eq!(
+            recompute_duplicate_job_ids(&[orig.clone(), forged_no_ref]),
+            vec!["job-1"]
+        );
+
+        // Forged replay: wrong idempotency key
+        let forged_key = sample_obs(
+            "s2",
+            "idempotency_replay",
+            Some("job-1"),
+            Some("s1"),
+            Some("idem-other"),
+            "sha256:p1",
+            Some("state://tasks/1"),
+        );
+        assert_eq!(
+            recompute_duplicate_job_ids(&[orig.clone(), forged_key]),
+            vec!["job-1"]
+        );
+
+        // Forged replay: wrong params_sha256
+        let forged_params = sample_obs(
+            "s2",
+            "idempotency_replay",
+            Some("job-1"),
+            Some("s1"),
+            Some("idem-abc"),
+            "sha256:p2",
+            Some("state://tasks/1"),
+        );
+        assert_eq!(
+            recompute_duplicate_job_ids(&[orig.clone(), forged_params]),
+            vec!["job-1"]
+        );
+
+        // Forged replay: wrong target_uri
+        let forged_target = sample_obs(
+            "s2",
+            "idempotency_replay",
+            Some("job-1"),
+            Some("s1"),
+            Some("idem-abc"),
+            "sha256:p1",
+            Some("state://tasks/2"),
+        );
+        assert_eq!(
+            recompute_duplicate_job_ids(&[orig.clone(), forged_target]),
+            vec!["job-1"]
+        );
+
+        // Non-replay variant reusing job_id
+        let non_replay_dup = sample_obs(
+            "s2",
+            "normal",
+            Some("job-1"),
+            Some("s1"),
+            Some("idem-abc"),
+            "sha256:p1",
+            Some("state://tasks/1"),
+        );
+        assert_eq!(
+            recompute_duplicate_job_ids(&[orig, non_replay_dup]),
+            vec!["job-1"]
+        );
+    }
+
+    #[test]
+    fn f4_missing_baseline_and_missing_target_field_rejected() {
+        let before = BTreeMap::new();
+        let mut after = BTreeMap::new();
+        after.insert("state://x".to_string(), (2, json!({ "other": 1 })));
+
+        let not_eq = StatePredicate {
+            uri: "state://x".to_string(),
+            pointer: Some("/status".to_string()),
+            op: "not_equals".to_string(),
+            expected: json!("open"),
+        };
+        assert!(evaluate_predicate(&not_eq, &before, &after, true).is_err());
+
+        let changed = StatePredicate {
+            uri: "state://x".to_string(),
+            pointer: Some("/status".to_string()),
+            op: "changed_from_before".to_string(),
+            expected: Value::Null,
+        };
+        assert!(evaluate_predicate(&changed, &before, &after, true).is_err());
+
+        let rev_gt = StatePredicate {
+            uri: "state://x".to_string(),
+            pointer: None,
+            op: "revision_gt".to_string(),
+            expected: Value::Null,
+        };
+        assert!(evaluate_predicate(&rev_gt, &before, &after, true).is_err());
+
+        // Even with baseline present, missing target field in after MUST NOT satisfy not_equals
+        let mut before_present = BTreeMap::new();
+        before_present.insert("state://x".to_string(), (1, json!({ "status": "open" })));
+        assert!(evaluate_predicate(&not_eq, &before_present, &after, true).is_err());
+    }
+
+    #[test]
+    fn f4_unchanged_from_before_never_returns_changed() {
+        let mut before = BTreeMap::new();
+        before.insert("state://x".to_string(), (1, json!({ "status": "open" })));
+        let mut after = BTreeMap::new();
+        after.insert("state://x".to_string(), (2, json!({ "status": "open" })));
+
+        let unchanged = StatePredicate {
+            uri: "state://x".to_string(),
+            pointer: Some("/status".to_string()),
+            op: "unchanged_from_before".to_string(),
+            expected: Value::Null,
+        };
+        assert_eq!(
+            evaluate_predicate(&unchanged, &before, &after, true),
+            Ok(PredicateOutcome::Unchanged)
+        );
+    }
+
+    #[test]
+    fn f2_canonical_params_sha256_is_key_order_independent() {
+        let a = json!({ "b": 2, "a": { "y": 1, "x": 2 } });
+        let b = json!({ "a": { "x": 2, "y": 1 }, "b": 2 });
+        assert_eq!(canonical_params_sha256(&a), canonical_params_sha256(&b));
+    }
 }

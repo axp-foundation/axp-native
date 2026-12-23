@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axp.dev/schemas/v1.0/state.subscribe.request.json",
+  "title": "AXP v1.0 state.subscribe Request (POST body / GET query)",
+  "description": "The JSON body of POST state/subscribe. The query of GET state/subscribe carries the same names, and each value is the decimal text of the number. Credentials can also come in headers, so session_id, cap_token and ticket are optional.",
+  "type": "object",
+  "properties": {
+    "session_id": { "$ref": "common.json#/$defs/session_id" },
+    "cap_token": { "type": "string", "minLength": 1 },
+    "ticket": { "type": "string", "minLength": 1 },
+    "prefix": { "type": ["string", "null"] },
+    "from_seq": {
+      "oneOf": [
+        { "$ref": "common.json#/$defs/safe_u64" },
+        { "type": "null" }
+      ]
+    }
+  },
+  "patternProperties": {
+    "^x-": {}
+  },
+  "additionalProperties": false
+}

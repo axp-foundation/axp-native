@@ -1201,21 +1201,23 @@
       "applicability": "app_surfaces.media == true",
       "category": "black_box_cert",
       "component": "axp-assess",
-      "enforcement": "crates/axp-assess/src/probes.rs",
+      "enforcement": "crates/axp-assess/src/supervisor.rs:run_supervised_restart_probe + probes.rs:d7.crash_safe_artifact_refs",
       "evidence": "axp.artifact SHA-256 references remain immutable and byte-integrity verifiable across restarts.",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "supervisor::tests::h_pos_01_durable_candidate_restores_value_and_artifact",
+        "work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "supervisor::tests::h_neg_03_lost_artifact_rejected",
+        "supervisor::tests::h_neg_04_wrong_document_value_rejected",
+        "work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.crash_safe_artifact_refs even when self-audit claims pass",
-      "verification_level": "V2",
-      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
-      "upstream_dependency": "External process supervisor required for live crash-restart verification"
+      "status": "implemented",
+      "remaining_work": "",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "supervisor::tests::h_neg_03_lost_artifact_rejected + h_neg_04_wrong_document_value_rejected + work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08",
+      "upstream_dependency": null
     },
     {
       "id": "d7.reversible_mutations",
@@ -1267,21 +1269,26 @@
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
-      "enforcement": "crates/axp-assess/src/probes.rs",
+      "enforcement": "crates/axp-assess/src/supervisor.rs:run_supervised_restart_probe + probes.rs:d7.durable_session_persistence",
       "evidence": "When declared, lifecycle.durable and reattachable sessions persist receipts, job history, and staged mutations across restarts.",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "supervisor::tests::h_pos_01_durable_candidate_restores_value_and_artifact",
+        "work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "supervisor::tests::h_neg_01_unchanged_default_state_rejected",
+        "supervisor::tests::h_neg_02_lost_mutation_on_restart_rejected",
+        "supervisor::tests::h_neg_05_stale_revision_rejected",
+        "supervisor::tests::h_neg_06_occupied_endpoint_rejected_before_launch",
+        "supervisor::tests::h_neg_07_expired_permissions_restored_rejected",
+        "work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.durable_session_persistence even when self-audit claims pass",
-      "verification_level": "V2",
-      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
-      "upstream_dependency": "External process supervisor required for live crash-restart verification"
+      "status": "implemented",
+      "remaining_work": "",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "supervisor::tests::h_neg_01_unchanged_default_state_rejected + h_neg_02_lost_mutation_on_restart_rejected + h_neg_05_stale_revision_rejected + h_neg_06_occupied_endpoint_rejected_before_launch + h_neg_07_expired_permissions_restored_rejected + work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08 (lying self-audit durable_restart_verified=true overridden by RecoveryEvidence)",
+      "upstream_dependency": null
     },
     {
       "id": "d7.rollback_and_restart_audit",
@@ -1289,21 +1296,22 @@
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
-      "enforcement": "crates/axp-assess/src/probes.rs",
+      "enforcement": "crates/axp-assess/src/supervisor.rs:run_supervised_restart_probe + probes.rs:d7.rollback_and_restart_audit",
       "evidence": "Blind agent triggers faults, restarts, and verifies recovery (undo_token rollback when mutations is true; session and job restart parity when read-only).",
       "positive_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative"
+        "supervisor::tests::h_pos_01_durable_candidate_restores_value_and_artifact",
+        "work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08"
       ],
       "negative_tests": [
-        "rubric_regressions::regress_d6_d7_d8_all_checks_paired_positive_and_negative",
-        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+        "supervisor::tests::h_neg_02_lost_mutation_on_restart_rejected",
+        "work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08"
       ],
       "ci_job": "rust",
-      "status": "partial",
-      "remaining_work": "Currently V2 (evidence-processing test only); requires independent live behavioural probe (V3) that detects defective d7.rollback_and_restart_audit even when self-audit claims pass",
-      "verification_level": "V2",
-      "behavioural_defect_fixture": "N/A (V2 evidence-processing: consumes self-audit/external runner result)",
-      "upstream_dependency": "External process supervisor required for live crash-restart verification"
+      "status": "implemented",
+      "remaining_work": "",
+      "verification_level": "V3",
+      "behavioural_defect_fixture": "work_order_tests::test_section_h_recovery_evidence_d7_integration_and_h_neg_08 (failed RecoveryEvidence with lying self_audit durable_restart_verified=true fails d7.rollback_and_restart_audit)",
+      "upstream_dependency": null
     },
     {
       "id": "d8.standard_presence_uri",

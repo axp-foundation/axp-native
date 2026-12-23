@@ -1,0 +1,263 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axp.dev/schemas/v1.0/fixture-plan.schema.json",
+  "title": "AXP Native Behavioural Fixture Plan",
+  "description": "Assessor-owned fixture plan authorizing isolated, disposable behavioural probes under Section A2 of the AXP Native assessment specification.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "isolated_resource_scope": {
+      "type": "string"
+    },
+    "allowed_grants": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "authorized_probe_caps": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "long_running": {
+      "anyOf": [
+        { "$ref": "#/$defs/longRunningFixture" },
+        { "type": "null" }
+      ]
+    },
+    "approval": {
+      "anyOf": [
+        { "$ref": "#/$defs/approvalFixture" },
+        { "type": "null" }
+      ]
+    },
+    "sse_resume": {
+      "anyOf": [
+        { "$ref": "#/$defs/sseResumeFixture" },
+        { "type": "null" }
+      ]
+    },
+    "idempotency": {
+      "anyOf": [
+        { "$ref": "#/$defs/idempotencyFixture" },
+        { "type": "null" }
+      ]
+    },
+    "human_control": {
+      "anyOf": [
+        { "$ref": "#/$defs/humanControlFixture" },
+        { "type": "null" }
+      ]
+    },
+    "undo": {
+      "anyOf": [
+        { "$ref": "#/$defs/undoFixture" },
+        { "type": "null" }
+      ]
+    },
+    "revision_conflict": {
+      "anyOf": [
+        { "$ref": "#/$defs/revisionConflictFixture" },
+        { "type": "null" }
+      ]
+    },
+    "opaque_handle": {
+      "anyOf": [
+        { "$ref": "#/$defs/opaqueHandleFixture" },
+        { "type": "null" }
+      ]
+    }
+  },
+  "$defs": {
+    "deadlineMs": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 300000,
+      "default": 2000
+    },
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cleanupAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability"],
+      "properties": {
+        "capability": { "$ref": "#/$defs/nonEmptyString" },
+        "params": {}
+      }
+    },
+    "optionalCleanup": {
+      "anyOf": [
+        { "$ref": "#/$defs/cleanupAction" },
+        { "type": "null" }
+      ]
+    },
+    "longRunningFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability"],
+      "properties": {
+        "capability": { "$ref": "#/$defs/nonEmptyString" },
+        "params": {},
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" },
+        "cleanup": { "$ref": "#/$defs/optionalCleanup" }
+      }
+    },
+    "approvalFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "target_state_uri", "cleanup"],
+      "properties": {
+        "capability": { "$ref": "#/$defs/nonEmptyString" },
+        "params": {},
+        "target_state_uri": { "$ref": "#/$defs/nonEmptyString" },
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" },
+        "cleanup": { "$ref": "#/$defs/cleanupAction" }
+      }
+    },
+    "sseResumeFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "expected_events"],
+      "properties": {
+        "capability": { "$ref": "#/$defs/nonEmptyString" },
+        "params": {},
+        "expected_events": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              { "$ref": "#/$defs/nonEmptyString" },
+              { "type": "string" }
+            ],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": false
+          }
+        },
+        "disconnect_after": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" }
+      }
+    },
+    "idempotencyFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capability",
+        "conflict_params",
+        "observe_state_uri",
+        "effect_count_pointer",
+        "cleanup"
+      ],
+      "properties": {
+        "capability": { "$ref": "#/$defs/nonEmptyString" },
+        "params": {},
+        "conflict_params": {},
+        "observe_state_uri": { "$ref": "#/$defs/nonEmptyString" },
+        "effect_count_pointer": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^/"
+        },
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" },
+        "cleanup": { "$ref": "#/$defs/cleanupAction" }
+      }
+    },
+    "humanControlFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "target_state_uri", "cleanup"],
+      "properties": {
+        "capability": { "$ref": "#/$defs/nonEmptyString" },
+        "params": {},
+        "presence_uri": {
+          "type": "string",
+          "minLength": 1,
+          "default": "state://host/presence"
+        },
+        "target_state_uri": { "$ref": "#/$defs/nonEmptyString" },
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" },
+        "cleanup": { "$ref": "#/$defs/cleanupAction" }
+      }
+    },
+    "undoFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mutate_capability",
+        "undo_capability",
+        "target_state_uri",
+        "unaffected_state_uri",
+        "cleanup"
+      ],
+      "properties": {
+        "mutate_capability": { "$ref": "#/$defs/nonEmptyString" },
+        "mutate_params": {},
+        "undo_capability": { "$ref": "#/$defs/nonEmptyString" },
+        "undo_params": {},
+        "target_state_uri": { "$ref": "#/$defs/nonEmptyString" },
+        "unaffected_state_uri": { "$ref": "#/$defs/nonEmptyString" },
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" },
+        "cleanup": { "$ref": "#/$defs/cleanupAction" }
+      }
+    },
+    "revisionConflictFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "target_state_uri", "cleanup"],
+      "properties": {
+        "capability": { "$ref": "#/$defs/nonEmptyString" },
+        "params": {},
+        "target_state_uri": { "$ref": "#/$defs/nonEmptyString" },
+        "revision_param_name": {
+          "type": "string",
+          "minLength": 1,
+          "default": "expected_revision"
+        },
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" },
+        "cleanup": { "$ref": "#/$defs/cleanupAction" }
+      }
+    },
+    "opaqueHandleFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inspect_uri",
+        "act_capability",
+        "replace_view_capability",
+        "cleanup"
+      ],
+      "properties": {
+        "inspect_uri": { "$ref": "#/$defs/nonEmptyString" },
+        "act_capability": { "$ref": "#/$defs/nonEmptyString" },
+        "handle_param_name": {
+          "type": "string",
+          "minLength": 1,
+          "default": "handle"
+        },
+        "replace_view_capability": { "$ref": "#/$defs/nonEmptyString" },
+        "replace_view_params": {},
+        "deadline_ms": { "$ref": "#/$defs/deadlineMs" },
+        "cleanup": { "$ref": "#/$defs/cleanupAction" }
+      }
+    }
+  }
+}

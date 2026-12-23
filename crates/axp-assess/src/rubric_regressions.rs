@@ -170,9 +170,11 @@ fn regress_d2_all_checks_paired_positive_and_negative() {
         find_check_status(&rep, "D2", "d2.capability_annotations"),
         "pass"
     );
+    // Section A1: Without an explicit --fixture-plan, inventory-only discovery dispatches ZERO
+    // read_only/dry_run job.start calls and reports `unverified`.
     assert_eq!(
         find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D2", "d2.semantic_execution_coverage"),
@@ -223,8 +225,10 @@ fn regress_d2_all_checks_paired_positive_and_negative() {
 
 #[test]
 fn regress_d3_all_checks_paired_positive_and_negative() {
+    let sa_ok = write_temp_json("d3-sa-ok", &full_passing_self_audit());
     let clean = spawn_mock_axp_server(MockDefects::default());
-    let rep = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
+    let rep =
+        run_live_probes(&base_test_opts(clean.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
     assert_eq!(
         find_check_status(&rep, "D3", "d3.state_uri_addressing"),
         "pass"
@@ -237,7 +241,41 @@ fn regress_d3_all_checks_paired_positive_and_negative() {
         find_check_status(&rep, "D3", "d3.resumable_state_subscribe"),
         "pass"
     );
+    assert_eq!(
+        find_check_status(&rep, "D3", "d3.measured_ui_tree_projection"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D3", "d3.unified_state_coherence"),
+        "unverified"
+    );
     drop(clean);
+
+    // Negative: d3.measured_ui_tree_projection (zero-area UI tree)
+    let d_ui = spawn_mock_axp_server(MockDefects {
+        zero_area_ui_tree: true,
+        ..Default::default()
+    });
+    let r_ui =
+        run_live_probes(&base_test_opts(d_ui.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    assert_eq!(
+        find_check_status(&r_ui, "D3", "d3.measured_ui_tree_projection"),
+        "fail"
+    );
+    drop(d_ui);
+    let _ = fs::remove_file(sa_ok);
+
+    // Negative: d3.unified_state_coherence (same revision, divergent content across sessions)
+    let d_coh = spawn_mock_axp_server(MockDefects {
+        same_rev_divergent_content: true,
+        ..Default::default()
+    });
+    let r_coh = run_live_probes(&base_test_opts(d_coh.endpoint.clone(), None)).unwrap();
+    assert_eq!(
+        find_check_status(&r_coh, "D3", "d3.unified_state_coherence"),
+        "fail"
+    );
+    drop(d_coh);
 
     // Negative: d3.state_uri_addressing
     let d_list = spawn_mock_axp_server(MockDefects {
@@ -407,6 +445,14 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
 
     // Positive D6
     assert_eq!(
+        find_check_status(&rep, "D6", "d6.zero_external_harness"),
+        "pass"
+    );
+    assert_eq!(
+        find_check_status(&rep, "D6", "d6.artifact_offloaded_media"),
+        "pass"
+    );
+    assert_eq!(
         find_check_status(&rep, "D6", "d6.frame_locked_masked_capture"),
         "pass"
     );
@@ -429,13 +475,15 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
         find_check_status(&rep, "D7", "d7.atomic_writes_and_conflicts"),
         "unverified"
     );
+    // Mock server declares lifecycle.durable=false, so crash_safe_artifact_refs passes on digest;
+    // rollback_and_restart_audit remains `unverified` without --recovery-evidence.
     assert_eq!(
         find_check_status(&rep, "D7", "d7.crash_safe_artifact_refs"),
         "pass"
     );
     assert_eq!(
         find_check_status(&rep, "D7", "d7.rollback_and_restart_audit"),
-        "pass"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&rep, "D8", "d8.standard_presence_uri"),
@@ -478,7 +526,7 @@ fn regress_d6_d7_d8_all_checks_paired_positive_and_negative() {
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D7", "d7.rollback_and_restart_audit"),
-        "fail"
+        "unverified"
     );
     assert_eq!(
         find_check_status(&r_no_sa, "D8", "d8.co_driving_conflict_audit"),

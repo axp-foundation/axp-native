@@ -115,6 +115,7 @@ pub struct TestOptions {
     pub expected_run_id: Option<String>,
     pub trust_policy_path: Option<PathBuf>,
     pub fixture_plan_path: Option<PathBuf>,
+    pub recovery_evidence_path: Option<PathBuf>,
 }
 
 /// Optional 2-session Blind Agent + Independent Checker evidence file (`--self-audit`).
@@ -158,6 +159,8 @@ pub struct SelfAuditTrace {
     pub execution_traces: Option<Vec<Value>>,
     /// Legacy self-reported coherence trace (no longer earns independent HI-7 credit).
     pub coherence_trace: Option<Value>,
+    #[serde(default)]
+    pub scenario_results: Vec<crate::calibrate::ScenarioResultRecord>,
     pub verification_status: Option<String>,
     pub valid_until: Option<String>,
     pub provenance: Option<Value>,
@@ -331,8 +334,26 @@ impl AxpClient {
         }
         let (status, _, bytes) = self.request_raw("POST", "/", &hdrs, Some(&body))?;
         let text = String::from_utf8_lossy(&bytes);
-        let parsed: Value = serde_json::from_str(&text)
+        let mut parsed: Value = serde_json::from_str(&text)
             .unwrap_or_else(|_| json!({ "_raw": text.as_ref(), "_http_status": status }));
+        // Section B2: enforce exact JSON-RPC response ID (value + type), version, and result XOR error
+        // on valid JSON-RPC 2.0 requests so mismatched/swapped responses are never accepted as success.
+        if jsonrpc_version == "2.0" && status == 200 && parsed.is_object() {
+            let expected_id = json!(id);
+            let id_ok = parsed.get("id") == Some(&expected_id);
+            let ver_ok = parsed.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
+            let has_res = parsed.get("result").is_some();
+            let has_err = parsed.get("error").is_some();
+            if !id_ok || !ver_ok || (has_res == has_err) {
+                parsed = json!({
+                    "_protocol_error": format!(
+                        "invalid JSON-RPC 2.0 response envelope (id_ok={id_ok}, ver_ok={ver_ok}, has_result={has_res}, has_error={has_err})"
+                    ),
+                    "_raw": text.as_ref(),
+                    "_http_status": status,
+                });
+            }
+        }
         Ok((status, parsed))
     }
 
@@ -644,12 +665,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     if !primary_grants.contains(&"artifact.read(*)") {
         primary_grants.push("artifact.read(*)");
     }
-    let grant_sets: Vec<Vec<&str>> = vec![
-        primary_grants,
-        vec!["tool:*", "artifact.read(*)"],
-        vec!["artifact.read(*)"],
-        vec![],
-    ];
+    let grant_sets: Vec<Vec<&str>> = vec![primary_grants, vec!["artifact.read(*)"], vec![]];
 
     let mut open_result: Option<Value> = None;
     let mut chosen_tier: Option<String> = None;
@@ -1028,9 +1044,54 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut live_verified_caps: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::new();
 
-    if has_state && has_execution && !state_uris.is_empty() {
+    // Section A1: Centralized dispatch authorization.
+    // Inventory-only discovery (`loaded_fixture_plan.is_none()`) MUST NEVER dispatch application
+    // capability `job.start` calls (neither `read_only`, nor `dry_run`, nor `strict_schema`).
+    // Only capabilities explicitly authorized by an assessor-owned `--fixture-plan` may execute.
+    let authorized_plan_caps: std::collections::BTreeSet<String> = loaded_fixture_plan
+        .as_ref()
+        .map(|plan| {
+            let mut set = std::collections::BTreeSet::new();
+            for c in &plan.authorized_probe_caps {
+                set.insert(c.clone());
+            }
+            if let Some(ref f) = plan.long_running {
+                set.insert(f.capability.clone());
+            }
+            if let Some(ref f) = plan.sse_resume {
+                set.insert(f.capability.clone());
+            }
+            if let Some(ref f) = plan.idempotency {
+                set.insert(f.capability.clone());
+            }
+            if let Some(ref f) = plan.human_control {
+                set.insert(f.capability.clone());
+            }
+            if let Some(ref f) = plan.approval {
+                set.insert(f.capability.clone());
+            }
+            if let Some(ref f) = plan.revision_conflict {
+                set.insert(f.capability.clone());
+            }
+            if let Some(ref f) = plan.undo {
+                set.insert(f.mutate_capability.clone());
+                set.insert(f.undo_capability.clone());
+            }
+            if let Some(ref f) = plan.opaque_handle {
+                set.insert(f.act_capability.clone());
+                set.insert(f.replace_view_capability.clone());
+            }
+            set
+        })
+        .unwrap_or_default();
+    let dispatch_authorized = loaded_fixture_plan.is_some();
+
+    if dispatch_authorized && has_state && has_execution && !state_uris.is_empty() {
         let rev_sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
-        for cap in &read_only_probe_caps {
+        for cap in read_only_probe_caps
+            .iter()
+            .filter(|c| authorized_plan_caps.contains(c.as_str()))
+        {
             let before = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
             let outcome = run_capability_to_terminal(
                 &mut client,
@@ -1099,7 +1160,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             read_only_probe = ProbeOutcome::Pass;
         }
 
-        for cap in &dry_run_probe_caps {
+        for cap in dry_run_probe_caps
+            .iter()
+            .filter(|c| authorized_plan_caps.contains(c.as_str()))
+        {
             let before = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
             let outcome = run_capability_to_terminal(
                 &mut client,
@@ -1442,7 +1506,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     }
                     let _ = client.rpc_call(
                         "session.close",
-                        json!({}),
+                        json!({ "session_id": ng_sid, "cap_token": ng_tok }),
                         Some(ng_tok),
                         Some(ng_sid),
                         "2.0",
@@ -1455,7 +1519,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     // 6. Security Validation Probes
     let (bad_ver_st, bad_ver_body) = client.rpc_call(
         "axp.index",
-        json!({}),
+        json!({ "session_id": session_id, "cap_token": cap_token }),
         Some(&cap_token),
         Some(&session_id),
         "1.0",
@@ -1466,8 +1530,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     } else {
         ProbeOutcome::Unverified
     };
-    if has_execution
+    if dispatch_authorized
+        && has_execution
         && let Some(ref probe_cap) = strict_schema_probe_cap
+        && authorized_plan_caps.contains(probe_cap.as_str())
         && let Ok((_, strict_body)) = client.rpc_call(
             "job.start",
             json!({
@@ -1506,7 +1572,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
 
     let (bad_tok_st, bad_tok_body) = client.rpc_call(
         "axp.index",
-        json!({}),
+        json!({ "session_id": session_id, "cap_token": "invalid-cap-token-0000" }),
         Some("invalid-cap-token-0000"),
         Some(&session_id),
         "2.0",
@@ -1516,7 +1582,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
 
     let _ = client.rpc_call(
         "session.close",
-        json!({}),
+        json!({ "session_id": session_id, "cap_token": cap_token }),
         Some(&cap_token),
         Some(&session_id),
         "2.0",
@@ -1608,35 +1674,42 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             binding_errors
                 .push("observer_session_id must be distinct from primary_session_id".to_string());
         }
-        // Section F.2: independently recompute duplicate job IDs from observations
-        // (distinguishing intentional `idempotency_replay` from reuse across unrelated steps).
-        let mut recomputed_seen = std::collections::BTreeSet::new();
-        for obs in &sc_ev.observations {
-            if let Some(ref jid) = obs.job_id
-                && obs.variant != "idempotency_replay"
-                && !recomputed_seen.insert(jid.clone())
-            {
-                binding_errors.push(format!(
-                    "recomputed duplicate job_id '{jid}' across unrelated step '{}'",
-                    obs.step_id
-                ));
+        // Section F1 & F2: verify ScenarioEvidence against assessor-controlled AssessmentManifest
+        // and recompute duplicate job IDs strictly (never trusting variant == "idempotency_replay" alone).
+        let manifest = crate::scenarios::AssessmentManifest {
+            schema_version: "1.0".to_string(),
+            candidate_app: opts.app.clone(),
+            candidate_commit_sha: opts.commit_sha.clone(),
+            executable_sha256: opts.expected_executable_sha256.clone(),
+            assessment_run_id: opts
+                .expected_run_id
+                .clone()
+                .unwrap_or_else(|| sc_ev.assessment_run_id.clone()),
+            protocol_version: "1.0.0".to_string(),
+            negotiated_profiles: vec![
+                "axp.core".to_string(),
+                "axp.execution".to_string(),
+                "axp.state".to_string(),
+                "axp.artifact".to_string(),
+            ],
+            standard_version: "1.0.0".to_string(),
+            rubric_digest: expected_rubric.clone(),
+            negotiated_resources: chosen_resources.clone(),
+            grants: opts.grants.clone(),
+            fixture_plan_digest: None,
+            scenario_suite_sha256: opts
+                .expected_scenario_suite_sha256
+                .clone()
+                .unwrap_or_else(|| sc_ev.scenario_suite_sha256.clone()),
+            fixture_digest: opts.expected_fixture_digest.clone(),
+            exploratory: false,
+        };
+        for err in
+            crate::scenarios::verify_scenario_evidence_against_manifest(&sc_ev, &manifest, None)
+        {
+            if !binding_errors.contains(&err) {
+                binding_errors.push(err);
             }
-        }
-        if let Some(ref exp_exe) = opts.expected_executable_sha256
-            && sc_ev.executable_sha256.as_deref() != Some(exp_exe.as_str())
-        {
-            binding_errors.push(format!(
-                "executable_sha256={:?} != '{exp_exe}'",
-                sc_ev.executable_sha256
-            ));
-        }
-        if let Some(ref exp_fix) = opts.expected_fixture_digest
-            && sc_ev.fixture_digest.as_deref() != Some(exp_fix.as_str())
-        {
-            binding_errors.push(format!(
-                "fixture_digest={:?} != '{exp_fix}'",
-                sc_ev.fixture_digest
-            ));
         }
         let binding_ok = binding_errors.is_empty();
         let auth_ok = if let Some(ref pol) = loaded_policy {
@@ -2186,16 +2259,97 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             ),
         ),
     );
+    // Section H2: Consume independently established `RecoveryEvidence` (`--recovery-evidence`)
+    // instead of raw `self_audit.durable_restart_verified` booleans.
+    let (recovery_outcome, recovery_artifact_ok, recovery_detail) = if let Some(ref rec_path) =
+        opts.recovery_evidence_path
+    {
+        let raw = fs::read_to_string(rec_path)
+            .map_err(|e| format!("read recovery evidence '{}': {e}", rec_path.display()))?;
+        let rec: crate::supervisor::RecoveryEvidence = serde_json::from_str(&raw)
+            .map_err(|e| format!("parse recovery evidence '{}': {e}", rec_path.display()))?;
+        let mut rec_errs = Vec::new();
+        if rec.schema_version != "1.0" {
+            rec_errs.push(format!(
+                "unsupported schema_version '{}'",
+                rec.schema_version
+            ));
+        }
+        if rec.candidate_commit_sha.as_deref() != Some(opts.commit_sha.as_str()) {
+            rec_errs.push(format!(
+                "candidate_commit_sha={:?} != {}",
+                rec.candidate_commit_sha, opts.commit_sha
+            ));
+        }
+        if let Some(ref exp_run) = opts.expected_run_id
+            && rec.assessment_run_id.as_deref() != Some(exp_run.as_str())
+        {
+            rec_errs.push(format!(
+                "assessment_run_id={:?} != '{exp_run}'",
+                rec.assessment_run_id
+            ));
+        }
+        if let Some(ref pol) = loaded_policy {
+            let mut unsigned = rec.clone();
+            unsigned.auth = None;
+            let payload = serde_json::to_vec(&unsigned).unwrap_or_default();
+            match rec.auth.as_ref() {
+                Some(a) => {
+                    if let Err(e) = crate::trust::verify_evidence_auth(&payload, a, pol, now_unix) {
+                        rec_errs.push(format!("trust verification failed: {e}"));
+                    }
+                }
+                None => rec_errs.push("unsigned recovery evidence under trust policy".to_string()),
+            }
+        }
+        if !rec_errs.is_empty() {
+            (
+                ProbeOutcome::Fail,
+                false,
+                format!("recovery evidence rejected: {}", rec_errs.join("; ")),
+            )
+        } else if rec.passed
+            && rec.mutation_verified_before_restart
+            && (rec.state_persisted || rec.ephemeral_declared)
+            && rec.expired_permissions_not_restored
+        {
+            (
+                ProbeOutcome::Pass,
+                rec.artifact_persisted,
+                format!(
+                    "verified RecoveryEvidence (child1={:?} -> child2={:?}, state_persisted={}, artifact_persisted={})",
+                    rec.child1_pid, rec.child2_pid, rec.state_persisted, rec.artifact_persisted
+                ),
+            )
+        } else {
+            (
+                ProbeOutcome::Fail,
+                rec.artifact_persisted,
+                format!(
+                    "recovery probe failed: {}",
+                    rec.failure_reason.as_deref().unwrap_or(&rec.detail)
+                ),
+            )
+        }
+    } else {
+        (
+            ProbeOutcome::Unverified,
+            false,
+            "no --recovery-evidence supplied (self_audit durable_restart_verified cannot upgrade D7)"
+                .to_string(),
+        )
+    };
+
     check_outcomes.insert(
         "d7.durable_session_persistence",
         (
-            if lifecycle_durable && durable_restart_verified {
-                "pass"
-            } else {
+            if !lifecycle_durable {
                 "fail"
+            } else {
+                crate::fixture_plan::resolve_behavioural_outcome(recovery_outcome)
             },
             format!(
-                "lifecycle.durable={lifecycle_durable}, restart_verified={durable_restart_verified}"
+                "lifecycle.durable={lifecycle_durable}, {recovery_detail}; self_audit_v2={durable_restart_verified}"
             ),
         ),
     );
@@ -2212,25 +2366,40 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d7.crash_safe_artifact_refs",
         (
-            if has_artifact && digest_verified && (!lifecycle_durable || durable_restart_verified) {
+            if !has_artifact || !digest_verified {
+                "fail"
+            } else if !lifecycle_durable
+                || (recovery_outcome == ProbeOutcome::Pass && recovery_artifact_ok)
+            {
                 "pass"
+            } else if recovery_outcome == ProbeOutcome::Unverified {
+                "unverified"
             } else {
                 "fail"
             },
             format!(
-                "digest_verified={digest_verified}, restart_verified={durable_restart_verified}"
+                "digest_verified={digest_verified}, recovery_artifact_ok={recovery_artifact_ok}, {recovery_detail}; self_audit_v2={durable_restart_verified}"
             ),
         ),
     );
     check_outcomes.insert(
         "d7.rollback_and_restart_audit",
         (
-            if durable_restart_verified && (!has_mutations || undo_verified) {
+            if recovery_outcome == ProbeOutcome::Pass
+                && (!has_mutations || behav.undo == ProbeOutcome::Pass)
+            {
                 "pass"
-            } else {
+            } else if recovery_outcome == ProbeOutcome::Fail
+                || (has_mutations && behav.undo == ProbeOutcome::Fail)
+            {
                 "fail"
+            } else {
+                "unverified"
             },
-            format!("restart_verified={durable_restart_verified}, undo_verified={undo_verified}"),
+            format!(
+                "{recovery_detail}, undo={:?}; self_audit_v2=(restart={durable_restart_verified}, undo={undo_verified})",
+                behav.undo
+            ),
         ),
     );
 
@@ -2656,6 +2825,9 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
         if let Some(v) = sa.time_budget_s {
             friction_obj["time_budget_s"] = json!(v);
+        }
+        if !sa.scenario_results.is_empty() {
+            friction_obj["scenario_results"] = json!(sa.scenario_results);
         }
     }
 
@@ -4465,6 +4637,7 @@ pub(crate) mod tests {
             expected_run_id: None,
             trust_policy_path: None,
             fixture_plan_path: None,
+            recovery_evidence_path: None,
         }
     }
 
@@ -4781,8 +4954,21 @@ pub(crate) mod tests {
         let sc_path =
             std::env::temp_dir().join(format!("axp-clean-scenarios-{}.json", std::process::id()));
         fs::write(&sc_path, serde_json::to_string(&sc_ev).unwrap()).unwrap();
+        let fp_path =
+            std::env::temp_dir().join(format!("axp-clean-fp-{}.json", std::process::id()));
+        fs::write(
+            &fp_path,
+            serde_json::to_string(&json!({
+                "schema_version": "1.0",
+                "isolated_resource_scope": "workspace:default",
+                "authorized_probe_caps": ["demo.ui.inspect", "demo.doc.edit"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let mut clean_opts = base_test_opts(clean.endpoint.clone(), Some(sa_path.clone()));
         clean_opts.scenario_evidence_path = Some(sc_path.clone());
+        clean_opts.fixture_plan_path = Some(fp_path.clone());
         let rep = run_live_probes(&clean_opts).unwrap();
         let _ = fs::remove_file(&sc_path);
         assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
@@ -4821,45 +5007,39 @@ pub(crate) mod tests {
         );
         drop(no_job_start);
 
-        // 2. Mutating read_only capability MUST fail d2.no_noop_stubs.
+        // 2. Mutating read_only capability MUST fail d2.no_noop_stubs (under authorized fixture plan).
         let mut_ro = spawn_mock_axp_server(MockDefects {
             read_only_mutates_state: true,
             ..Default::default()
         });
-        let rep = run_live_probes(&base_test_opts(
-            mut_ro.endpoint.clone(),
-            Some(sa_path.clone()),
-        ))
-        .unwrap();
+        let mut ro_opts = base_test_opts(mut_ro.endpoint.clone(), Some(sa_path.clone()));
+        ro_opts.fixture_plan_path = Some(fp_path.clone());
+        let rep = run_live_probes(&ro_opts).unwrap();
         assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "fail");
         drop(mut_ro);
 
-        // 3. Mutating dry_run capability MUST fail d2.mutation_safety_contracts.
+        // 3. Mutating dry_run capability MUST fail d2.mutation_safety_contracts (under authorized fixture plan).
         let mut_dry = spawn_mock_axp_server(MockDefects {
             dry_run_mutates_state: true,
             ..Default::default()
         });
-        let rep = run_live_probes(&base_test_opts(
-            mut_dry.endpoint.clone(),
-            Some(sa_path.clone()),
-        ))
-        .unwrap();
+        let mut dry_opts = base_test_opts(mut_dry.endpoint.clone(), Some(sa_path.clone()));
+        dry_opts.fixture_plan_path = Some(fp_path.clone());
+        let rep = run_live_probes(&dry_opts).unwrap();
         assert_eq!(
             find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
             "fail"
         );
         drop(mut_dry);
 
-        // 4. Permissive schema accepting unknown field MUST fail d9.strict_request_validation.
+        // 4. Permissive schema accepting unknown field MUST fail d9.strict_request_validation (under authorized fixture plan).
         let permissive = spawn_mock_axp_server(MockDefects {
             accept_unknown_params: true,
             ..Default::default()
         });
-        let rep = run_live_probes(&base_test_opts(
-            permissive.endpoint.clone(),
-            Some(sa_path.clone()),
-        ))
-        .unwrap();
+        let mut perm_opts = base_test_opts(permissive.endpoint.clone(), Some(sa_path.clone()));
+        perm_opts.fixture_plan_path = Some(fp_path.clone());
+        let rep = run_live_probes(&perm_opts).unwrap();
         assert_eq!(
             find_check_status(&rep, "D9", "d9.strict_request_validation"),
             "fail"
@@ -4871,11 +5051,9 @@ pub(crate) mod tests {
             return_1x1_png_artifact: true,
             ..Default::default()
         });
-        let rep = run_live_probes(&base_test_opts(
-            stub_png.endpoint.clone(),
-            Some(sa_path.clone()),
-        ))
-        .unwrap();
+        let mut png_opts = base_test_opts(stub_png.endpoint.clone(), Some(sa_path.clone()));
+        png_opts.fixture_plan_path = Some(fp_path.clone());
+        let rep = run_live_probes(&png_opts).unwrap();
         assert!(
             rep["tickets"]
                 .as_array()
@@ -4978,8 +5156,10 @@ pub(crate) mod tests {
         fs::write(&async_sc_path, serde_json::to_string(&async_ev).unwrap()).unwrap();
         let mut async_opts = base_test_opts(async_ok.endpoint.clone(), Some(sa_path.clone()));
         async_opts.scenario_evidence_path = Some(async_sc_path.clone());
+        async_opts.fixture_plan_path = Some(fp_path.clone());
         let rep = run_live_probes(&async_opts).unwrap();
         let _ = fs::remove_file(&async_sc_path);
+        let _ = fs::remove_file(&fp_path);
         assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
         drop(async_ok);
 

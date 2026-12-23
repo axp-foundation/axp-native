@@ -1,0 +1,4 @@
+protocol_version=1.0.0
+source_repo=ml-rust/axp
+source_commit=305a92aad42490790879c9c8c33784554941ffe4
+source_path=schemas/v1.0/

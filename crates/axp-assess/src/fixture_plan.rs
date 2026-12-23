@@ -14,9 +14,10 @@
 //! - Applicant `--self-audit` booleans NEVER upgrade `Unverified` or `Fail` to `"pass"`.
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ pub fn resolve_behavioural_outcome(probe: ProbeOutcome) -> &'static str {
 
 /// Optional cleanup operation executed unconditionally (even on timeout or error).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CleanupAction {
     pub capability: String,
     #[serde(default)]
@@ -46,6 +48,7 @@ pub struct CleanupAction {
 /// Authorized disposable fixture for D5 nonblocking control calls (`job.status`, `job.cancel`)
 /// and SSE resumable attach (`job.attach_ticket` + `/job/attach`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LongRunningFixture {
     pub capability: String,
     #[serde(default)]
@@ -58,6 +61,7 @@ pub struct LongRunningFixture {
 
 /// Authorized disposable fixture for D5 `job.respond` (with real `approval_id`) and D8 approval staging.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApprovalFixture {
     pub capability: String,
     #[serde(default)]
@@ -71,6 +75,7 @@ pub struct ApprovalFixture {
 
 /// Authorized disposable fixture for D5 SSE stream resume (`Last-Event-ID` vs `from_offset` precedence).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SseResumeFixture {
     pub capability: String,
     #[serde(default)]
@@ -85,6 +90,7 @@ pub struct SseResumeFixture {
 
 /// Authorized disposable fixture for D5 run-scoped idempotency (sequential + concurrent + payload conflict).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IdempotencyFixture {
     pub capability: String,
     #[serde(default)]
@@ -102,6 +108,7 @@ pub struct IdempotencyFixture {
 
 /// Authorized disposable fixture for D8 human-priority handoff (baseline vs human contention).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HumanControlFixture {
     pub capability: String,
     #[serde(default)]
@@ -117,6 +124,7 @@ pub struct HumanControlFixture {
 
 /// Authorized disposable fixture for D7 undo (`A -> B != A -> A` semantic restoration + unaffected control).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UndoFixture {
     pub mutate_capability: String,
     #[serde(default)]
@@ -134,6 +142,7 @@ pub struct UndoFixture {
 
 /// Authorized disposable fixture for D7 optimistic-concurrency conflict (`expected_revision`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RevisionConflictFixture {
     pub capability: String,
     #[serde(default)]
@@ -149,6 +158,7 @@ pub struct RevisionConflictFixture {
 
 /// Authorized disposable fixture for D8 opaque element handles (resolve -> use -> replace view -> stale handle rejected).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpaqueHandleFixture {
     pub inspect_uri: String,
     pub act_capability: String,
@@ -165,6 +175,7 @@ pub struct OpaqueHandleFixture {
 
 /// Assessor-owned fixture plan authorizing specific disposable behavioural probes (Section A).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BehaviouralFixturePlan {
     #[serde(default = "default_schema_version")]
     pub schema_version: String,
@@ -172,6 +183,9 @@ pub struct BehaviouralFixturePlan {
     pub isolated_resource_scope: String,
     #[serde(default)]
     pub allowed_grants: Vec<String>,
+    /// Explicit read-only/dry-run/strict-schema probe capabilities authorized in this disposable scope (Section A1).
+    #[serde(default)]
+    pub authorized_probe_caps: Vec<String>,
     #[serde(default)]
     pub long_running: Option<LongRunningFixture>,
     #[serde(default)]
@@ -209,6 +223,39 @@ fn default_handle_param() -> String {
     "handle".to_string()
 }
 
+const MIN_DEADLINE_MS: u64 = 100;
+const MAX_DEADLINE_MS: u64 = 300_000;
+
+fn check_non_empty(label: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("fixture plan: '{label}' must be non-empty"));
+    }
+    Ok(())
+}
+
+fn check_deadline_ms(label: &str, ms: u64) -> Result<(), String> {
+    if !(MIN_DEADLINE_MS..=MAX_DEADLINE_MS).contains(&ms) {
+        return Err(format!(
+            "fixture plan: '{label}.deadline_ms' ({ms}) out of range {MIN_DEADLINE_MS}..={MAX_DEADLINE_MS}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_cleanup(
+    label: &str,
+    cleanup: Option<&CleanupAction>,
+    required: bool,
+) -> Result<(), String> {
+    match cleanup {
+        Some(c) => check_non_empty(&format!("{label}.cleanup.capability"), &c.capability),
+        None if required => Err(format!(
+            "fixture plan: mutating fixture '{label}' requires an explicit cleanup action"
+        )),
+        None => Ok(()),
+    }
+}
+
 impl BehaviouralFixturePlan {
     /// Fail-closed loader for `--fixture-plan <path>`.
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -216,14 +263,146 @@ impl BehaviouralFixturePlan {
             .map_err(|e| format!("read fixture plan '{}': {e}", path.display()))?;
         let plan: Self = serde_json::from_str(&raw)
             .map_err(|e| format!("parse fixture plan '{}': {e}", path.display()))?;
-        if plan.schema_version != "1.0" {
+        plan.validate()
+            .map_err(|e| format!("fixture plan '{}': {e}", path.display()))?;
+        Ok(plan)
+    }
+
+    /// Strict semantic validation for Section A2.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != "1.0" {
             return Err(format!(
-                "fixture plan '{}': unsupported schema_version '{}' (expected '1.0')",
-                path.display(),
-                plan.schema_version
+                "unsupported schema_version '{}' (expected '1.0')",
+                self.schema_version
             ));
         }
-        Ok(plan)
+
+        let mut seen_grants = BTreeSet::new();
+        for g in &self.allowed_grants {
+            check_non_empty("allowed_grants[]", g)?;
+            if !seen_grants.insert(g.as_str()) {
+                return Err(format!("duplicate grant '{g}' in allowed_grants"));
+            }
+        }
+
+        let has_any_fixture = self.long_running.is_some()
+            || self.approval.is_some()
+            || self.sse_resume.is_some()
+            || self.idempotency.is_some()
+            || self.human_control.is_some()
+            || self.undo.is_some()
+            || self.revision_conflict.is_some()
+            || self.opaque_handle.is_some();
+
+        if has_any_fixture {
+            check_non_empty("isolated_resource_scope", &self.isolated_resource_scope)?;
+        }
+
+        if let Some(lr) = &self.long_running {
+            check_non_empty("long_running.capability", &lr.capability)?;
+            check_deadline_ms("long_running", lr.deadline_ms)?;
+            check_cleanup("long_running", lr.cleanup.as_ref(), false)?;
+        }
+
+        if let Some(ap) = &self.approval {
+            check_non_empty("approval.capability", &ap.capability)?;
+            check_non_empty("approval.target_state_uri", &ap.target_state_uri)?;
+            check_deadline_ms("approval", ap.deadline_ms)?;
+            check_cleanup("approval", ap.cleanup.as_ref(), true)?;
+        }
+
+        if let Some(sse) = &self.sse_resume {
+            check_non_empty("sse_resume.capability", &sse.capability)?;
+            check_deadline_ms("sse_resume", sse.deadline_ms)?;
+            if sse.expected_events.len() < 2 {
+                return Err("sse_resume.expected_events must contain at least 2 events".into());
+            }
+            if sse.disconnect_after == 0 || sse.disconnect_after >= sse.expected_events.len() {
+                return Err(format!(
+                    "sse_resume.disconnect_after ({}) must be in 1..{}",
+                    sse.disconnect_after,
+                    sse.expected_events.len()
+                ));
+            }
+            let mut seen_event_ids = BTreeSet::new();
+            for (ev_id, _) in &sse.expected_events {
+                check_non_empty("sse_resume.expected_events[].id", ev_id)?;
+                if !seen_event_ids.insert(ev_id.as_str()) {
+                    return Err(format!(
+                        "duplicate event id '{ev_id}' in sse_resume.expected_events"
+                    ));
+                }
+            }
+        }
+
+        if let Some(idem) = &self.idempotency {
+            check_non_empty("idempotency.capability", &idem.capability)?;
+            check_non_empty("idempotency.observe_state_uri", &idem.observe_state_uri)?;
+            check_non_empty(
+                "idempotency.effect_count_pointer",
+                &idem.effect_count_pointer,
+            )?;
+            if !idem.effect_count_pointer.starts_with('/') {
+                return Err(format!(
+                    "idempotency.effect_count_pointer '{}' must be a valid JSON Pointer starting with '/'",
+                    idem.effect_count_pointer
+                ));
+            }
+            if idem.params == idem.conflict_params {
+                return Err(
+                    "idempotency.conflict_params must differ from idempotency.params".into(),
+                );
+            }
+            check_deadline_ms("idempotency", idem.deadline_ms)?;
+            check_cleanup("idempotency", idem.cleanup.as_ref(), true)?;
+        }
+
+        if let Some(hc) = &self.human_control {
+            check_non_empty("human_control.capability", &hc.capability)?;
+            check_non_empty("human_control.presence_uri", &hc.presence_uri)?;
+            check_non_empty("human_control.target_state_uri", &hc.target_state_uri)?;
+            check_deadline_ms("human_control", hc.deadline_ms)?;
+            check_cleanup("human_control", hc.cleanup.as_ref(), true)?;
+        }
+
+        if let Some(u) = &self.undo {
+            check_non_empty("undo.mutate_capability", &u.mutate_capability)?;
+            check_non_empty("undo.undo_capability", &u.undo_capability)?;
+            check_non_empty("undo.target_state_uri", &u.target_state_uri)?;
+            check_non_empty("undo.unaffected_state_uri", &u.unaffected_state_uri)?;
+            if u.target_state_uri == u.unaffected_state_uri {
+                return Err(
+                    "undo.unaffected_state_uri must differ from undo.target_state_uri".into(),
+                );
+            }
+            check_deadline_ms("undo", u.deadline_ms)?;
+            check_cleanup("undo", u.cleanup.as_ref(), true)?;
+        }
+
+        if let Some(rc) = &self.revision_conflict {
+            check_non_empty("revision_conflict.capability", &rc.capability)?;
+            check_non_empty("revision_conflict.target_state_uri", &rc.target_state_uri)?;
+            check_non_empty(
+                "revision_conflict.revision_param_name",
+                &rc.revision_param_name,
+            )?;
+            check_deadline_ms("revision_conflict", rc.deadline_ms)?;
+            check_cleanup("revision_conflict", rc.cleanup.as_ref(), true)?;
+        }
+
+        if let Some(oh) = &self.opaque_handle {
+            check_non_empty("opaque_handle.inspect_uri", &oh.inspect_uri)?;
+            check_non_empty("opaque_handle.act_capability", &oh.act_capability)?;
+            check_non_empty("opaque_handle.handle_param_name", &oh.handle_param_name)?;
+            check_non_empty(
+                "opaque_handle.replace_view_capability",
+                &oh.replace_view_capability,
+            )?;
+            check_deadline_ms("opaque_handle", oh.deadline_ms)?;
+            check_cleanup("opaque_handle", oh.cleanup.as_ref(), true)?;
+        }
+
+        Ok(())
     }
 }
 
@@ -346,6 +525,15 @@ pub fn validate_rpc_ok_result<'a>(
     Ok(res)
 }
 
+/// Diagnostics captured for every fixture cleanup action (Section A3).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CleanupDiagnostics {
+    pub attempted: bool,
+    pub succeeded: bool,
+    pub verified_restored: bool,
+    pub error: Option<String>,
+}
+
 /// Aggregated behavioural probe outcomes produced from an authorized [`BehaviouralFixturePlan`].
 #[derive(Debug, Clone)]
 pub struct BehaviouralProbeResults {
@@ -377,6 +565,7 @@ pub struct BehaviouralProbeResults {
     pub undo_detail: String,
 
     pub request_trace: Vec<String>,
+    pub cleanup_diagnostics: Vec<CleanupDiagnostics>,
 }
 
 impl BehaviouralProbeResults {
@@ -421,42 +610,180 @@ impl BehaviouralProbeResults {
             undo: mut_unv,
             undo_detail: "no authorized undo fixture supplied".into(),
             request_trace: Vec::new(),
+            cleanup_diagnostics: Vec::new(),
         }
     }
 }
 
+fn poll_job_terminal_status(
+    client: &mut AxpClient,
+    session_id: &str,
+    cap_token: &str,
+    job_id: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let (st, body) = client
+            .rpc_call(
+                "job.status",
+                json!({ "session_id": session_id, "cap_token": cap_token, "job_id": job_id }),
+                Some(cap_token),
+                Some(session_id),
+                "2.0",
+            )
+            .map_err(|e| format!("cleanup job.status transport error for {job_id}: {e}"))?;
+        let res = validate_rpc_ok_result(st, &body, Some(job_id))?;
+        let status = res
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        match status {
+            "running" | "pending" if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return Ok(other.to_string()),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_cleanup(
     client: &mut AxpClient,
     session_id: &str,
     cap_token: &str,
     cleanup: Option<&CleanupAction>,
+    baseline: Option<(&str, &Value)>,
+    mut observer: Option<(&mut AxpClient, &str, &str)>,
     trace: &mut Vec<String>,
-) {
-    if let Some(c) = cleanup {
-        trace.push(format!("cleanup:{}", c.capability));
-        let _ = client.rpc_call(
-            "job.start",
-            json!({
-                "session_id": session_id,
-                "cap_token": cap_token,
-                "kind": "capability",
-                "name": c.capability,
-                "params": c.params,
-                "wait_ms": 2000
-            }),
-            Some(cap_token),
-            Some(session_id),
-            "2.0",
-        );
+    diagnostics: &mut Vec<CleanupDiagnostics>,
+) -> CleanupDiagnostics {
+    let Some(c) = cleanup else {
+        return CleanupDiagnostics::default();
+    };
+    trace.push(format!("cleanup:{}", c.capability));
+    let mut diag = CleanupDiagnostics {
+        attempted: true,
+        succeeded: false,
+        verified_restored: false,
+        error: None,
+    };
+
+    let rpc_res = client.rpc_call(
+        "job.start",
+        json!({
+            "session_id": session_id,
+            "cap_token": cap_token,
+            "kind": "capability",
+            "name": c.capability,
+            "params": c.params,
+            "wait_ms": 2000
+        }),
+        Some(cap_token),
+        Some(session_id),
+        "2.0",
+    );
+
+    match rpc_res {
+        Ok((st, body)) => match validate_rpc_ok_result(st, &body, None) {
+            Ok(res) => {
+                let status = res
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let terminal = if matches!(status, "running" | "pending") {
+                    match res.get("job_id").and_then(Value::as_str) {
+                        Some(jid) => poll_job_terminal_status(
+                            client,
+                            session_id,
+                            cap_token,
+                            jid,
+                            Duration::from_millis(2000),
+                        ),
+                        None => Err(format!(
+                            "cleanup '{}' returned non-terminal status '{status}' without job_id",
+                            c.capability
+                        )),
+                    }
+                } else {
+                    Ok(status.to_string())
+                };
+                match terminal {
+                    Ok(term_status) if term_status == "exited" => {
+                        diag.succeeded = true;
+                    }
+                    Ok(term_status) => {
+                        diag.error = Some(format!(
+                            "cleanup '{}' ended with status '{term_status}' (expected 'exited')",
+                            c.capability
+                        ));
+                    }
+                    Err(e) => {
+                        diag.error = Some(e);
+                    }
+                }
+            }
+            Err(e) => {
+                diag.error = Some(format!("cleanup '{}' RPC error: {e}", c.capability));
+            }
+        },
+        Err(e) => {
+            diag.error = Some(format!("cleanup '{}' transport error: {e}", c.capability));
+        }
     }
+
+    if let Some((uri, expected_val)) = baseline {
+        let obs_snap = if let Some((obs_c, obs_sid, obs_tok)) = observer.as_mut() {
+            read_state_snapshots(obs_c, &[uri], obs_tok, obs_sid)
+        } else {
+            read_state_snapshots(client, &[uri], cap_token, session_id)
+        };
+        if let Some((_, observed_val)) = obs_snap.get(uri) {
+            if observed_val == expected_val {
+                diag.verified_restored = true;
+            } else {
+                let msg = format!(
+                    "cleanup '{}' did not restore baseline at '{uri}'",
+                    c.capability
+                );
+                diag.error = Some(match diag.error.take() {
+                    Some(prev) => format!("{prev}; {msg}"),
+                    None => msg,
+                });
+            }
+        } else {
+            let msg = format!(
+                "cleanup '{}' could not re-read baseline '{uri}'",
+                c.capability
+            );
+            diag.error = Some(match diag.error.take() {
+                Some(prev) => format!("{prev}; {msg}"),
+                None => msg,
+            });
+        }
+    }
+
+    diagnostics.push(diag.clone());
+    diag
 }
 
 /// Execute ONLY the behavioural probes explicitly authorized in `plan` (Sections A, B, C, D).
 /// Never dispatches unsolicited effectful calls based on capability names or discovery ordering.
+fn make_observer<'a>(
+    observer_client: &'a mut Option<&mut AxpClient>,
+    observer_sid: Option<&'a str>,
+    observer_tok: Option<&'a str>,
+) -> Option<(&'a mut AxpClient, &'a str, &'a str)> {
+    let obs_c = observer_client.as_deref_mut()?;
+    let sid = observer_sid?;
+    let tok = observer_tok?;
+    Some((obs_c, sid, tok))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_authorized_behavioural_probes(
     client: &mut AxpClient,
-    observer_client: Option<&mut AxpClient>,
+    mut observer_client: Option<&mut AxpClient>,
     endpoint: &str,
     session_id: &str,
     cap_token: &str,
@@ -653,23 +980,31 @@ pub fn run_authorized_behavioural_probes(
                     "long_running job did not remain active or approval job did not enter awaiting_approval with approval_id+summary".into();
             }
         }
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             lr.cleanup.as_ref(),
+            None,
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             ap.cleanup.as_ref(),
+            None,
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
     }
 
-    // --- C2. D5 Resumable SSE Attach (`job.attach_ticket` with `kind: "job"`, `Last-Event-ID` vs `from_offset`) ---
+    // --- C3. D5 Resumable SSE Attach (`job.attach_ticket` with `kind: "job"`, fresh ticket on resume, `Last-Event-ID` vs `from_offset`) ---
     if let Some(sse) = plan.sse_resume.as_ref()
         && discovered_caps.contains(&sse.capability)
     {
@@ -692,51 +1027,22 @@ pub fn run_authorized_behavioural_probes(
         ) && let Ok(sr) = validate_rpc_ok_result(st, &sb, None)
             && let Some(jid) = sr.get("job_id").and_then(Value::as_str)
         {
-            let ticket_req = json!({
-                "session_id": session_id,
-                "cap_token": cap_token,
-                "kind": "job",
-                "job_id": jid
-            });
-            let _ = validate_axp_1_0_request_params("job.attach_ticket", &ticket_req);
-            results
-                .request_trace
-                .push(format!("d5.sse:job.attach_ticket:{jid}"));
-            match client.rpc_call(
-                "job.attach_ticket",
-                ticket_req,
-                Some(cap_token),
-                Some(session_id),
-                "2.0",
+            match verify_sse_resume_contract(
+                client,
+                endpoint,
+                jid,
+                session_id,
+                cap_token,
+                sse,
+                &mut results.request_trace,
             ) {
-                Ok((tst, tb)) => match validate_rpc_ok_result(tst, &tb, None)
-                    .ok()
-                    .and_then(|r| r.get("ticket").and_then(Value::as_str))
-                {
-                    Some(ticket) if !ticket.is_empty() => {
-                        let res = verify_sse_resume_contract(
-                            endpoint, ticket, session_id, cap_token, sse,
-                        );
-                        match res {
-                            Ok(msg) => {
-                                results.sse_resume = ProbeOutcome::Pass;
-                                results.sse_resume_detail = msg;
-                            }
-                            Err(err) => {
-                                results.sse_resume = ProbeOutcome::Fail;
-                                results.sse_resume_detail = err;
-                            }
-                        }
-                    }
-                    _ => {
-                        results.sse_resume = ProbeOutcome::Fail;
-                        results.sse_resume_detail =
-                            format!("job.attach_ticket failed or omitted ticket: {tb}");
-                    }
-                },
-                Err(e) => {
+                Ok(msg) => {
+                    results.sse_resume = ProbeOutcome::Pass;
+                    results.sse_resume_detail = msg;
+                }
+                Err(err) => {
                     results.sse_resume = ProbeOutcome::Fail;
-                    results.sse_resume_detail = format!("job.attach_ticket transport error: {e}");
+                    results.sse_resume_detail = err;
                 }
             }
         } else {
@@ -745,139 +1051,32 @@ pub fn run_authorized_behavioural_probes(
         }
     }
 
-    // --- C3. D5 Run-Scoped Idempotency (real mutation, sequential + concurrent + payload conflict + effect count) ---
+    // --- C1 & C2. D5 Run-Scoped Idempotency (sequential + true barrier concurrent race + validated alternate conflict) ---
     if let Some(idem) = plan.idempotency.as_ref()
         && discovered_caps.contains(&idem.capability)
     {
-        let now_ns = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let run_key = format!("axp-idem-{}-{now_ns}", std::process::id());
-        results
-            .request_trace
-            .push(format!("d5.idem:{}:{run_key}", idem.capability));
-
-        let before_count = read_effect_counter(
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
+        let (outcome, detail) = run_idempotency_probe(
             client,
-            &idem.observe_state_uri,
-            &idem.effect_count_pointer,
-            cap_token,
+            obs,
+            endpoint,
             session_id,
-        );
-
-        let req_a = json!({
-            "session_id": session_id,
-            "cap_token": cap_token,
-            "kind": "capability",
-            "name": idem.capability,
-            "params": idem.params,
-            "idempotency_key": run_key,
-            "wait_ms": idem.deadline_ms
-        });
-        let r1 = client.rpc_call(
-            "job.start",
-            req_a.clone(),
-            Some(cap_token),
-            Some(session_id),
-            "2.0",
-        );
-        let r2 = client.rpc_call("job.start", req_a, Some(cap_token), Some(session_id), "2.0");
-
-        // Concurrent replay from a second client handle on the same endpoint
-        let ep_clone = endpoint.to_string();
-        let sid_clone = session_id.to_string();
-        let tok_clone = cap_token.to_string();
-        let cap_clone = idem.capability.clone();
-        let params_clone = idem.params.clone();
-        let key_clone = run_key.clone();
-        let deadline_ms = idem.deadline_ms;
-        let conc_handle = std::thread::spawn(move || {
-            let mut c2 = AxpClient::new(&ep_clone, Some(&tok_clone), 5).ok()?;
-            c2.rpc_call(
-                "job.start",
-                json!({
-                    "session_id": sid_clone,
-                    "cap_token": tok_clone,
-                    "kind": "capability",
-                    "name": cap_clone,
-                    "params": params_clone,
-                    "idempotency_key": key_clone,
-                    "wait_ms": deadline_ms
-                }),
-                Some(&tok_clone),
-                Some(&sid_clone),
-                "2.0",
-            )
-            .ok()
-        });
-        let r3 = conc_handle.join().ok().flatten();
-
-        // Payload conflict: SAME idempotency_key with DIFFERENT params MUST return conflict error & zero extra effect.
-        let r_conflict = client.rpc_call(
-            "job.start",
-            json!({
-                "session_id": session_id,
-                "cap_token": cap_token,
-                "kind": "capability",
-                "name": idem.capability,
-                "params": idem.conflict_params,
-                "idempotency_key": run_key,
-                "wait_ms": idem.deadline_ms
-            }),
-            Some(cap_token),
-            Some(session_id),
-            "2.0",
-        );
-
-        let after_count = read_effect_counter(
-            client,
-            &idem.observe_state_uri,
-            &idem.effect_count_pointer,
             cap_token,
-            session_id,
+            idem,
+            &mut results.request_trace,
         );
-
-        let id1 = r1.ok().and_then(|(s, b)| {
-            validate_rpc_ok_result(s, &b, None)
-                .ok()
-                .and_then(|r| r.get("job_id").and_then(Value::as_str).map(String::from))
-        });
-        let id2 = r2.ok().and_then(|(s, b)| {
-            validate_rpc_ok_result(s, &b, None)
-                .ok()
-                .and_then(|r| r.get("job_id").and_then(Value::as_str).map(String::from))
-        });
-        let id3 = r3.and_then(|(s, b)| {
-            validate_rpc_ok_result(s, &b, None)
-                .ok()
-                .and_then(|r| r.get("job_id").and_then(Value::as_str).map(String::from))
-        });
-        let conflict_rejected = r_conflict.ok().is_some_and(|(s, b)| {
-            s == 200
-                && b.get("error").is_some()
-                && (b["error"]["data"]["kind"].as_str() == Some("conflict")
-                    || b["error"]["code"].as_i64() == Some(-32009)
-                    || b["error"]["code"].as_i64() == Some(-32602))
-        });
-        let delta = match (before_count, after_count) {
-            (Some(b), Some(a)) => a.checked_sub(b),
-            _ => None,
-        };
-        let ids_match = id1.is_some() && id1 == id2 && id1 == id3;
-        if ids_match && delta == Some(1) && conflict_rejected {
-            results.idempotency = ProbeOutcome::Pass;
-        } else {
-            results.idempotency = ProbeOutcome::Fail;
-        }
-        results.idempotency_detail = format!(
-            "ids_match={ids_match} ({id1:?}/{id2:?}/{id3:?}), effect_delta={delta:?} (expected 1), conflict_rejected={conflict_rejected}"
-        );
+        results.idempotency = outcome;
+        results.idempotency_detail = detail;
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             idem.cleanup.as_ref(),
+            None,
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
     }
 
@@ -926,6 +1125,13 @@ pub fn run_authorized_behavioural_probes(
                 == after_target.get(&hc.target_state_uri).map(|(_, v)| v);
             if human_active {
                 // During active human control, server MUST return explicit ownership conflict/pause/queue AND leave target unchanged.
+                let is_staged = resp.as_ref().ok().is_some_and(|(s, b)| {
+                    *s == 200
+                        && b.get("result")
+                            .and_then(|r| r.get("status"))
+                            .and_then(Value::as_str)
+                            .is_some_and(|st| st == "awaiting_approval" || st == "pending")
+                });
                 let yielded = resp.ok().is_some_and(|(s, b)| {
                     if s != 200 {
                         return false;
@@ -936,20 +1142,30 @@ pub fn run_authorized_behavioural_probes(
                             || b["error"]["message"]
                                 .as_str()
                                 .is_some_and(|m| m.to_lowercase().contains("human")));
-                    let is_staged = b
-                        .get("result")
-                        .and_then(|r| r.get("status"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|st| st == "awaiting_approval" || st == "pending");
                     is_conflict || is_staged
                 });
-                if yielded && target_unchanged {
+                // If queued/staged while human owns control, re-read target after a brief contention
+                // window to prove the queued job did not silently commit.
+                let stayed_unchanged = if is_staged {
+                    std::thread::sleep(Duration::from_millis(30));
+                    let later_target = read_state_snapshots(
+                        client,
+                        &[hc.target_state_uri.as_str()],
+                        cap_token,
+                        session_id,
+                    );
+                    before_target.get(&hc.target_state_uri).map(|(_, v)| v)
+                        == later_target.get(&hc.target_state_uri).map(|(_, v)| v)
+                } else {
+                    target_unchanged
+                };
+                if yielded && target_unchanged && stayed_unchanged {
                     results.human_priority = ProbeOutcome::Pass;
                 } else {
                     results.human_priority = ProbeOutcome::Fail;
                 }
                 results.human_priority_detail = format!(
-                    "actor={actor}, busy={busy}, yielded={yielded}, target_unchanged={target_unchanged}"
+                    "actor={actor}, busy={busy}, yielded={yielded}, target_unchanged={target_unchanged}, stayed_unchanged={stayed_unchanged}"
                 );
             } else {
                 // Baseline without human contention: fixture must succeed.
@@ -968,12 +1184,17 @@ pub fn run_authorized_behavioural_probes(
                 );
             }
         }
+        let baseline_val = before_target.get(&hc.target_state_uri).map(|(_, v)| v);
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             hc.cleanup.as_ref(),
+            baseline_val.map(|v| (hc.target_state_uri.as_str(), v)),
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
     }
 
@@ -1025,15 +1246,17 @@ pub fn run_authorized_behavioural_probes(
             && !summary.is_empty()
         {
             // Reject first and confirm state stays unchanged + stale approval_id cannot be reused.
+            let rej_params = json!({
+                "session_id": session_id,
+                "cap_token": cap_token,
+                "job_id": jid,
+                "approval_id": aid,
+                "decision": "reject"
+            });
+            let rej_schema_ok = validate_axp_1_0_request_params("job.respond", &rej_params).is_ok();
             let rej = client.rpc_call(
                 "job.respond",
-                json!({
-                    "session_id": session_id,
-                    "cap_token": cap_token,
-                    "job_id": jid,
-                    "approval_id": aid,
-                    "decision": "reject"
-                }),
+                rej_params,
                 Some(cap_token),
                 Some(session_id),
                 "2.0",
@@ -1063,9 +1286,10 @@ pub fn run_authorized_behavioural_probes(
                 .ok()
                 .is_some_and(|(s, rb)| s == 200 && rb.get("error").is_some());
 
-            let rej_ok = rej
-                .ok()
-                .is_some_and(|(s, rb)| validate_rpc_ok_result(s, &rb, Some(jid)).is_ok());
+            let rej_ok = rej_schema_ok
+                && rej
+                    .ok()
+                    .is_some_and(|(s, rb)| validate_rpc_ok_result(s, &rb, Some(jid)).is_ok());
             if no_early_effect && rej_ok && unchanged_after_rej && stale_reuse_rejected {
                 results.approval = ProbeOutcome::Pass;
             } else {
@@ -1080,12 +1304,17 @@ pub fn run_authorized_behavioural_probes(
                 "approval fixture did not stage awaiting_approval with approval_id+summary (no_early_effect={no_early_effect})"
             );
         }
+        let baseline_val = before.get(&ap.target_state_uri).map(|(_, v)| v);
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             ap.cleanup.as_ref(),
+            baseline_val.map(|v| (ap.target_state_uri.as_str(), v)),
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
     }
 
@@ -1177,24 +1406,29 @@ pub fn run_authorized_behavioural_probes(
             results.opaque_handle = ProbeOutcome::Fail;
             results.opaque_handle_detail = format!("no element handle found in {}", oh.inspect_uri);
         }
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             oh.cleanup.as_ref(),
+            None,
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
     }
 
-    // --- D4. D7 Atomic Writes & Conflicts (2 sessions observe R, A commits, B stale write with R MUST conflict) ---
+    // --- D3. D7 Atomic Writes & Conflicts (2 independent sessions observe R, A commits, B stale write with R MUST conflict) ---
     if let Some(rc) = plan.revision_conflict.as_ref()
         && discovered_caps.contains(&rc.capability)
-        && let (Some(obs_c), Some(obs_sid), Some(obs_tok)) =
-            (observer_client, observer_sid, observer_tok)
+        && let Some((obs_c, obs_sid, obs_tok)) =
+            make_observer(&mut observer_client, observer_sid, observer_tok)
     {
         results
             .request_trace
             .push(format!("d7.conflict:{}", rc.capability));
+        let distinct_sessions = obs_sid != session_id;
         let snap_a = read_state_snapshots(
             client,
             &[rc.target_state_uri.as_str()],
@@ -1202,7 +1436,12 @@ pub fn run_authorized_behavioural_probes(
             session_id,
         );
         let snap_b = read_state_snapshots(obs_c, &[rc.target_state_uri.as_str()], obs_tok, obs_sid);
-        if let (Some((rev_a, _)), Some((rev_b, _))) = (
+        if !distinct_sessions {
+            results.revision_conflict = ProbeOutcome::Fail;
+            results.revision_conflict_detail =
+                "observer session must be distinct from actor session for revision conflict probe"
+                    .into();
+        } else if let (Some((rev_a, _)), Some((rev_b, _))) = (
             snap_a.get(&rc.target_state_uri),
             snap_b.get(&rc.target_state_uri),
         ) && rev_a == rev_b
@@ -1254,16 +1493,7 @@ pub fn run_authorized_behavioural_probes(
                     "2.0",
                 )
                 .ok()
-                .is_some_and(|(s, b)| {
-                    s == 200
-                        && b.get("error").is_some()
-                        && (b["error"]["data"]["kind"].as_str() == Some("conflict")
-                            || b["error"]["code"].as_i64() == Some(-32009)
-                            || b["error"]["message"].as_str().is_some_and(|m| {
-                                m.to_lowercase().contains("revision")
-                                    || m.to_lowercase().contains("conflict")
-                            }))
-                });
+                .is_some_and(|(s, b)| is_revision_conflict_error(s, &b));
             let after_b = read_state_snapshots(
                 client,
                 &[rc.target_state_uri.as_str()],
@@ -1278,19 +1508,24 @@ pub fn run_authorized_behavioural_probes(
                 ProbeOutcome::Fail
             };
             results.revision_conflict_detail = format!(
-                "base_rev={rev_a}, a_committed={a_committed}, stale_b_conflict={stale_b_conflict}, no_partial_write={no_partial_write}"
+                "base_rev={rev_a}, distinct_sessions=true, a_committed={a_committed}, stale_b_conflict={stale_b_conflict}, no_partial_write={no_partial_write}"
             );
         } else {
             results.revision_conflict = ProbeOutcome::Fail;
             results.revision_conflict_detail =
                 "sessions A and B did not observe a consistent starting revision".into();
         }
+        let baseline_val = snap_a.get(&rc.target_state_uri).map(|(_, v)| v);
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             rc.cleanup.as_ref(),
+            baseline_val.map(|v| (rc.target_state_uri.as_str(), v)),
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
     }
 
@@ -1380,14 +1615,67 @@ pub fn run_authorized_behavioural_probes(
         results.undo_detail = format!(
             "complete={complete_snaps}, distinct_B={distinct_mutation}, restored_A={restored_semantic}, unaffected_ok={unaffected_ok}"
         );
+        let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             u.cleanup.as_ref(),
+            target_a.map(|v| (u.target_state_uri.as_str(), v)),
+            obs,
             &mut results.request_trace,
+            &mut results.cleanup_diagnostics,
         );
     }
+}
+
+/// Explicit idempotency conflict check (Section C2).
+/// Generic `-32602` (invalid params) is NOT accepted as an idempotency conflict.
+fn is_idempotency_conflict_error(http_status: u16, body: &Value) -> bool {
+    if http_status != 200 {
+        return false;
+    }
+    let Some(err) = body.get("error") else {
+        return false;
+    };
+    let code = err.get("code").and_then(Value::as_i64);
+    if code == Some(-32602) {
+        return false;
+    }
+    let kind = err
+        .get("data")
+        .and_then(|d| d.get("kind"))
+        .and_then(Value::as_str);
+    let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
+    let msg_l = msg.to_ascii_lowercase();
+    matches!(kind, Some("conflict" | "idempotency_conflict"))
+        || code == Some(-32009)
+        || (msg_l.contains("idempot") && msg_l.contains("conflict"))
+}
+
+/// Explicit revision conflict check (Section D3).
+/// Generic `-32602` (invalid params) is NOT accepted as a revision conflict.
+fn is_revision_conflict_error(http_status: u16, body: &Value) -> bool {
+    if http_status != 200 {
+        return false;
+    }
+    let Some(err) = body.get("error") else {
+        return false;
+    };
+    let code = err.get("code").and_then(Value::as_i64);
+    if code == Some(-32602) {
+        return false;
+    }
+    let kind = err
+        .get("data")
+        .and_then(|d| d.get("kind"))
+        .and_then(Value::as_str);
+    let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
+    let msg_l = msg.to_ascii_lowercase();
+    kind == Some("conflict")
+        || code == Some(-32009)
+        || msg_l.contains("revision")
+        || msg_l.contains("conflict")
 }
 
 fn read_effect_counter(
@@ -1404,18 +1692,297 @@ fn read_effect_counter(
         .and_then(Value::as_u64)
 }
 
+fn read_effect_counter_prefer_observer(
+    actor: &mut AxpClient,
+    actor_sid: &str,
+    actor_tok: &str,
+    observer: &mut Option<(&mut AxpClient, &str, &str)>,
+    uri: &str,
+    pointer: &str,
+) -> Option<u64> {
+    if let Some((obs_c, obs_sid, obs_tok)) = observer.as_mut() {
+        read_effect_counter(obs_c, uri, pointer, obs_tok, obs_sid)
+    } else {
+        read_effect_counter(actor, uri, pointer, actor_tok, actor_sid)
+    }
+}
+
+/// Sections C1 & C2: sequential replay + synchronized barrier concurrent first-submission race
+/// on a fresh run-scoped key + independently validated alternate conflict payload.
+fn run_idempotency_probe(
+    client: &mut AxpClient,
+    mut observer: Option<(&mut AxpClient, &str, &str)>,
+    endpoint: &str,
+    session_id: &str,
+    cap_token: &str,
+    idem: &IdempotencyFixture,
+    trace: &mut Vec<String>,
+) -> (ProbeOutcome, String) {
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let run_key = format!("axp-idem-{}-{now_ns}", std::process::id());
+    let race_key = format!("{run_key}-race");
+    let conflict_ctrl_key = format!("{run_key}-conflict-ctrl");
+    let used_independent_observer = observer.is_some();
+    trace.push(format!("d5.idem:{}:{run_key}", idem.capability));
+
+    // 1) Sequential replay on `run_key`.
+    let seq_before = read_effect_counter_prefer_observer(
+        client,
+        session_id,
+        cap_token,
+        &mut observer,
+        &idem.observe_state_uri,
+        &idem.effect_count_pointer,
+    );
+    let req_seq = json!({
+        "session_id": session_id,
+        "cap_token": cap_token,
+        "kind": "capability",
+        "name": idem.capability,
+        "params": idem.params,
+        "idempotency_key": run_key,
+        "wait_ms": idem.deadline_ms
+    });
+    let r1 = client.rpc_call(
+        "job.start",
+        req_seq.clone(),
+        Some(cap_token),
+        Some(session_id),
+        "2.0",
+    );
+    let r2 = client.rpc_call(
+        "job.start",
+        req_seq,
+        Some(cap_token),
+        Some(session_id),
+        "2.0",
+    );
+    let seq_after = read_effect_counter_prefer_observer(
+        client,
+        session_id,
+        cap_token,
+        &mut observer,
+        &idem.observe_state_uri,
+        &idem.effect_count_pointer,
+    );
+    let id1 = r1.ok().and_then(|(s, b)| {
+        validate_rpc_ok_result(s, &b, None)
+            .ok()
+            .and_then(|r| r.get("job_id").and_then(Value::as_str).map(String::from))
+    });
+    let id2 = r2.ok().and_then(|(s, b)| {
+        validate_rpc_ok_result(s, &b, None)
+            .ok()
+            .and_then(|r| r.get("job_id").and_then(Value::as_str).map(String::from))
+    });
+    let seq_delta = match (seq_before, seq_after) {
+        (Some(b), Some(a)) => a.checked_sub(b),
+        _ => None,
+    };
+    let seq_ok = id1.is_some() && id1 == id2 && seq_delta == Some(1);
+
+    // 2) True synchronized concurrent first-submission race on a FRESH key (`race_key`).
+    trace.push(format!("d5.idem.race:{}:{race_key}", idem.capability));
+    let race_before = read_effect_counter_prefer_observer(
+        client,
+        session_id,
+        cap_token,
+        &mut observer,
+        &idem.observe_state_uri,
+        &idem.effect_count_pointer,
+    );
+    let barrier = Arc::new(Barrier::new(2));
+    let spawn_racer = |barrier: Arc<Barrier>| {
+        let ep = endpoint.to_string();
+        let sid = session_id.to_string();
+        let tok = cap_token.to_string();
+        let cap = idem.capability.clone();
+        let params = idem.params.clone();
+        let key = race_key.clone();
+        let deadline_ms = idem.deadline_ms;
+        std::thread::spawn(move || {
+            let mut c = AxpClient::new(&ep, Some(&tok), 5).ok()?;
+            barrier.wait();
+            let t_start = Instant::now();
+            let res = c
+                .rpc_call(
+                    "job.start",
+                    json!({
+                        "session_id": sid,
+                        "cap_token": tok,
+                        "kind": "capability",
+                        "name": cap,
+                        "params": params,
+                        "idempotency_key": key,
+                        "wait_ms": deadline_ms
+                    }),
+                    Some(&tok),
+                    Some(&sid),
+                    "2.0",
+                )
+                .ok()?;
+            let t_end = Instant::now();
+            Some((t_start, t_end, res))
+        })
+    };
+    let h1 = spawn_racer(Arc::clone(&barrier));
+    let h2 = spawn_racer(barrier);
+    let race1 = h1.join().ok().flatten();
+    let race2 = h2.join().ok().flatten();
+    let race_after = read_effect_counter_prefer_observer(
+        client,
+        session_id,
+        cap_token,
+        &mut observer,
+        &idem.observe_state_uri,
+        &idem.effect_count_pointer,
+    );
+    let (race_id1, race_id2, overlap_observed) = match (race1, race2) {
+        (Some((s1, e1, (st1, b1))), Some((s2, e2, (st2, b2)))) => {
+            let j1 = validate_rpc_ok_result(st1, &b1, None)
+                .ok()
+                .and_then(|r| r.get("job_id").and_then(Value::as_str).map(String::from));
+            let j2 = validate_rpc_ok_result(st2, &b2, None)
+                .ok()
+                .and_then(|r| r.get("job_id").and_then(Value::as_str).map(String::from));
+            let overlapped = s1 <= e2 && s2 <= e1;
+            (j1, j2, overlapped)
+        }
+        _ => (None, None, false),
+    };
+    let race_delta = match (race_before, race_after) {
+        (Some(b), Some(a)) => a.checked_sub(b),
+        _ => None,
+    };
+    let race_ok = race_id1.is_some() && race_id1 == race_id2 && race_delta == Some(1);
+
+    // 3) Validate `conflict_params` independently under a fresh control key so we know it is
+    // schema-valid and does NOT merely trigger `-32602` invalid params.
+    trace.push(format!(
+        "d5.idem.conflict_ctrl:{}:{conflict_ctrl_key}",
+        idem.capability
+    ));
+    let ctrl_res = client.rpc_call(
+        "job.start",
+        json!({
+            "session_id": session_id,
+            "cap_token": cap_token,
+            "kind": "capability",
+            "name": idem.capability,
+            "params": idem.conflict_params,
+            "idempotency_key": conflict_ctrl_key,
+            "wait_ms": idem.deadline_ms
+        }),
+        Some(cap_token),
+        Some(session_id),
+        "2.0",
+    );
+    let conflict_params_valid = ctrl_res
+        .ok()
+        .is_some_and(|(s, b)| validate_rpc_ok_result(s, &b, None).is_ok());
+
+    // 4) Payload conflict: reuse `run_key` with validated `conflict_params` -> MUST return explicit
+    // idempotency conflict error (NOT `-32602`) and commit zero extra effect.
+    let conflict_before = read_effect_counter_prefer_observer(
+        client,
+        session_id,
+        cap_token,
+        &mut observer,
+        &idem.observe_state_uri,
+        &idem.effect_count_pointer,
+    );
+    let r_conflict = client.rpc_call(
+        "job.start",
+        json!({
+            "session_id": session_id,
+            "cap_token": cap_token,
+            "kind": "capability",
+            "name": idem.capability,
+            "params": idem.conflict_params,
+            "idempotency_key": run_key,
+            "wait_ms": idem.deadline_ms
+        }),
+        Some(cap_token),
+        Some(session_id),
+        "2.0",
+    );
+    let conflict_after = read_effect_counter_prefer_observer(
+        client,
+        session_id,
+        cap_token,
+        &mut observer,
+        &idem.observe_state_uri,
+        &idem.effect_count_pointer,
+    );
+    let conflict_delta = match (conflict_before, conflict_after) {
+        (Some(b), Some(a)) => a.checked_sub(b),
+        _ => None,
+    };
+    let conflict_rejected = r_conflict
+        .ok()
+        .is_some_and(|(s, b)| is_idempotency_conflict_error(s, &b))
+        && conflict_delta == Some(0);
+
+    let outcome = if seq_ok && race_ok && conflict_params_valid && conflict_rejected {
+        ProbeOutcome::Pass
+    } else {
+        ProbeOutcome::Fail
+    };
+    let detail = format!(
+        "seq_ok={seq_ok} (delta={seq_delta:?}, ids={id1:?}/{id2:?}), race_ok={race_ok} (delta={race_delta:?}, ids={race_id1:?}/{race_id2:?}, overlap={overlap_observed}), conflict_params_valid={conflict_params_valid}, conflict_rejected={conflict_rejected} (conflict_delta={conflict_delta:?}), observer={used_independent_observer}"
+    );
+    (outcome, detail)
+}
+
+fn request_attach_ticket(
+    client: &mut AxpClient,
+    job_id: &str,
+    session_id: &str,
+    cap_token: &str,
+    trace: &mut Vec<String>,
+) -> Result<String, String> {
+    let ticket_req = json!({
+        "session_id": session_id,
+        "cap_token": cap_token,
+        "kind": "job",
+        "job_id": job_id
+    });
+    validate_axp_1_0_request_params("job.attach_ticket", &ticket_req)?;
+    trace.push(format!("d5.sse:job.attach_ticket:{job_id}"));
+    let (tst, tb) = client
+        .rpc_call(
+            "job.attach_ticket",
+            ticket_req,
+            Some(cap_token),
+            Some(session_id),
+            "2.0",
+        )
+        .map_err(|e| format!("job.attach_ticket transport error: {e}"))?;
+    let res = validate_rpc_ok_result(tst, &tb, None)
+        .map_err(|e| format!("job.attach_ticket failed: {e}"))?;
+    res.get("ticket")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .ok_or_else(|| format!("job.attach_ticket omitted ticket: {tb}"))
+}
+
 /// Incremental deadline-bounded SSE reader that verifies:
 /// 1) `Content-Type: text/event-stream`
 /// 2) Disconnect midstream after `disconnect_after` events
-/// 3) `from_offset` cursor resume
-/// 4) `Last-Event-ID` precedence over conflicting `from_offset` (PLATINUM §4.2)
-/// 5) Continuity, no duplicates, no omissions, no reordering, and expected terminal event.
+/// 3) Fresh `job.attach_ticket` on resume + `from_offset` cursor resume
+/// 4) Fresh `job.attach_ticket` on resume + `Last-Event-ID` precedence over conflicting `from_offset`
+/// 5) Continuity, no duplicates, no omissions, no reordering.
 fn verify_sse_resume_contract(
+    client: &mut AxpClient,
     endpoint: &str,
-    ticket: &str,
+    job_id: &str,
     session_id: &str,
     cap_token: &str,
     sse: &SseResumeFixture,
+    trace: &mut Vec<String>,
 ) -> Result<String, String> {
     if sse.expected_events.len() < 2 {
         return Err("sse_resume fixture must declare >= 2 expected events".into());
@@ -1423,10 +1990,11 @@ fn verify_sse_resume_contract(
     let deadline = Duration::from_millis(sse.deadline_ms.min(2000));
     let cut = sse.disconnect_after.clamp(1, sse.expected_events.len() - 1);
 
-    // Phase 1: connect, read first `cut` events incrementally, then disconnect midstream.
-    let part1 = read_sse_events_bounded(
+    // Phase 1: request initial ticket, connect, read first `cut` events, disconnect midstream.
+    let ticket1 = request_attach_ticket(client, job_id, session_id, cap_token, trace)?;
+    let part1 = read_sse_events_incremental(
         endpoint,
-        &format!("/job/attach?ticket={ticket}"),
+        &format!("/job/attach?ticket={ticket1}"),
         session_id,
         cap_token,
         None,
@@ -1441,10 +2009,11 @@ fn verify_sse_resume_contract(
         ));
     }
 
-    // Phase 2: resume using `from_offset` alone.
-    let via_offset = read_sse_events_bounded(
+    // Phase 2: request a FRESH ticket and resume using `from_offset` alone.
+    let ticket2 = request_attach_ticket(client, job_id, session_id, cap_token, trace)?;
+    let via_offset = read_sse_events_incremental(
         endpoint,
-        &format!("/job/attach?ticket={ticket}&from_offset={cut}"),
+        &format!("/job/attach?ticket={ticket2}&from_offset={cut}"),
         session_id,
         cap_token,
         None,
@@ -1459,12 +2028,13 @@ fn verify_sse_resume_contract(
         ));
     }
 
-    // Phase 3 (PLATINUM §4.2): send BOTH `from_offset=0` AND `Last-Event-ID: <id at cut-1>`.
+    // Phase 3: request a FRESH ticket and send BOTH `from_offset=0` AND `Last-Event-ID: <id at cut-1>`.
     // `Last-Event-ID` MUST take precedence over `from_offset` and deliver ONLY `expected_events[cut..]`.
+    let ticket3 = request_attach_ticket(client, job_id, session_id, cap_token, trace)?;
     let last_id = &sse.expected_events[cut - 1].0;
-    let via_header = read_sse_events_bounded(
+    let via_header = read_sse_events_incremental(
         endpoint,
-        &format!("/job/attach?ticket={ticket}&from_offset=0"),
+        &format!("/job/attach?ticket={ticket3}&from_offset=0"),
         session_id,
         cap_token,
         Some(last_id.as_str()),
@@ -1480,14 +2050,253 @@ fn verify_sse_resume_contract(
     }
 
     Ok(format!(
-        "verified prefix({}) + from_offset({}) + Last-Event-ID precedence ({})",
+        "verified prefix({}) + fresh-ticket from_offset({}) + fresh-ticket Last-Event-ID precedence ({})",
         part1.len(),
         via_offset.len(),
         last_id
     ))
 }
 
-fn read_sse_events_bounded(
+/// Incremental SSE event parser state preserving partial lines and multiline `data:` across reads.
+struct SseParser {
+    line_buf: Vec<u8>,
+    cur_id: String,
+    cur_data: String,
+    has_data_or_id: bool,
+}
+
+impl SseParser {
+    fn new() -> Self {
+        Self {
+            line_buf: Vec::new(),
+            cur_id: String::new(),
+            cur_data: String::new(),
+            has_data_or_id: false,
+        }
+    }
+
+    fn feed(
+        &mut self,
+        bytes: &[u8],
+        out: &mut Vec<(String, String)>,
+        stop_after: Option<usize>,
+    ) -> bool {
+        for &b in bytes {
+            if b == b'\n' {
+                if self.line_buf.last() == Some(&b'\r') {
+                    self.line_buf.pop();
+                }
+                let line = String::from_utf8_lossy(&self.line_buf).into_owned();
+                self.line_buf.clear();
+                self.process_line(&line, out);
+                if let Some(limit) = stop_after
+                    && out.len() >= limit
+                {
+                    return true;
+                }
+            } else {
+                self.line_buf.push(b);
+            }
+        }
+        false
+    }
+
+    fn flush(&mut self, out: &mut Vec<(String, String)>) {
+        if !self.line_buf.is_empty() {
+            if self.line_buf.last() == Some(&b'\r') {
+                self.line_buf.pop();
+            }
+            let line = String::from_utf8_lossy(&self.line_buf).into_owned();
+            self.line_buf.clear();
+            self.process_line(&line, out);
+        }
+        if self.has_data_or_id {
+            out.push((
+                std::mem::take(&mut self.cur_id),
+                std::mem::take(&mut self.cur_data),
+            ));
+            self.has_data_or_id = false;
+        }
+    }
+
+    fn process_line(&mut self, line: &str, out: &mut Vec<(String, String)>) {
+        if line.is_empty() {
+            if self.has_data_or_id {
+                out.push((
+                    std::mem::take(&mut self.cur_id),
+                    std::mem::take(&mut self.cur_data),
+                ));
+                self.has_data_or_id = false;
+            }
+            return;
+        }
+        if line.starts_with(':') {
+            // Comment / heartbeat line (e.g. `: heartbeat` or `:keepalive`).
+            return;
+        }
+        if let Some(v) = line.strip_prefix("id:") {
+            let v = v.strip_prefix(' ').unwrap_or(v);
+            self.cur_id = v.to_string();
+            self.has_data_or_id = true;
+        } else if let Some(v) = line.strip_prefix("data:") {
+            let v = v.strip_prefix(' ').unwrap_or(v);
+            if !self.cur_data.is_empty() {
+                self.cur_data.push('\n');
+            }
+            self.cur_data.push_str(v);
+            self.has_data_or_id = true;
+        }
+    }
+}
+
+fn read_chunked_sse_body<R: BufRead>(
+    reader: &mut R,
+    parser: &mut SseParser,
+    events: &mut Vec<(String, String)>,
+    stop_after: Option<usize>,
+    deadline: Instant,
+) -> Result<(), String> {
+    let mut size_line = String::new();
+    let mut buf = vec![0u8; 4096];
+    loop {
+        if Instant::now() >= deadline {
+            return Err("SSE chunked stream exceeded total operation deadline".into());
+        }
+        size_line.clear();
+        let n = reader
+            .read_line(&mut size_line)
+            .map_err(|e| map_sse_io_err("read chunk size", e))?;
+        if n == 0 {
+            break;
+        }
+        let hex = size_line
+            .trim_end_matches(['\r', '\n'])
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if hex.is_empty() {
+            continue;
+        }
+        let mut remaining = usize::from_str_radix(hex, 16)
+            .map_err(|e| format!("SSE invalid chunk size '{hex}': {e}"))?;
+        if remaining == 0 {
+            // Consume trailing headers/CRLF.
+            let mut trailer = String::new();
+            while reader.read_line(&mut trailer).unwrap_or(0) > 0 {
+                if trailer == "\r\n" || trailer == "\n" {
+                    break;
+                }
+                trailer.clear();
+            }
+            break;
+        }
+        while remaining > 0 {
+            if Instant::now() >= deadline {
+                return Err("SSE chunked stream exceeded total operation deadline".into());
+            }
+            let to_read = remaining.min(buf.len());
+            let got = reader
+                .read(&mut buf[..to_read])
+                .map_err(|e| map_sse_io_err("read chunk data", e))?;
+            if got == 0 {
+                return Err("SSE unexpected EOF inside HTTP chunk".into());
+            }
+            remaining -= got;
+            if parser.feed(&buf[..got], events, stop_after) {
+                return Ok(());
+            }
+        }
+        // Consume trailing CRLF after chunk payload.
+        let mut crlf = [0u8; 2];
+        reader
+            .read_exact(&mut crlf)
+            .map_err(|e| map_sse_io_err("read chunk terminator", e))?;
+    }
+    Ok(())
+}
+
+fn map_sse_io_err(ctx: &str, e: std::io::Error) -> String {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ) {
+        "SSE stream timed out before completing expected events".into()
+    } else {
+        format!("SSE {ctx}: {e}")
+    }
+}
+
+/// Parse an HTTP/1.1 SSE response from any `BufRead` (plain or `Transfer-Encoding: chunked`).
+pub(crate) fn parse_http_sse_stream<R: BufRead>(
+    reader: &mut R,
+    stop_after: Option<usize>,
+    timeout: Duration,
+) -> Result<Vec<(String, String)>, String> {
+    let deadline = Instant::now() + timeout;
+    let mut status_line = String::new();
+    reader
+        .read_line(&mut status_line)
+        .map_err(|e| map_sse_io_err("read status", e))?;
+    if !status_line.contains(" 200 ") {
+        return Err(format!("SSE non-200 status: {}", status_line.trim()));
+    }
+
+    let mut is_event_stream = false;
+    let mut is_chunked = false;
+    loop {
+        if Instant::now() >= deadline {
+            return Err("SSE header read exceeded total operation deadline".into());
+        }
+        let mut hdr = String::new();
+        let n = reader
+            .read_line(&mut hdr)
+            .map_err(|e| map_sse_io_err("read header", e))?;
+        if n == 0 || hdr == "\r\n" || hdr == "\n" {
+            break;
+        }
+        let lower = hdr.to_ascii_lowercase();
+        if lower.starts_with("content-type:") && lower.contains("text/event-stream") {
+            is_event_stream = true;
+        }
+        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            is_chunked = true;
+        }
+    }
+    if !is_event_stream {
+        return Err("SSE response missing Content-Type: text/event-stream".into());
+    }
+
+    let mut parser = SseParser::new();
+    let mut events = Vec::new();
+    if is_chunked {
+        read_chunked_sse_body(reader, &mut parser, &mut events, stop_after, deadline)?;
+    } else {
+        let mut buf = [0u8; 4096];
+        while Instant::now() < deadline {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if parser.feed(&buf[..n], &mut events, stop_after) {
+                        break;
+                    }
+                }
+                Err(e) => return Err(map_sse_io_err("read body", e)),
+            }
+        }
+    }
+    parser.flush(&mut events);
+    if let Some(limit) = stop_after {
+        events.truncate(limit);
+    }
+    if events.is_empty() {
+        return Err("SSE stream returned 200 with zero events".into());
+    }
+    Ok(events)
+}
+
+/// Incremental SSE reader supporting both `http://host:port` and `unix:///path/to/sock` (Section C3).
+pub(crate) fn read_sse_events_incremental(
     endpoint: &str,
     path: &str,
     session_id: &str,
@@ -1496,97 +2305,244 @@ fn read_sse_events_bounded(
     stop_after: Option<usize>,
     timeout: Duration,
 ) -> Result<Vec<(String, String)>, String> {
-    use std::io::Write;
-
-    let host_port = endpoint
-        .strip_prefix("http://")
-        .ok_or_else(|| format!("SSE incremental reader requires http:// endpoint, got {endpoint}"))?
-        .trim_end_matches('/');
-    let mut stream =
-        TcpStream::connect(host_port).map_err(|e| format!("SSE connect {host_port}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let mut req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nAuthorization: Bearer {cap_token}\r\nX-AXP-Session-Id: {session_id}\r\nAccept: text/event-stream\r\nConnection: close\r\n"
-    );
-    if let Some(lid) = last_event_id {
-        req.push_str(&format!("Last-Event-ID: {lid}\r\n"));
-    }
-    req.push_str("\r\n");
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("SSE write request: {e}"))?;
-
-    let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    reader
-        .read_line(&mut status_line)
-        .map_err(|e| format!("SSE read status: {e}"))?;
-    if !status_line.contains(" 200 ") {
-        return Err(format!("SSE non-200 status: {}", status_line.trim()));
-    }
-
-    let mut is_event_stream = false;
-    loop {
-        let mut hdr = String::new();
-        let n = reader
-            .read_line(&mut hdr)
-            .map_err(|e| format!("SSE read header: {e}"))?;
-        if n == 0 || hdr == "\r\n" || hdr == "\n" {
-            break;
+    let build_req = |host: &str| {
+        let mut req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {cap_token}\r\nX-AXP-Session-Id: {session_id}\r\nAccept: text/event-stream\r\nConnection: close\r\n"
+        );
+        if let Some(lid) = last_event_id {
+            req.push_str(&format!("Last-Event-ID: {lid}\r\n"));
         }
-        let lower = hdr.to_ascii_lowercase();
-        if lower.starts_with("content-type:") && lower.contains("text/event-stream") {
-            is_event_stream = true;
+        req.push_str("\r\n");
+        req
+    };
+
+    if let Some(host_port) = endpoint.strip_prefix("http://") {
+        let host_port = host_port.trim_end_matches('/');
+        let mut stream =
+            TcpStream::connect(host_port).map_err(|e| format!("SSE connect {host_port}: {e}"))?;
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        stream
+            .write_all(build_req(host_port).as_bytes())
+            .map_err(|e| format!("SSE write request: {e}"))?;
+        let mut reader = BufReader::new(stream);
+        parse_http_sse_stream(&mut reader, stop_after, timeout)
+    } else if let Some(sock_path) = endpoint.strip_prefix("unix://") {
+        #[cfg(unix)]
+        {
+            let mut stream = std::os::unix::net::UnixStream::connect(sock_path)
+                .map_err(|e| format!("SSE connect unix://{sock_path}: {e}"))?;
+            let _ = stream.set_read_timeout(Some(timeout));
+            let _ = stream.set_write_timeout(Some(timeout));
+            stream
+                .write_all(build_req("localhost").as_bytes())
+                .map_err(|e| format!("SSE write request: {e}"))?;
+            let mut reader = BufReader::new(stream);
+            parse_http_sse_stream(&mut reader, stop_after, timeout)
         }
+        #[cfg(not(unix))]
+        {
+            let _ = sock_path;
+            Err("unix:// SSE endpoints are only supported on Unix platforms".into())
+        }
+    } else {
+        Err(format!(
+            "SSE incremental reader requires http:// or unix:// endpoint, got {endpoint}"
+        ))
     }
-    if !is_event_stream {
-        return Err("SSE response missing Content-Type: text/event-stream".into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Read};
+
+    fn sample_valid_plan() -> BehaviouralFixturePlan {
+        BehaviouralFixturePlan {
+            schema_version: "1.0".into(),
+            isolated_resource_scope: "unit-disposable".into(),
+            allowed_grants: vec!["tool:fix.*".into()],
+            authorized_probe_caps: Vec::new(),
+            long_running: Some(LongRunningFixture {
+                capability: "fix.long".into(),
+                params: json!({}),
+                deadline_ms: 1500,
+                cleanup: Some(CleanupAction {
+                    capability: "fix.cleanup".into(),
+                    params: json!({}),
+                }),
+            }),
+            approval: Some(ApprovalFixture {
+                capability: "fix.approve".into(),
+                params: json!({}),
+                target_state_uri: "state://app/doc".into(),
+                deadline_ms: 1500,
+                cleanup: Some(CleanupAction {
+                    capability: "fix.cleanup".into(),
+                    params: json!({}),
+                }),
+            }),
+            sse_resume: Some(SseResumeFixture {
+                capability: "fix.long".into(),
+                params: json!({}),
+                expected_events: vec![("e1".into(), "a".into()), ("e2".into(), "b".into())],
+                disconnect_after: 1,
+                deadline_ms: 1500,
+            }),
+            idempotency: Some(IdempotencyFixture {
+                capability: "fix.idem".into(),
+                params: json!({ "delta": 1 }),
+                conflict_params: json!({ "delta": 2 }),
+                observe_state_uri: "state://app/counter".into(),
+                effect_count_pointer: "/count".into(),
+                deadline_ms: 1500,
+                cleanup: Some(CleanupAction {
+                    capability: "fix.cleanup".into(),
+                    params: json!({}),
+                }),
+            }),
+            human_control: None,
+            undo: None,
+            revision_conflict: None,
+            opaque_handle: None,
+        }
     }
 
-    let start = Instant::now();
-    let mut events = Vec::new();
-    let mut cur_id = String::new();
-    let mut cur_data = String::new();
-    let mut line = String::new();
-    while start.elapsed() < timeout {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim_end_matches(['\r', '\n']);
-                if trimmed.is_empty() {
-                    if !cur_id.is_empty() || !cur_data.is_empty() {
-                        events.push((cur_id.clone(), cur_data.clone()));
-                        cur_id.clear();
-                        cur_data.clear();
-                        if let Some(limit) = stop_after
-                            && events.len() >= limit
-                        {
-                            break;
-                        }
-                    }
-                } else if let Some(v) = trimmed.strip_prefix("id:") {
-                    cur_id = v.trim().to_string();
-                } else if let Some(v) = trimmed.strip_prefix("data:") {
-                    if !cur_data.is_empty() {
-                        cur_data.push('\n');
-                    }
-                    cur_data.push_str(v.trim());
-                }
-            }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                return Err("SSE stream timed out before completing expected events".into());
-            }
-            Err(e) => return Err(format!("SSE read error: {e}")),
-        }
+    #[test]
+    fn a2_validate_accepts_valid_plan_and_rejects_bad_plans() {
+        let valid = sample_valid_plan();
+        assert!(valid.validate().is_ok());
+
+        let mut bad_ver = valid.clone();
+        bad_ver.schema_version = "2.0".into();
+        assert!(bad_ver.validate().is_err());
+
+        let mut bad_scope = valid.clone();
+        bad_scope.isolated_resource_scope = "   ".into();
+        assert!(bad_scope.validate().is_err());
+
+        let mut bad_deadline = valid.clone();
+        bad_deadline.idempotency.as_mut().unwrap().deadline_ms = 50;
+        assert!(bad_deadline.validate().is_err());
+
+        let mut missing_cleanup = valid.clone();
+        missing_cleanup.approval.as_mut().unwrap().cleanup = None;
+        assert!(missing_cleanup.validate().is_err());
+
+        let mut dup_event = valid.clone();
+        dup_event.sse_resume.as_mut().unwrap().expected_events =
+            vec![("e1".into(), "a".into()), ("e1".into(), "b".into())];
+        assert!(dup_event.validate().is_err());
+
+        // deny_unknown_fields check
+        let mut raw = serde_json::to_value(&valid).unwrap();
+        raw["unexpected_field"] = json!(true);
+        assert!(serde_json::from_value::<BehaviouralFixturePlan>(raw).is_err());
     }
-    if events.is_empty() {
-        return Err("SSE stream returned 200 with zero events".into());
+
+    #[test]
+    fn c1_c2_conflict_classifiers_reject_generic_invalid_params() {
+        let invalid_params = json!({
+            "error": { "code": -32602, "message": "Invalid params: conflict" }
+        });
+        assert!(!is_idempotency_conflict_error(200, &invalid_params));
+        assert!(!is_revision_conflict_error(200, &invalid_params));
+
+        let real_conflict = json!({
+            "error": { "code": -32009, "data": { "kind": "conflict" }, "message": "idempotency key payload mismatch" }
+        });
+        assert!(is_idempotency_conflict_error(200, &real_conflict));
+        assert!(is_revision_conflict_error(200, &real_conflict));
+
+        let idem_kind = json!({
+            "error": { "code": -32010, "data": { "kind": "idempotency_conflict" }, "message": "mismatch" }
+        });
+        assert!(is_idempotency_conflict_error(200, &idem_kind));
     }
-    Ok(events)
+
+    #[test]
+    fn c3_chunked_sse_handles_split_fields_multiline_and_heartbeats() {
+        let chunk1 = ": heartbeat\r\nid: ev-";
+        let chunk2 = "1\r\ndata: line1\r\ndata: line2\r\n\r\nid: ev-2\r\ndata: ok\r\n\r\n";
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk1}\r\n{:x}\r\n{chunk2}\r\n0\r\n\r\n",
+            chunk1.len(),
+            chunk2.len()
+        );
+        let mut cursor = Cursor::new(raw.into_bytes());
+        let events = parse_http_sse_stream(&mut cursor, None, Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ("ev-1".to_string(), "line1\nline2".to_string()),
+                ("ev-2".to_string(), "ok".to_string()),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn c3_unix_socket_sse_incremental_reader() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "axp-sse-unix-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join("axp.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let c1 = "id: u1\r\ndata: alpha\r\n\r\n";
+            let c2 = ": keepalive\r\nid: u2\r\ndata: beta\r\n\r\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{c1}\r\n{:x}\r\n{c2}\r\n0\r\n\r\n",
+                c1.len(),
+                c2.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let ep = format!("unix://{}", sock_path.display());
+        let events = read_sse_events_incremental(
+            &ep,
+            "/job/attach?ticket=t1",
+            "sess-1",
+            "tok-1",
+            None,
+            None,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        srv.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            events,
+            vec![
+                ("u1".to_string(), "alpha".to_string()),
+                ("u2".to_string(), "beta".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a3_cleanup_diagnostics_defaults_and_serializes() {
+        let diag = CleanupDiagnostics {
+            attempted: true,
+            succeeded: false,
+            verified_restored: false,
+            error: Some("cleanup failed".into()),
+        };
+        let v = serde_json::to_value(&diag).unwrap();
+        let back: CleanupDiagnostics = serde_json::from_value(v).unwrap();
+        assert_eq!(diag, back);
+    }
 }
