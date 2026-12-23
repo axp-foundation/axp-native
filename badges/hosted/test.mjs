@@ -52,4 +52,11 @@ assert.throws(()=>get('.svg',missingProv),{status:503})
 // Fail-closed: expired valid_until must fail 410
 const expiredRec = {...active,valid_until:'2020-01-01T00:00:00Z'}
 assert.throws(()=>get('.svg',expiredRec),{status:410})
+// Fail-closed: verified without valid_until must fail 503
+const noExpiry = {...active}
+delete noExpiry.valid_until
+assert.throws(()=>get('.svg',noExpiry),{status:503})
+// Fail-closed: verified without signature_digest must fail 503
+const noDigest = {...active,provenance:{issuer:'https://token.actions.githubusercontent.com',workflow:'ci.yml',run_id:'1'}}
+assert.throws(()=>get('.svg',noDigest),{status:503})
 console.log('PASS — 20 assets, labels, routes, themes, version pins, JSON, scores, self-assessed, fail-closed trust, and failure cases')

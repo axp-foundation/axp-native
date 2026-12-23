@@ -46,21 +46,117 @@ pub fn rubric_digest_sha256() -> String {
     format!("sha256:{}", hex_encode(&digest))
 }
 
-/// Canonical JSON signing payload binding candidate, protocol, rubric, runner, surfaces,
-/// conformance, dimensions, invariants, verdict, and friction budgets.
-/// Excludes volatile signature fields and verification timestamps.
+/// Cryptographic authentication envelope for portable evidence (`ConformanceEvidence`, `CiEvidence`, `ScenarioEvidence`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceAuth {
+    pub key_id: String,
+    pub public_key: String,
+    pub signature_digest: String,
+    pub signature: String,
+}
+
+/// Sign an arbitrary evidence JSON object (excluding its `auth` field) with an Ed25519 signing seed.
+pub fn sign_evidence_payload(
+    payload_bytes: &[u8],
+    signing_key_hex: &str,
+    key_id: &str,
+) -> Result<EvidenceAuth, String> {
+    let seed = hex_decode_exact::<32>(signing_key_hex)
+        .ok_or_else(|| "signing key must be 64 lowercase hex chars".to_string())?;
+    let sk = SigningKey::from_bytes(&seed);
+    let vk = sk.verifying_key();
+    let digest = format!("sha256:{}", hex_encode(&Sha256::digest(payload_bytes)));
+    let sig = sk.sign(payload_bytes);
+    Ok(EvidenceAuth {
+        key_id: key_id.to_string(),
+        public_key: hex_encode(vk.as_bytes()),
+        signature_digest: digest,
+        signature: hex_encode(&sig.to_bytes()),
+    })
+}
+
+/// Verify an `EvidenceAuth` envelope against a verifier-controlled `TrustPolicy`.
+pub fn verify_evidence_auth(
+    payload_bytes: &[u8],
+    auth: &EvidenceAuth,
+    policy: &TrustPolicy,
+    now_unix: u64,
+) -> Result<(), String> {
+    if policy
+        .revoked_digests
+        .iter()
+        .any(|d| d == &auth.signature_digest)
+    {
+        return Err(format!(
+            "evidence digest '{}' is revoked",
+            auth.signature_digest
+        ));
+    }
+    let signer = policy
+        .trusted_signers
+        .iter()
+        .find(|s| s.key_id == auth.key_id && s.public_key.eq_ignore_ascii_case(&auth.public_key))
+        .ok_or_else(|| {
+            format!(
+                "evidence signer '{}' not authorized by trust policy",
+                auth.key_id
+            )
+        })?;
+    if signer.revoked || policy.revoked_key_ids.iter().any(|k| k == &signer.key_id) {
+        return Err(format!("evidence signer '{}' is revoked", signer.key_id));
+    }
+    if let Some(nb) = signer.not_before.as_deref() {
+        let nb_ts = parse_rfc3339_utc(nb).ok_or_else(|| format!("invalid not_before '{nb}'"))?;
+        if now_unix < nb_ts {
+            return Err(format!(
+                "evidence signer '{}' is not yet valid",
+                signer.key_id
+            ));
+        }
+    }
+    if let Some(na) = signer.not_after.as_deref() {
+        let na_ts = parse_rfc3339_utc(na).ok_or_else(|| format!("invalid not_after '{na}'"))?;
+        if now_unix > na_ts {
+            return Err(format!("evidence signer '{}' has expired", signer.key_id));
+        }
+    }
+    let expected_digest = format!("sha256:{}", hex_encode(&Sha256::digest(payload_bytes)));
+    if auth.signature_digest != expected_digest {
+        return Err(format!(
+            "evidence signature_digest '{}' does not match canonical payload '{}'",
+            auth.signature_digest, expected_digest
+        ));
+    }
+    let pk_bytes = hex_decode_exact::<32>(&signer.public_key)
+        .ok_or_else(|| "policy signer public_key invalid".to_string())?;
+    let sig_bytes = hex_decode_exact::<64>(&auth.signature)
+        .ok_or_else(|| "evidence signature invalid hex".to_string())?;
+    let vk =
+        VerifyingKey::from_bytes(&pk_bytes).map_err(|e| format!("invalid Ed25519 key: {e}"))?;
+    vk.verify_strict(payload_bytes, &Signature::from_bytes(&sig_bytes))
+        .map_err(|e| format!("evidence Ed25519 signature verification failed: {e}"))
+}
+
+/// Canonical JSON signing payload binding candidate, protocol, rubric, timestamps, expiry, surfaces,
+/// conformance, dimensions, invariants, audits, tickets, capabilities, verdict, and friction budgets.
 pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
     let canonical = json!({
         "standard_version": report.get("standard_version").cloned().unwrap_or(Value::Null),
         "protocol_version": report.get("protocol_version").cloned().unwrap_or(Value::Null),
-        "rubric_digest": report.get("rubric_digest").cloned().unwrap_or_else(|| json!(rubric_digest_sha256())),
+        "rubric_digest": report.get("rubric_digest").cloned().unwrap_or(Value::Null),
+        "assessed_at": report.get("assessed_at").cloned().unwrap_or(Value::Null),
+        "valid_until": report.pointer("/verification/valid_until").cloned().unwrap_or(Value::Null),
         "app": report.get("app").cloned().unwrap_or(Value::Null),
         "app_surfaces": report.get("app_surfaces").cloned().unwrap_or(Value::Null),
         "conformance": report.get("conformance").cloned().unwrap_or(Value::Null),
         "dimensions": report.get("dimensions").cloned().unwrap_or(Value::Null),
         "platinum_invariants": report.get("platinum_invariants").cloned().unwrap_or(Value::Null),
-        "computed_verdict": report.get("computed_verdict").cloned().unwrap_or(Value::Null),
+        "ui_ux_audit": report.get("ui_ux_audit").cloned().unwrap_or(Value::Null),
+        "media_artifact_audit": report.get("media_artifact_audit").cloned().unwrap_or(Value::Null),
         "blind_agent_friction": report.get("blind_agent_friction").cloned().unwrap_or(Value::Null),
+        "tickets": report.get("tickets").cloned().unwrap_or(Value::Null),
+        "capabilities": report.get("capabilities").cloned().unwrap_or(Value::Null),
+        "computed_verdict": report.get("computed_verdict").cloned().unwrap_or(Value::Null),
     });
     serde_json::to_vec(&canonical).unwrap_or_default()
 }
@@ -86,6 +182,19 @@ pub fn sign_report(
         .as_str()
         .ok_or_else(|| "report missing app.commit_sha".to_string())?
         .to_string();
+    if report
+        .get("rubric_digest")
+        .and_then(Value::as_str)
+        .is_none()
+    {
+        report["rubric_digest"] = json!(rubric_digest_sha256());
+    }
+    if let Some(vu) = valid_until {
+        if !report["verification"].is_object() {
+            report["verification"] = json!({});
+        }
+        report["verification"]["valid_until"] = json!(vu);
+    }
     let payload = canonical_signing_payload(report);
     let digest = format!("sha256:{}", hex_encode(&Sha256::digest(&payload)));
     let sig = sk.sign(&payload);
@@ -246,9 +355,13 @@ pub fn verify_report_trust(
         }
     }
 
-    if pol.require_non_expired
-        && let Some(vu) = report["verification"]["valid_until"].as_str()
-    {
+    if pol.require_non_expired {
+        let Some(vu) = report["verification"]["valid_until"].as_str() else {
+            return Err(
+                "verified report missing mandatory verification.valid_until expiration timestamp"
+                    .to_string(),
+            );
+        };
         let vu_ts = parse_rfc3339_utc(vu)
             .ok_or_else(|| format!("invalid verification.valid_until timestamp '{vu}'"))?;
         if now_unix > vu_ts {
@@ -256,12 +369,16 @@ pub fn verify_report_trust(
         }
     }
 
-    if let Some(rd) = report.get("rubric_digest").and_then(Value::as_str) {
-        let expected_rd = rubric_digest_sha256();
-        if rd != expected_rd {
+    let expected_rd = rubric_digest_sha256();
+    match report.get("rubric_digest").and_then(Value::as_str) {
+        Some(rd) if rd == expected_rd => {}
+        Some(rd) => {
             return Err(format!(
                 "rubric_digest '{rd}' does not match authoritative rubric '{expected_rd}'"
             ));
+        }
+        None => {
+            return Err("verified report missing mandatory rubric_digest binding".to_string());
         }
     }
 
@@ -468,5 +585,24 @@ mod tests {
         let mut tampered = rep.clone();
         tampered["computed_verdict"]["total_score"] = json!(99);
         assert!(verify_report_trust(&tampered, Some(&policy), now).is_err());
+
+        // 9. Missing valid_until when require_non_expired=true -> FAIL
+        let mut no_exp = sample_report();
+        sign_report(
+            &mut no_exp,
+            &sk_hex,
+            "ci-signer-2026",
+            "https://token.actions.githubusercontent.com",
+            "axp-assess.yml",
+            "run-102",
+            None,
+        )
+        .unwrap();
+        assert!(verify_report_trust(&no_exp, Some(&policy), now).is_err());
+
+        // 10. Tampered valid_until after signing -> FAIL (bound in canonical payload!)
+        let mut extended = rep.clone();
+        extended["verification"]["valid_until"] = json!("2099-01-01T00:00:00Z");
+        assert!(verify_report_trust(&extended, Some(&policy), now).is_err());
     }
 }

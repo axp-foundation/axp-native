@@ -146,6 +146,17 @@ pub fn validate_ledger(ledger: &ObligationLedger, repo_root: &Path) -> Vec<Strin
                         "rubric dimension '{did}' missing from spec/ledger.json"
                     ));
                 }
+                if let Some(checks) = dim["checks"].as_array() {
+                    for chk in checks {
+                        if let Some(cid) = chk["id"].as_str()
+                            && !covered_clauses.contains(cid)
+                        {
+                            errors.push(format!(
+                                "rubric check '{cid}' missing from spec/ledger.json"
+                            ));
+                        }
+                    }
+                }
             }
         }
     }

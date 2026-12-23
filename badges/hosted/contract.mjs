@@ -42,12 +42,17 @@ export function resolve(req, record) {
     const exp = Date.parse(record.valid_until)
     if (!Number.isFinite(exp)) fail(503)
     if (exp < Date.now()) fail(410)
+  } else if (record.verification_status === 'verified') {
+    fail(503)
   }
   const hasProvenance = record.provenance && typeof record.provenance.issuer === 'string' &&
     record.provenance.issuer.length > 0 && typeof record.provenance.workflow === 'string' &&
     record.provenance.workflow.length > 0 && typeof record.provenance.run_id === 'string' &&
-    record.provenance.run_id.length > 0
-  if (record.verification_status === 'verified' && !hasProvenance) fail(503)
+    record.provenance.run_id.length > 0 &&
+    typeof record.provenance.signature_digest === 'string' &&
+    /^sha256:[0-9a-f]{64}$/.test(record.provenance.signature_digest)
+  const hasCommit = typeof record.commit_sha === 'string' && /^[0-9a-f]{40}$/.test(record.commit_sha)
+  if (record.verification_status === 'verified' && (!hasProvenance || !hasCommit)) fail(503)
   const selfAssessed = record.verification_status !== 'verified'
   const file = 'axp-'+tier+'.svg'
   switch (req.kind) {

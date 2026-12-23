@@ -4,112 +4,150 @@
   "rows": [
     {
       "id": "HI-1",
-      "source_clause": "PLATINUM.md §3.1 / rubric.json HI-1",
+      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-1",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/conformance.rs",
       "evidence": "ConformanceEvidence (runner_sha256, candidate_commit_sha, exit_code=0, output_sha256) or direct --conformance-bin execution",
-      "positive_tests": ["conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs"],
-      "negative_tests": ["conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs"],
+      "positive_tests": [
+        "conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs"
+      ],
+      "negative_tests": [
+        "conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs"
+      ],
       "ci_job": "rust",
       "status": "partial",
       "remaining_work": "Legacy --conformance-passed CLI boolean still accepted for local dev convenience; strict E3 CI runs must supply --conformance-bin or bound --conformance-evidence"
     },
     {
       "id": "HI-2",
-      "source_clause": "PLATINUM.md §3.1 / rubric.json HI-2",
+      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-2",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/conformance.rs",
       "evidence": "Portable CiEvidence (provider, commit_sha, conformance_job_passed, required_for_release_branch, branch_protection_verified) or --repo workflow scan",
-      "positive_tests": ["conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs", "probes::tests::ci_workflow_verifier_detects_blocking_and_non_blocking_conformance"],
-      "negative_tests": ["conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs", "probes::tests::ci_workflow_verifier_detects_blocking_and_non_blocking_conformance"],
+      "positive_tests": [
+        "conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs",
+        "probes::tests::ci_workflow_verifier_detects_blocking_and_non_blocking_conformance"
+      ],
+      "negative_tests": [
+        "conformance::tests::conformance_and_ci_evidence_valid_and_defective_pairs",
+        "probes::tests::ci_workflow_verifier_detects_blocking_and_non_blocking_conformance"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None for portable evidence verification; live GitHub branch-protection API fetch remains external to offline verifier"
     },
     {
       "id": "HI-3",
-      "source_clause": "PLATINUM.md §1.1 / rubric.json HI-3",
+      "source_clause": "PLATINUM.md \u00a71.1 / rubric.json HI-3",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/conformance.rs",
       "evidence": "IsolationManifest (runner_sha256, cert-workflow external harness scan separate from dev tests)",
-      "positive_tests": ["conformance::tests::external_harness_audit_separates_cert_workflow_from_dev_tests"],
-      "negative_tests": ["conformance::tests::external_harness_audit_separates_cert_workflow_from_dev_tests"],
+      "positive_tests": [
+        "conformance::tests::external_harness_audit_separates_cert_workflow_from_dev_tests"
+      ],
+      "negative_tests": [
+        "conformance::tests::external_harness_audit_separates_cert_workflow_from_dev_tests"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
     },
     {
       "id": "HI-4",
-      "source_clause": "PLATINUM.md §3.1 / rubric.json HI-4",
+      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-4",
       "applicability": "app_surfaces.gui == true",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Measured UI tree bounds (non-zero, non-identical) + scenario layout/resize/scroll predicates",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "partial",
       "remaining_work": "Generic resize/scroll layout delta supported via declarative scenarios; automatic layout mutation without scenario file remains app-specific"
     },
     {
       "id": "HI-5",
-      "source_clause": "PLATINUM.md §3.1 / rubric.json HI-5",
+      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-5",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Zero inline base64 violations + /artifacts PUT/GET/Range/403 + non-degenerate PNG/PDF header validation",
-      "positive_tests": ["probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs", "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs", "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs",
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs",
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
     },
     {
       "id": "HI-6",
-      "source_clause": "PLATINUM.md §3.1 / ANAS-06 / rubric.json HI-6",
+      "source_clause": "PLATINUM.md \u00a73.1 / ANAS-06 / rubric.json HI-6",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/scenarios.rs",
       "evidence": "Terminal job.status=exited polling + distinct job_ids + independent observer predicates + 100% execution trace coverage",
-      "positive_tests": ["probes::tests::no_stubs_verification_rejects_omitted_stub_count_and_partial_enumeration", "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::no_stubs_verification_rejects_omitted_stub_count_and_partial_enumeration", "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::no_stubs_verification_rejects_omitted_stub_count_and_partial_enumeration",
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::no_stubs_verification_rejects_omitted_stub_count_and_partial_enumeration",
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
     },
     {
       "id": "HI-7",
-      "source_clause": "PLATINUM.md §3.1 / ANAS-05 / rubric.json HI-7",
+      "source_clause": "PLATINUM.md \u00a73.1 / ANAS-05 / rubric.json HI-7",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "2-session state revision+content comparison + cross-session artifact PUT->GET + declarative observer scenario predicates + coherence_trace",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "partial",
       "remaining_work": "Live cross-session state+artifact & declarative scenario observer implemented; live GUI-to-backend shadow-store divergence without an independent GUI observer requires app-level scenario fixture"
     },
     {
       "id": "HI-8",
-      "source_clause": "PLATINUM.md §3.1 / rubric.json HI-8",
+      "source_clause": "PLATINUM.md \u00a73.1 / rubric.json HI-8",
       "applicability": "all_apps",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/main.rs",
       "evidence": "Blind-agent friction budgets (scenarios>=3, schema_errors=0, failed_rate<=0.02, retry_rate<=0.10) independently recomputed in verify",
-      "positive_tests": ["tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"],
-      "negative_tests": ["tests::verify_audit_report_semantics_rejects_tampered_scores_and_tiers"],
+      "positive_tests": [
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "negative_tests": [
+        "tests::verify_audit_report_semantics_rejects_tampered_scores_and_tiers"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -122,8 +160,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Live /.well-known/axp, session.open, unbounded axp.index + axp.describe, manifest 0700/0600 check",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -136,8 +178,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Strict schemas, annotations, live read_only & dry_run invariance over AXP 1.0 job.start + job.status",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -150,8 +196,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "state.list, state.read monotonic revisions, state.subscribe, measured UI tree bounds, 2-session state coherence",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -164,8 +214,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Complete axp.describe schemas, typed error diagnostics, single-line descriptions",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -178,8 +232,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "job.start -> job.status terminal polling, SSE stream resume",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -192,8 +250,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Artifact offloaded media, SHA-256 digest, non-degenerate PNG/PDF validation, zero inline base64",
-      "positive_tests": ["probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::artifact_content_validator_rejects_1x1_png_and_empty_pdf_stubs"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -206,8 +268,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Artifact persistence, undo/rollback contracts, durable session checks",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "partial",
       "remaining_work": "Live process-restart recovery requires external supervisor or scenario recovery step"
@@ -220,8 +286,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "state://host/presence probe + approval staging",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -234,8 +304,12 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "Auth rejection, grant denial (-32002 / HTTP 403), strict unknown-field schema rejection",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
@@ -248,95 +322,1094 @@
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/probes.rs",
       "evidence": "HTTP Range 206/416 artifact reads, bounded payloads, friction budgets",
-      "positive_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
-      "negative_tests": ["probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"],
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
     },
     {
       "id": "TRUST-01",
-      "source_clause": "Mandate §4A / SCORING.md §6 (Verifier-Controlled Trust Policy)",
+      "source_clause": "Mandate \u00a74A / SCORING.md \u00a76 (Verifier-Controlled Trust Policy)",
       "applicability": "verified_credentials",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/trust.rs",
       "evidence": "trust-policy.json signer lookup, Ed25519 verify_strict, canonical SHA-256 digest, commit/project/workflow/issuer binding, expiry, revocation",
-      "positive_tests": ["trust::tests::trust_policy_valid_and_defective_pairs"],
-      "negative_tests": ["trust::tests::trust_policy_valid_and_defective_pairs"],
+      "positive_tests": [
+        "trust::tests::trust_policy_valid_and_defective_pairs"
+      ],
+      "negative_tests": [
+        "trust::tests::trust_policy_valid_and_defective_pairs"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "Production Fulcio/Sigstore root key rotation authority requires owner ratification"
     },
     {
       "id": "TRUST-02",
-      "source_clause": "Mandate §4A / badges/hosted/contract.mjs (Fail-Closed Badge Trust)",
+      "source_clause": "Mandate \u00a74A / badges/hosted/contract.mjs (Fail-Closed Badge Trust)",
       "applicability": "hosted_badges",
       "category": "black_box_cert",
       "component": "badges/hosted",
       "enforcement": "badges/hosted/contract.mjs",
       "evidence": "Missing/unknown verification_status renders SELF-ASSESSED; verified without provenance fails 503; expired valid_until fails 410",
-      "positive_tests": ["badges/hosted/test.mjs"],
-      "negative_tests": ["badges/hosted/test.mjs"],
+      "positive_tests": [
+        "badges/hosted/test.mjs"
+      ],
+      "negative_tests": [
+        "badges/hosted/test.mjs"
+      ],
       "ci_job": "badges",
       "status": "implemented",
       "remaining_work": "None"
     },
     {
       "id": "VERIFY-01",
-      "source_clause": "Mandate §4D (Authoritative Rubric Recomputation & Forged N/A Rejection)",
+      "source_clause": "Mandate \u00a74D (Authoritative Rubric Recomputation & Forged N/A Rejection)",
       "applicability": "all_reports",
       "category": "black_box_cert",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/main.rs",
       "evidence": "verify_audit_report_semantics_with_policy rejects forged N/A, unexpected/duplicate/missing check IDs, forged points_possible/awarded, and tier mismatches",
-      "positive_tests": ["tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"],
-      "negative_tests": ["tests::verify_audit_report_semantics_rejects_tampered_scores_and_tiers", "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"],
+      "positive_tests": [
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "negative_tests": [
+        "tests::verify_audit_report_semantics_rejects_tampered_scores_and_tiers",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
     },
     {
       "id": "CALIB-01",
-      "source_clause": "Mandate §4D / SCORING.md §7 (Calibration Pipeline & Cross-Language Vectors)",
+      "source_clause": "Mandate \u00a74D / SCORING.md \u00a77 (Calibration Pipeline & Cross-Language Vectors)",
       "applicability": "pre_1_0_calibration",
       "category": "calibration",
       "component": "axp-assess",
       "enforcement": "crates/axp-assess/src/calibrate.rs",
       "evidence": "axp-assess calibrate + spec/vectors/scoring-vectors.json + spec/vectors/verify-vectors.mjs",
-      "positive_tests": ["calibrate::tests::calibration_flags_insufficient_apps_and_computes_sensitivity", "spec/vectors/verify-vectors.mjs"],
-      "negative_tests": ["calibrate::tests::calibration_flags_insufficient_apps_and_computes_sensitivity"],
+      "positive_tests": [
+        "calibrate::tests::calibration_flags_insufficient_apps_and_computes_sensitivity",
+        "spec/vectors/verify-vectors.mjs"
+      ],
+      "negative_tests": [
+        "calibrate::tests::calibration_flags_insufficient_apps_and_computes_sensitivity"
+      ],
       "ci_job": "rust",
       "status": "partial",
       "remaining_work": "Calibration infrastructure and cross-language vectors implemented; >=4 distinct real application calibration datasets needed before freezing 1.0 weights"
     },
     {
       "id": "COV-01",
-      "source_clause": "Mandate §4E / COVERAGE.md (Static Coverage & Operation-Boundary Rule)",
+      "source_clause": "Mandate \u00a74E / COVERAGE.md (Static Coverage & Operation-Boundary Rule)",
       "applicability": "source_assisted_diagnostics",
       "category": "static_coverage",
       "component": "axp-coverage-codegraph",
       "enforcement": "crates/axp-coverage-codegraph/src/lib.rs",
       "evidence": "calib_01..calib_11 + Unwired AXP caps & GUI bypasses reporting",
-      "positive_tests": ["calibration::calib_11_wired_registration_vs_unwired_stub_with_expected_inventory"],
-      "negative_tests": ["calibration::calib_11_wired_registration_vs_unwired_stub_with_expected_inventory"],
+      "positive_tests": [
+        "calibration::calib_11_wired_registration_vs_unwired_stub_with_expected_inventory"
+      ],
+      "negative_tests": [
+        "calibration::calib_11_wired_registration_vs_unwired_stub_with_expected_inventory"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "None"
     },
     {
       "id": "GOV-01",
-      "source_clause": "Mandate §7 (Standards & Future Exam Governance)",
+      "source_clause": "Mandate \u00a77 (Standards & Future Exam Governance)",
       "applicability": "all_credentials",
       "category": "governance",
       "component": "spec",
       "enforcement": "spec/GOVERNANCE.md",
       "evidence": "Documented evidence control, version transitions, revocation, appeals, and non-inference exam boundaries",
-      "positive_tests": ["axp-assess check-ledger"],
-      "negative_tests": ["axp-assess check-ledger"],
+      "positive_tests": [
+        "axp-assess check-ledger"
+      ],
+      "negative_tests": [
+        "axp-assess check-ledger"
+      ],
       "ci_job": "rust",
       "status": "implemented",
       "remaining_work": "Owner ratification required for production root-of-trust authority and TTL policy before 1.0 freeze"
+    },
+    {
+      "id": "d1.l0_discovery_document",
+      "source_clause": "rubric.json D1/d1.l0_discovery_document (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Unauthenticated GET <base> returns an RFC 0000 L0 DiscoveryDocument without exposing profiles, tools, or auth posture.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d1.session_open_profiles",
+      "source_clause": "rubric.json D1/d1.session_open_profiles (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Authenticated session.open returns negotiated AXP 1.0.0 profiles (axp.core, axp.execution, axp.state, axp.artifact) and grants.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d1.lazy_index_and_describe",
+      "source_clause": "rubric.json D1/d1.lazy_index_and_describe (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Supports lazy tool discovery through axp.index, axp.describe, and axp.describe_batch.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d1.local_endpoint_manifest",
+      "source_clause": "rubric.json D1/d1.local_endpoint_manifest (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Local desktop apps write an RFC 0000 LocalEndpointManifest inside a 0700 directory with 0600 file permissions and headless launch metadata.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d1.blind_discovery_success",
+      "source_clause": "rubric.json D1/d1.blind_discovery_success (self_audit, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Unprivileged blind agent discovers profiles, tools, and state:// URIs strictly through AXP 1.0.0.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d2.typed_capability_schemas",
+      "source_clause": "rubric.json D2/d2.typed_capability_schemas (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Every capability in axp.index declares strict JSON Schema definitions for inputs, outputs, and typed errors.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d2.capability_annotations",
+      "source_clause": "rubric.json D2/d2.capability_annotations (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Capabilities set accurate CapabilityAnnotations (read_only, requires_approval) and read_only capabilities never mutate state.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d2.no_noop_stubs",
+      "source_clause": "rubric.json D2/d2.no_noop_stubs (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Every capability advertised in axp.index maps 1:1 to a live handler with real observable effect (HI-6).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d2.mutation_safety_contracts",
+      "source_clause": "rubric.json D2/d2.mutation_safety_contracts (probe, 2 pts)",
+      "applicability": "app_surfaces.mutations == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Mutating capabilities support idempotency_key (idempotency_conflict), dry_run preview, and expected_revision (revision_conflict).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d2.semantic_execution_coverage",
+      "source_clause": "rubric.json D2/d2.semantic_execution_coverage (self_audit, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Blind agent completes core domain workflows exclusively through semantic capabilities.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d3.state_uri_addressing",
+      "source_clause": "rubric.json D3/d3.state_uri_addressing (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Exposes authoritative state under canonical state:// URIs via state.list, state.read, and state.read_batch.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d3.monotonic_revisions",
+      "source_clause": "rubric.json D3/d3.monotonic_revisions (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "State snapshots and updates carry monotonic revisions for drift and conflict detection.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d3.resumable_state_subscribe",
+      "source_clause": "rubric.json D3/d3.resumable_state_subscribe (conformance, 2 pts)",
+      "applicability": "app_surfaces.streams == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "/state/subscribe supports from_seq (Last-Event-ID takes priority) and returns -32005 / HTTP 409 replay_gap with earliest_seq and latest_seq for expired sequences.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d3.measured_ui_tree_projection",
+      "source_clause": "rubric.json D3/d3.measured_ui_tree_projection (probe, 2 pts)",
+      "applicability": "app_surfaces.gui == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Serves a live revisioned state:// UI tree with real measured x, y, width, height, scale, pagination, and coalesced diffs (HI-4).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "partial",
+      "remaining_work": "Generic live probe covers structural/cross-session invariants; app-specific mutation/layout/restart verification uses declarative scenarios"
+    },
+    {
+      "id": "d3.unified_state_coherence",
+      "source_clause": "rubric.json D3/d3.unified_state_coherence (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "AXP backend, live GUI view, state:// URIs, and saved files on disk stay coherent on the same revision without echo loops (HI-7).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "partial",
+      "remaining_work": "Generic live probe covers structural/cross-session invariants; app-specific mutation/layout/restart verification uses declarative scenarios"
+    },
+    {
+      "id": "d4.runtime_schema_introspection",
+      "source_clause": "rubric.json D4/d4.runtime_schema_introspection (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Schemas, preconditions, and constraints are introspectable live through axp.index, axp.describe, and axp.describe_batch.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d4.typed_failure_diagnostics",
+      "source_clause": "rubric.json D4/d4.typed_failure_diagnostics (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Failures return RFC 0010 typed error codes with field_path, retryability metadata, and actionable recovery hints.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d4.constraint_and_unit_metadata",
+      "source_clause": "rubric.json D4/d4.constraint_and_unit_metadata (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Capabilities and state nodes expose value bounds, units, enums, and minimal valid examples.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d4.contextual_next_actions",
+      "source_clause": "rubric.json D4/d4.contextual_next_actions (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Responses surface valid follow-up capabilities and clear reasons when an action is blocked.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d4.zero_docs_onboarding",
+      "source_clause": "rubric.json D4/d4.zero_docs_onboarding (self_audit, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Blind agent self-corrects from typed diagnostics and completes scenarios without external docs.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d5.job_lifecycle_contract",
+      "source_clause": "rubric.json D5/d5.job_lifecycle_contract (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Uses AXP 1.0.0's closed job_status set (pending, running, awaiting_approval, exited, killed, failed, interrupted) with job.cancel ending in killed.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d5.resumable_job_attach",
+      "source_clause": "rubric.json D5/d5.resumable_job_attach (conformance, 2 pts)",
+      "applicability": "app_surfaces.streams == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "/job/attach streams resumable SSE using from_offset, with HTTP Last-Event-ID taking priority.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d5.nonblocking_control_calls",
+      "source_clause": "rubric.json D5/d5.nonblocking_control_calls (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "job.status, job.cancel, and job.respond never block behind heavy compute or media jobs.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d5.timeouts_and_idempotency",
+      "source_clause": "rubric.json D5/d5.timeouts_and_idempotency (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Supports wait_ms, explicit timeouts, idempotency_key deduplication, and structured failure termination.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d5.concurrent_job_resilience",
+      "source_clause": "rubric.json D5/d5.concurrent_job_resilience (self_audit, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Blind agent drives concurrent, cancelled, and resumed jobs with verified terminal job_status outcomes.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d6.artifact_offloaded_media",
+      "source_clause": "rubric.json D6/d6.artifact_offloaded_media (conformance, 2 pts)",
+      "applicability": "app_surfaces.media == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Discrete media uses ArtifactMeta (id, media_type, byte_len) on PUT /artifacts and ArtifactRef (artifact_id, media_type, byte_len) in job results with 64-char SHA-256 hex digests, HTTP Range / 206 / 416 reads, and artifact.read grants.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d6.zero_external_harness",
+      "source_clause": "rubric.json D6/d6.zero_external_harness (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Verification requires zero Chromium, Playwright, Puppeteer, Selenium, CDP, OS GUI click drivers, or outside media test suites (HI-3).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d6.frame_locked_masked_capture",
+      "source_clause": "rubric.json D6/d6.frame_locked_masked_capture (probe, 2 pts)",
+      "applicability": "app_surfaces.gui == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Visual capture pins to a revision/epoch, masks sensitive regions before cropping, enforces image permissions, and delivers via axp.artifact with zero inline base64 (HI-4, HI-5).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "partial",
+      "remaining_work": "Generic live probe covers structural/cross-session invariants; app-specific mutation/layout/restart verification uses declarative scenarios"
+    },
+    {
+      "id": "d6.deterministic_perception_metrics",
+      "source_clause": "rubric.json D6/d6.deterministic_perception_metrics (probe, 2 pts)",
+      "applicability": "app_surfaces.gui == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Exposes machine-readable UI quality metrics (clipped, overlapping, target size, contrast, blank renders, asset load status) natively over AXP.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d6.independent_checker_audit",
+      "source_clause": "rubric.json D6/d6.independent_checker_audit (self_audit, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Fresh independent AXP-only checker runs active consistency probes (resize, scroll, or mutate then assert UI bounds/revision change; write then assert revision/artifact change) to catch fabricated measurements and silent no-ops, verifying state, UI geometry, axp.artifact integrity, and real mutations without trusting self-reported success.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d7.crash_safe_artifact_refs",
+      "source_clause": "rubric.json D7/d7.crash_safe_artifact_refs (probe, 2 pts)",
+      "applicability": "app_surfaces.media == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "axp.artifact SHA-256 references remain immutable and byte-integrity verifiable across restarts.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d7.reversible_mutations",
+      "source_clause": "rubric.json D7/d7.reversible_mutations (probe, 2 pts)",
+      "applicability": "app_surfaces.mutations == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Mutating capabilities support undo_token or compensating rollback actions with verified state parity.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d7.atomic_writes_and_conflicts",
+      "source_clause": "rubric.json D7/d7.atomic_writes_and_conflicts (probe, 2 pts)",
+      "applicability": "app_surfaces.mutations == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Writes apply atomically and reject stale expected_revision values with revision_conflict.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d7.durable_session_persistence",
+      "source_clause": "rubric.json D7/d7.durable_session_persistence (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "When declared, lifecycle.durable and reattachable sessions persist receipts, job history, and staged mutations across restarts.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d7.rollback_and_restart_audit",
+      "source_clause": "rubric.json D7/d7.rollback_and_restart_audit (self_audit, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Blind agent triggers faults, restarts, and verifies recovery (undo_token rollback when mutations is true; session and job restart parity when read-only).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "partial",
+      "remaining_work": "Generic live probe covers structural/cross-session invariants; app-specific mutation/layout/restart verification uses declarative scenarios"
+    },
+    {
+      "id": "d8.standard_presence_uri",
+      "source_clause": "rubric.json D8/d8.standard_presence_uri (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Serves state://host/presence matching AXP 1.0.0 (actor in human|agent|idle|unknown, busy, updated_at_millis, reason).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d8.human_priority_handoff",
+      "source_clause": "rubric.json D8/d8.human_priority_handoff (probe, 2 pts)",
+      "applicability": "app_surfaces.human_codriving == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "When actor is human and busy is true (or within activity timeout), agent UI writes pause, queue, or return a conflict.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d8.approval_staging_and_respond",
+      "source_clause": "rubric.json D8/d8.approval_staging_and_respond (probe, 2 pts)",
+      "applicability": "app_surfaces.mutations == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "High-impact capabilities declare requires_approval: true, pause in awaiting_approval, and resolve via job.respond.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d8.opaque_element_handles",
+      "source_clause": "rubric.json D8/d8.opaque_element_handles (probe, 2 pts)",
+      "applicability": "app_surfaces.gui == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "UI controls use session-scoped opaque element handles tied to the current revision and reject stale or forged handles.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d8.co_driving_conflict_audit",
+      "source_clause": "rubric.json D8/d8.co_driving_conflict_audit (self_audit, 2 pts)",
+      "applicability": "app_surfaces.human_codriving == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Blind agent handles concurrent human edits, approval gates, and takeover expiry without lost updates.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "partial",
+      "remaining_work": "Generic live probe covers structural/cross-session invariants; app-specific mutation/layout/restart verification uses declarative scenarios"
+    },
+    {
+      "id": "d9.transport_and_origin_auth",
+      "source_clause": "rubric.json D9/d9.transport_and_origin_auth (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Defaults to loopback or 0600 UDS with bearer token authentication and strict Host/Origin checks.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d9.grants_and_delegation",
+      "source_clause": "rubric.json D9/d9.grants_and_delegation (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Enforces fs and artifact.read grants (-32002 / HTTP 403 when missing) and monotonic session.delegate attenuation.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d9.strict_request_validation",
+      "source_clause": "rubric.json D9/d9.strict_request_validation (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Strict request validation rejects unknown_field, duplicate_field, path traversal, and digest-mismatched artifacts with typed errors.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d9.honest_enforced_by_and_sandbox",
+      "source_clause": "rubric.json D9/d9.honest_enforced_by_and_sandbox (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Reports honest enforced_by metadata and applies fail-closed OS sandboxing (enforced_by: os) where untrusted code or content runs.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d9.mask_before_crop",
+      "source_clause": "rubric.json D9/d9.mask_before_crop (probe, 1 pts)",
+      "applicability": "app_surfaces.gui == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Masks sensitive regions across the full frame before cropping, resizing, or encoding visual captures.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d9.hidden_admin_approval_tools",
+      "source_clause": "rubric.json D9/d9.hidden_admin_approval_tools (probe, 1 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Hides admin approval tools from unprivileged agent schemas and restricts approval resolution to authorized job.respond callers.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d10.bounded_token_payloads",
+      "source_clause": "rubric.json D10/d10.bounded_token_payloads (conformance, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Responses stay compact with pagination and zero inline binary bloat (including rejecting optional inline_base64 for media).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d10.byte_range_artifact_reads",
+      "source_clause": "rubric.json D10/d10.byte_range_artifact_reads (conformance, 2 pts)",
+      "applicability": "app_surfaces.media == true",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "GET /artifacts/{id} supports HTTP Range returning 206 Partial Content with Content-Range or 416 Range Not Satisfiable.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d10.operational_limits_enforced",
+      "source_clause": "rubric.json D10/d10.operational_limits_enforced (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Advertises and enforces max_artifact_bytes, artifact_ttl_s, sse_replay_buffer_events, sse_heartbeat_ms, ui_tree_max_nodes_per_page, and max_concurrent_captures.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d10.batch_and_delta_efficiency",
+      "source_clause": "rubric.json D10/d10.batch_and_delta_efficiency (probe, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Supports axp.describe_batch, state.read_batch, and coalesced state/UI diffs to minimize round-trips.",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
+    },
+    {
+      "id": "d10.friction_budgets_met",
+      "source_clause": "rubric.json D10/d10.friction_budgets_met (self_audit, 2 pts)",
+      "applicability": "all_apps",
+      "category": "black_box_cert",
+      "component": "axp-assess",
+      "enforcement": "crates/axp-assess/src/probes.rs",
+      "evidence": "Blind-agent run meets Platinum friction budgets (min_scenarios_run >= 3, max_schema_errors == 0, max_failed_job_rate <= 0.02, max_retry_rate <= 0.10).",
+      "positive_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes"
+      ],
+      "negative_tests": [
+        "probes::tests::defective_servers_are_rejected_by_live_axp_1_0_probes",
+        "tests::verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict"
+      ],
+      "ci_job": "rust",
+      "status": "implemented",
+      "remaining_work": "None"
     }
   ]
 }

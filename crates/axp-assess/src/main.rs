@@ -94,6 +94,9 @@ enum Commands {
         /// Optional path to `ScenarioEvidence` JSON emitted by `axp-assess run-scenarios`.
         #[arg(long)]
         scenario_evidence: Option<PathBuf>,
+        /// Optional verifier `trust-policy.json` to authenticate `--conformance-evidence`, `--ci-evidence`, and `--scenario-evidence`.
+        #[arg(long)]
+        trust_policy: Option<PathBuf>,
         /// Emit schema-valid JSON audit report to stdout.
         #[arg(long)]
         json: bool,
@@ -117,6 +120,9 @@ enum Commands {
         /// Public evidence report URL.
         #[arg(long, default_value = "https://axp.dev/evidence/example")]
         evidence_url: String,
+        /// Optional verifier `trust-policy.json` (required when exporting a `verified` report).
+        #[arg(long)]
+        trust_policy: Option<PathBuf>,
         /// Output file path (stdout if omitted).
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -182,6 +188,12 @@ enum Commands {
         /// Timeout in seconds.
         #[arg(long, default_value_t = 15)]
         timeout: u64,
+        /// Optional 64-char hex Ed25519 signing seed to cryptographically authenticate emitted `ScenarioEvidence`.
+        #[arg(long)]
+        sign_key_hex: Option<String>,
+        /// Key ID matching `trust-policy.json` when `--sign-key-hex` is set.
+        #[arg(long)]
+        key_id: Option<String>,
         /// Optional output path for `ScenarioEvidence` JSON.
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -289,6 +301,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             conformance_evidence,
             ci_evidence,
             scenario_evidence,
+            trust_policy,
             json,
             output,
         } => run_test(
@@ -312,6 +325,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 conformance_evidence_path: conformance_evidence,
                 ci_evidence_path: ci_evidence,
                 scenario_evidence_path: scenario_evidence,
+                trust_policy_path: trust_policy,
             },
             json,
             output.as_deref(),
@@ -322,6 +336,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             category,
             license,
             evidence_url,
+            trust_policy,
             output,
         } => run_profile(
             &audit_report,
@@ -329,6 +344,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             &category,
             &license,
             &evidence_url,
+            trust_policy.as_deref(),
             output.as_deref(),
         ),
         Commands::Rubric { json } => {
@@ -399,19 +415,26 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             token,
             workspace,
             timeout,
+            sign_key_hex,
+            key_id,
             output,
         } => {
             let raw = fs::read_to_string(&scenarios)
                 .map_err(|e| format!("read {}: {e}", scenarios.display()))?;
             let suite: scenarios::ScenarioSuite = serde_json::from_str(&raw)
                 .map_err(|e| format!("parse scenario suite {}: {e}", scenarios.display()))?;
-            let ev = scenarios::run_scenario_suite(
+            let mut ev = scenarios::run_scenario_suite(
                 &endpoint,
                 token.as_deref(),
                 &workspace,
                 timeout,
                 &suite,
             )?;
+            if let Some(sk) = sign_key_hex {
+                let kid = key_id.as_deref().unwrap_or("scenario-runner");
+                let payload = serde_json::to_vec(&ev).unwrap_or_default();
+                ev.auth = Some(trust::sign_evidence_payload(&payload, &sk, kid)?);
+            }
             let serialized = serde_json::to_string_pretty(&ev)
                 .map_err(|e| format!("serialize scenario evidence: {e}"))?;
             if let Some(out) = output {
@@ -599,12 +622,35 @@ fn run_profile(
     category: &str,
     license: &str,
     evidence_url: &str,
+    trust_policy_path: Option<&Path>,
     output: Option<&Path>,
 ) -> Result<ExitCode, String> {
     let raw = fs::read_to_string(audit_report_path)
         .map_err(|e| format!("read {}: {e}", audit_report_path.display()))?;
     let report: Value = serde_json::from_str(&raw)
         .map_err(|e| format!("parse {}: {e}", audit_report_path.display()))?;
+    // End-to-end trust contract: refuse to export a profile from a tampered or untrusted verified report.
+    let policy = match trust_policy_path {
+        Some(p) => {
+            let raw_pol = fs::read_to_string(p)
+                .map_err(|e| format!("read trust policy {}: {e}", p.display()))?;
+            let pol: trust::TrustPolicy = serde_json::from_str(&raw_pol)
+                .map_err(|e| format!("parse trust policy {}: {e}", p.display()))?;
+            Some(pol)
+        }
+        None => None,
+    };
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let sem_errs = verify_audit_report_semantics_with_policy(&report, policy.as_ref(), now_unix);
+    if !sem_errs.is_empty() {
+        return Err(format!(
+            "cannot export profile from invalid/untrusted audit report: {}",
+            sem_errs.join("; ")
+        ));
+    }
     let profile =
         probes::build_profile_from_audit_report(&report, tagline, category, license, evidence_url)?;
     let serialized =
@@ -699,7 +745,7 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
     verify_audit_report_semantics_with_policy(instance, None, now)
 }
 
-fn verify_audit_report_semantics_with_policy(
+pub(crate) fn verify_audit_report_semantics_with_policy(
     instance: &Value,
     policy: Option<&trust::TrustPolicy>,
     now_unix: u64,
@@ -852,6 +898,14 @@ fn verify_audit_report_semantics_with_policy(
         && !blocking_tickets;
 
     let conformance_passed = instance["conformance"]["passed"].as_bool().unwrap_or(false);
+    // Cross-field consistency: conformance.passed MUST agree with HI-1 axp_conformance_pass.
+    if conformance_passed != inv_pass("axp_conformance_pass") {
+        errors.push(format!(
+            "/conformance/passed: {} contradicts /platinum_invariants/axp_conformance_pass/status ({:?})",
+            conformance_passed,
+            inv["axp_conformance_pass"]["status"].as_str()
+        ));
+    }
     let (recomputed_tier, recomputed_plat) = probes::resolve_tier_from_rubric(
         &rubric,
         conformance_passed,

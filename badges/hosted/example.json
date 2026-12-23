@@ -57,6 +57,7 @@
   "provenance": {
     "issuer": "https://token.actions.githubusercontent.com",
     "workflow": "axp-assess.yml",
-    "run_id": "123456789"
+    "run_id": "123456789",
+    "signature_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 }

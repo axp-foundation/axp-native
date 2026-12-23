@@ -36,6 +36,7 @@ pub struct TestOptions {
     pub conformance_evidence_path: Option<PathBuf>,
     pub ci_evidence_path: Option<PathBuf>,
     pub scenario_evidence_path: Option<PathBuf>,
+    pub trust_policy_path: Option<PathBuf>,
 }
 
 /// Optional 2-session Blind Agent + Independent Checker evidence file (`--self-audit`).
@@ -76,22 +77,13 @@ pub struct SelfAuditTrace {
     pub external_harness_used: Option<bool>,
     /// Legacy bare capability list (no longer sufficient for HI-6 without `execution_traces`).
     pub exercised_capabilities: Option<Vec<String>>,
-    /// Per-capability execution trace records proving terminal `exited` status and postcondition verification.
-    pub execution_traces: Option<Vec<ExecutionTraceEntry>>,
+    /// Legacy applicant-supplied execution traces (no longer earn independent HI-6 credit).
+    pub execution_traces: Option<Vec<Value>>,
     /// Structured active-mutation coherence and recovery proof for HI-7.
     pub coherence_trace: Option<CoherenceTrace>,
     pub verification_status: Option<String>,
     pub valid_until: Option<String>,
     pub provenance: Option<Value>,
-}
-
-/// Independently observed execution trace record for Verified Execution Coverage (HI-6).
-#[derive(Debug, Clone, Deserialize)]
-pub struct ExecutionTraceEntry {
-    pub capability: String,
-    pub job_id: String,
-    pub status: String,
-    pub postcondition_verified: bool,
 }
 
 /// Structured active mutation, independent observation, content comparison, and recovery proof (HI-7).
@@ -1298,8 +1290,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stub_count_opt = sa.and_then(|s| s.stub_count);
     let stub_count = stub_count_opt.unwrap_or(0);
     let all_caps_described = total_caps > 0 && described_count == total_caps;
+    let loaded_policy: Option<crate::trust::TrustPolicy> = opts
+        .trust_policy_path
+        .as_deref()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
     // Derive Verified Execution Coverage strictly from independently observed live executions
-    // plus structured `execution_traces` with terminal `exited` status and `postcondition_verified: true`.
+    // plus assessor-generated `ScenarioEvidence` (`--scenario-evidence`).
+    // Self-reported `SelfAuditTrace.execution_traces` NEVER earn independent HI-6 credit.
     let cap_set: std::collections::BTreeSet<&str> = cap_names.iter().map(String::as_str).collect();
     let mut verified_exec_caps: std::collections::BTreeSet<String> = live_verified_caps.clone();
     let mut unknown_exercised = 0usize;
@@ -1309,7 +1312,27 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         && let Ok(sc_ev) = serde_json::from_str::<crate::scenarios::ScenarioEvidence>(&raw)
     {
         trace_supplied = true;
-        if sc_ev.reused_job_ids_detected.is_empty() {
+        let auth_ok = if let Some(ref pol) = loaded_policy {
+            let mut unsigned = sc_ev.clone();
+            unsigned.auth = None;
+            let payload = serde_json::to_vec(&unsigned).unwrap_or_default();
+            match sc_ev.auth.as_ref() {
+                Some(a) => crate::trust::verify_evidence_auth(&payload, a, pol, now_unix).is_ok(),
+                None => false,
+            }
+        } else {
+            true
+        };
+        if !auth_ok {
+            tickets.push(make_ticket(
+                "self_audit",
+                "blocking",
+                "verify cryptographic authentication on --scenario-evidence",
+                "valid Ed25519 signature from trust-policy signer",
+                "scenario evidence is unsigned or failed trust policy verification",
+                None,
+            ));
+        } else if sc_ev.reused_job_ids_detected.is_empty() {
             for obs in &sc_ev.observations {
                 if !cap_set.contains(obs.capability.as_str()) {
                     unknown_exercised += 1;
@@ -1317,6 +1340,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 }
                 if obs.terminal_status == "exited"
                     && obs.postcondition_verified
+                    && obs.unaffected_preserved
                     && obs.job_id.as_deref().is_some_and(|j| !j.trim().is_empty())
                 {
                     verified_exec_caps.insert(obs.capability.clone());
@@ -1336,20 +1360,17 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             ));
         }
     }
-    if let Some(traces) = sa.and_then(|s| s.execution_traces.as_ref()) {
-        trace_supplied = true;
-        for entry in traces {
-            if !cap_set.contains(entry.capability.as_str()) {
-                unknown_exercised += 1;
-                continue;
-            }
-            if entry.status == "exited"
-                && entry.postcondition_verified
-                && !entry.job_id.trim().is_empty()
-            {
-                verified_exec_caps.insert(entry.capability.clone());
-            }
-        }
+    if sa.and_then(|s| s.execution_traces.as_ref()).is_some()
+        && opts.scenario_evidence_path.is_none()
+    {
+        tickets.push(make_ticket(
+            "self_audit",
+            "medium",
+            "self_audit.execution_traces supplied without independent --scenario-evidence",
+            "independently observed live or scenario execution evidence",
+            "self-reported postcondition_verified booleans cannot earn independent HI-6 execution credit",
+            None,
+        ));
     }
     let exercised_in_index = if trace_supplied || !verified_exec_caps.is_empty() {
         Some(verified_exec_caps.len())
@@ -1737,9 +1758,22 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     );
 
     // D6
+    let repo_harness_detected = opts.repo_path.as_deref().is_some_and(|r| {
+        crate::conformance::audit_repo_external_harness(r).forbidden_harness_detected
+    });
+    let hi_3 = if external_harness_used || repo_harness_detected {
+        "fail"
+    } else {
+        "pass"
+    };
     check_outcomes.insert(
         "d6.zero_external_harness",
-        ("pass", "probe executed strictly over AXP 1.0.0".into()),
+        (
+            hi_3,
+            format!(
+                "external_harness_used={external_harness_used}, repo_harness_detected={repo_harness_detected}"
+            ),
+        ),
     );
     check_outcomes.insert("d6.artifact_offloaded_media", (if has_artifact && digest_verified && inline_base64_violations == 0 { "pass" } else { "fail" }, format!("digest_verified={digest_verified}, inline_base64_violations={inline_base64_violations}")));
     check_outcomes.insert(
@@ -2073,11 +2107,13 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     }
     let total_score = compute_total_score_over_applicable(&dim_applicability);
 
-    // Evaluate HI-1..HI-8 using bound execution/CI/isolation evidence when available.
-    let (hi_1, _hi_1_ev) = if let Some(ref bin_path) = opts.conformance_bin {
+    // Evaluate HI-1 & HI-2 authoritatively using bound execution/CI evidence (and optional TrustPolicy).
+    let (hi_1, hi_1_ev) = if let Some(ref bin_path) = opts.conformance_bin {
         match crate::conformance::run_pinned_conformance(
             bin_path,
             &opts.endpoint,
+            &opts.workspace,
+            opts.token.as_deref(),
             &opts.commit_sha,
             opts.timeout_secs,
         ) {
@@ -2095,8 +2131,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 serde_json::from_str::<crate::conformance::ConformanceEvidence>(&s)
                     .map_err(|e| e.to_string())
             })
-            .and_then(|ev| crate::conformance::validate_conformance_evidence(&ev, &opts.commit_sha))
-        {
+            .and_then(|ev| {
+                crate::conformance::validate_conformance_evidence(
+                    &ev,
+                    &opts.commit_sha,
+                    loaded_policy.as_ref(),
+                    now_unix,
+                )
+            }) {
             Ok(()) => ("pass", "bound conformance evidence verified".to_string()),
             Err(e) => ("fail", format!("invalid conformance evidence: {e}")),
         }
@@ -2105,6 +2147,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     } else {
         ("fail", "conformance not passed".to_string())
     };
+    let conformance_passed_authoritative = hi_1 == "pass";
+
     let (ci_wired_effective, ci_evidence) = if let Some(ref ci_path) = opts.ci_evidence_path {
         match fs::read_to_string(ci_path)
             .map_err(|e| e.to_string())
@@ -2112,8 +2156,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 serde_json::from_str::<crate::conformance::CiEvidence>(&s)
                     .map_err(|e| e.to_string())
             })
-            .and_then(|ev| crate::conformance::validate_ci_evidence(&ev, &opts.commit_sha))
-        {
+            .and_then(|ev| {
+                crate::conformance::validate_ci_evidence(
+                    &ev,
+                    &opts.commit_sha,
+                    loaded_policy.as_ref(),
+                    now_unix,
+                )
+            }) {
             Ok(()) => (
                 true,
                 "portable CI + branch protection evidence verified".to_string(),
@@ -2129,14 +2179,6 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         )
     };
     let hi_2 = if ci_wired_effective { "pass" } else { "fail" };
-    let repo_harness_detected = opts.repo_path.as_deref().is_some_and(|r| {
-        crate::conformance::audit_repo_external_harness(r).forbidden_harness_detected
-    });
-    let hi_3 = if external_harness_used || repo_harness_detected {
-        "fail"
-    } else {
-        "pass"
-    };
     let hi_4 = if !has_gui_cap {
         "not_applicable"
     } else if ui_tree_measured && capture_redacted_before_crop {
@@ -2202,10 +2244,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         disqualifiers.push("open blocking audit ticket".to_string());
     }
 
-    // M1: Resolve tier directly from embedded rubric.json `tiers` table!
+    // Resolve tier using the SINGLE authoritative `conformance_passed_authoritative` outcome!
     let (tier, platinum_eligible) = resolve_tier_from_rubric(
         &rubric,
-        opts.conformance_passed,
+        conformance_passed_authoritative,
         total_score,
         &dim_scores,
         all_invariants_pass && disqualifiers.is_empty(),
@@ -2282,14 +2324,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         "app_surfaces": app_surfaces,
         "verification": verification_obj,
         "conformance": {
-            "passed": opts.conformance_passed,
+            "passed": conformance_passed_authoritative,
             "runner_version": env!("CARGO_PKG_VERSION"),
             "profiles_tested": profiles,
         },
         "platinum_invariants": {
-            "axp_conformance_pass": { "status": hi_1, "evidence": format!("conformance_passed={}", opts.conformance_passed) },
+            "axp_conformance_pass": { "status": hi_1, "evidence": hi_1_ev },
             "ci_conformance_wired": { "status": hi_2, "evidence": ci_evidence },
-            "zero_external_harness": { "status": hi_3, "evidence": "pure AXP 1.0.0 probes with zero external browser/OS harness" },
+            "zero_external_harness": {
+                "status": hi_3,
+                "evidence": format!(
+                    "external_harness_used={external_harness_used}, repo_harness_detected={repo_harness_detected}"
+                ),
+            },
             "pure_axp_gui_ux_audit": { "status": hi_4, "evidence": format!("ui_tree_measured={ui_tree_measured}, capture_redacted_before_crop={capture_redacted_before_crop}") },
             "no_inline_base64_media": { "status": hi_5, "evidence": format!("digest_verified={digest_verified}, byte_range_verified={byte_range_verified}, inline_base64_violations={inline_base64_violations}") },
             "no_noop_stubs": {
@@ -3908,6 +3955,7 @@ mod tests {
             conformance_evidence_path: None,
             ci_evidence_path: None,
             scenario_evidence_path: None,
+            trust_policy_path: None,
         }
     }
 
@@ -3959,6 +4007,74 @@ mod tests {
         assert_eq!(ev.distinct_variants.len(), 2);
         let traces = crate::scenarios::to_execution_traces_json(&ev);
         assert!(traces.as_array().is_some_and(|a| !a.is_empty()));
+
+        // Defective pair 1: Invalid conformance_evidence overrides CLI --conformance-passed=true
+        // across HI-1, conformance.passed, and tier resolution (single authoritative path).
+        let bad_conf_path =
+            std::env::temp_dir().join(format!("axp-bad-conf-{}.json", std::process::id()));
+        fs::write(
+            &bad_conf_path,
+            serde_json::to_string(&json!({
+                "schema_version": "1.0",
+                "candidate_commit_sha": "b".repeat(40), // wrong commit!
+                "endpoint": srv.endpoint,
+                "protocol_version": "1.0.0",
+                "runner_binary": "/usr/bin/axp-conformance",
+                "runner_sha256": format!("sha256:{}", "c".repeat(64)),
+                "exit_code": 0,
+                "passed": true,
+                "output_sha256": format!("sha256:{}", "d".repeat(64))
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut bad_opts = base_test_opts(srv.endpoint.clone(), None);
+        bad_opts.conformance_passed = true; // CLI claims true, but bound evidence fails!
+        bad_opts.conformance_evidence_path = Some(bad_conf_path.clone());
+        let bad_rep = run_live_probes(&bad_opts).unwrap();
+        assert_eq!(bad_rep["conformance"]["passed"], json!(false));
+        assert_eq!(
+            bad_rep["platinum_invariants"]["axp_conformance_pass"]["status"],
+            "fail"
+        );
+        assert_eq!(bad_rep["computed_verdict"]["tier"], "none");
+        let _ = fs::remove_file(&bad_conf_path);
+
+        // Defective pair 2: Self-reported execution_traces in self_audit WITHOUT independent
+        // --scenario-evidence cannot earn HI-6 pass for unprobed parameterized capabilities.
+        let sa_only_path =
+            std::env::temp_dir().join(format!("axp-sa-only-{}.json", std::process::id()));
+        fs::write(
+            &sa_only_path,
+            serde_json::to_string(&json!({
+                "scenarios_run": 3,
+                "scenarios_passed": 3,
+                "total_jobs": 10,
+                "failed_jobs": 0,
+                "retry_count": 0,
+                "schema_errors": 0,
+                "stub_count": 0,
+                "execution_traces": [
+                    { "capability": "demo.read", "job_id": "fake-1", "status": "exited", "postcondition_verified": true },
+                    { "capability": "demo.doc.edit", "job_id": "fake-2", "status": "exited", "postcondition_verified": true },
+                    { "capability": "demo.ui.inspect", "job_id": "fake-3", "status": "exited", "postcondition_verified": true }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let sa_opts = base_test_opts(srv.endpoint.clone(), Some(sa_only_path.clone()));
+        let sa_rep = run_live_probes(&sa_opts).unwrap();
+        assert!(
+            sa_rep["tickets"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|t| t["actual"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("self-reported postcondition_verified")))),
+            "expected diagnostic rejecting self-reported execution_traces"
+        );
+        let _ = fs::remove_file(&sa_only_path);
+
         drop(srv);
     }
 
@@ -4004,13 +4120,48 @@ mod tests {
         )
         .unwrap();
 
-        // 0. Clean server: all live probes execute via AXP 1.0 job.start and pass; status stays self_assessed.
+        // 0. Clean server: run real independent declarative scenario suite + live probes; status stays self_assessed.
         let clean = spawn_mock_axp_server(MockDefects::default());
-        let rep = run_live_probes(&base_test_opts(
-            clean.endpoint.clone(),
-            Some(sa_path.clone()),
-        ))
+        let sc_suite: crate::scenarios::ScenarioSuite = serde_json::from_value(json!({
+            "schema_version": "1.0",
+            "suite_id": "clean-mock-suite",
+            "grants": ["tool:demo.*", "artifact.read(*)"],
+            "steps": [
+                {
+                    "id": "s1",
+                    "capability": "demo.ui.inspect",
+                    "variant": "read_only",
+                    "params": {},
+                    "expect_status": "exited",
+                    "unaffected_state_uris": ["state://host/presence"]
+                },
+                {
+                    "id": "s2",
+                    "capability": "demo.doc.edit",
+                    "variant": "dry_run",
+                    "params": { "dry_run": true },
+                    "dry_run": true,
+                    "expect_status": "exited",
+                    "unaffected_state_uris": ["state://host/presence"]
+                }
+            ]
+        }))
         .unwrap();
+        let sc_ev = crate::scenarios::run_scenario_suite(
+            &clean.endpoint,
+            Some("boot-token"),
+            "default",
+            5,
+            &sc_suite,
+        )
+        .unwrap();
+        let sc_path =
+            std::env::temp_dir().join(format!("axp-clean-scenarios-{}.json", std::process::id()));
+        fs::write(&sc_path, serde_json::to_string(&sc_ev).unwrap()).unwrap();
+        let mut clean_opts = base_test_opts(clean.endpoint.clone(), Some(sa_path.clone()));
+        clean_opts.scenario_evidence_path = Some(sc_path.clone());
+        let rep = run_live_probes(&clean_opts).unwrap();
+        let _ = fs::remove_file(&sc_path);
         assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
         assert_eq!(
             find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
@@ -4188,11 +4339,21 @@ mod tests {
             async_running_then_exited: true,
             ..Default::default()
         });
-        let rep = run_live_probes(&base_test_opts(
-            async_ok.endpoint.clone(),
-            Some(sa_path.clone()),
-        ))
+        let async_ev = crate::scenarios::run_scenario_suite(
+            &async_ok.endpoint,
+            Some("boot-token"),
+            "default",
+            5,
+            &sc_suite,
+        )
         .unwrap();
+        let async_sc_path =
+            std::env::temp_dir().join(format!("axp-async-scenarios-{}.json", std::process::id()));
+        fs::write(&async_sc_path, serde_json::to_string(&async_ev).unwrap()).unwrap();
+        let mut async_opts = base_test_opts(async_ok.endpoint.clone(), Some(sa_path.clone()));
+        async_opts.scenario_evidence_path = Some(async_sc_path.clone());
+        let rep = run_live_probes(&async_opts).unwrap();
+        let _ = fs::remove_file(&async_sc_path);
         assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
         drop(async_ok);
 

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::probes::{
     AxpClient, TerminalJobOutcome, read_state_snapshots_pub, run_capability_to_terminal_pub,
 };
-use crate::trust::hex_encode;
+use crate::trust::{EvidenceAuth, hex_encode};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ScenarioSuite {
@@ -90,6 +90,8 @@ pub struct ScenarioEvidence {
     pub distinct_variants: Vec<String>,
     pub reused_job_ids_detected: Vec<String>,
     pub observations: Vec<StepObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<EvidenceAuth>,
 }
 
 /// Execute a declarative `ScenarioSuite` against `endpoint` using two independent AXP 1.0 sessions
@@ -176,12 +178,28 @@ pub fn run_scenario_suite(
         // Capture BEFORE snapshots strictly from the independent observer session.
         let before = read_state_snapshots_pub(&mut client, &all_uris, &obs_tok, &obs_sid);
 
-        // Execute capability on primary (or unprivileged) session and poll to terminal state.
+        // Execute capability on primary or unprivileged session.
+        // NEVER fall back to the privileged primary session when an unprivileged session cannot be established!
         let (exec_sid, exec_tok) = if step.use_unprivileged_session {
             if let Some((ref sid, ref tok)) = unpriv {
                 (sid.as_str(), tok.as_str())
             } else {
-                (primary_sid.as_str(), primary_tok.as_str())
+                observations.push(StepObservation {
+                    step_id: step.id.clone(),
+                    capability: step.capability.clone(),
+                    operation: op_name,
+                    variant: step.variant.clone(),
+                    params_sha256,
+                    job_id: None,
+                    terminal_status: "unverified".to_string(),
+                    error_code: None,
+                    passed: false,
+                    postcondition_verified: false,
+                    unaffected_preserved: true,
+                    detail: "cannot establish unprivileged session — refusing privileged fallback"
+                        .to_string(),
+                });
+                continue;
             }
         } else {
             (primary_sid.as_str(), primary_tok.as_str())
@@ -314,6 +332,7 @@ pub fn run_scenario_suite(
         distinct_variants: distinct_variants.into_iter().collect(),
         reused_job_ids_detected: reused_job_ids,
         observations,
+        auth: None,
     })
 }
 

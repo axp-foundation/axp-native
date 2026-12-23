@@ -8,7 +8,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::trust::hex_encode;
+use crate::trust::{EvidenceAuth, TrustPolicy, hex_encode, verify_evidence_auth};
 
 /// Bound evidence from executing `axp-conformance` directly against the candidate endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +22,8 @@ pub struct ConformanceEvidence {
     pub exit_code: i32,
     pub passed: bool,
     pub output_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<EvidenceAuth>,
 }
 
 /// Portable CI execution + branch-protection evidence for HI-2 (GitHub Actions, GitLab CI, Buildkite, etc.).
@@ -37,6 +39,24 @@ pub struct CiEvidence {
     pub required_for_release_branch: bool,
     #[serde(default)]
     pub branch_protection_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<EvidenceAuth>,
+}
+
+impl ConformanceEvidence {
+    pub fn canonical_payload(&self) -> Vec<u8> {
+        let mut unsigned = self.clone();
+        unsigned.auth = None;
+        serde_json::to_vec(&unsigned).unwrap_or_default()
+    }
+}
+
+impl CiEvidence {
+    pub fn canonical_payload(&self) -> Vec<u8> {
+        let mut unsigned = self.clone();
+        unsigned.auth = None;
+        serde_json::to_vec(&unsigned).unwrap_or_default()
+    }
 }
 
 /// Auditable isolated runner manifest for HI-3.
@@ -53,6 +73,8 @@ pub struct IsolationManifest {
 pub fn run_pinned_conformance(
     conformance_bin: &Path,
     endpoint: &str,
+    workspace: &str,
+    token: Option<&str>,
     candidate_commit_sha: &str,
     timeout_secs: u64,
 ) -> Result<ConformanceEvidence, String> {
@@ -60,11 +82,25 @@ pub fn run_pinned_conformance(
         .map_err(|e| format!("read conformance binary {}: {e}", conformance_bin.display()))?;
     let runner_sha256 = format!("sha256:{}", hex_encode(&Sha256::digest(&bin_bytes)));
 
-    let output = Command::new(conformance_bin)
-        .arg("--url")
+    let ws_dir = if Path::new(workspace).is_dir() {
+        workspace.to_string()
+    } else {
+        let tmp = std::env::temp_dir().join(format!("axp-conf-ws-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        tmp.display().to_string()
+    };
+
+    let mut cmd = Command::new(conformance_bin);
+    cmd.arg("--url")
         .arg(endpoint)
-        .arg("--timeout")
-        .arg(timeout_secs.to_string())
+        .arg("--workspace")
+        .arg(&ws_dir)
+        .arg("--timeout-secs")
+        .arg(timeout_secs.to_string());
+    if let Some(tok) = token {
+        cmd.arg("--token").arg(tok);
+    }
+    let output = cmd
         .output()
         .map_err(|e| format!("execute {}: {e}", conformance_bin.display()))?;
 
@@ -83,13 +119,17 @@ pub fn run_pinned_conformance(
         exit_code,
         passed: exit_code == 0,
         output_sha256,
+        auth: None,
     })
 }
 
-/// Validate a `ConformanceEvidence` record against the assessed candidate commit & protocol.
+/// Validate a `ConformanceEvidence` record against the assessed candidate commit, protocol,
+/// and (when provided) verifier-controlled `TrustPolicy`.
 pub fn validate_conformance_evidence(
     ev: &ConformanceEvidence,
     expected_commit_sha: &str,
+    policy: Option<&TrustPolicy>,
+    now_unix: u64,
 ) -> Result<(), String> {
     if ev.schema_version != "1.0" {
         return Err(format!(
@@ -118,11 +158,23 @@ pub fn validate_conformance_evidence(
             ev.exit_code
         ));
     }
+    if let Some(pol) = policy {
+        let auth = ev.auth.as_ref().ok_or_else(|| {
+            "conformance evidence is unsigned; verifier trust policy requires authenticated evidence"
+                .to_string()
+        })?;
+        verify_evidence_auth(&ev.canonical_payload(), auth, pol, now_unix)?;
+    }
     Ok(())
 }
 
-/// Validate portable CI + branch-protection evidence for HI-2.
-pub fn validate_ci_evidence(ev: &CiEvidence, expected_commit_sha: &str) -> Result<(), String> {
+/// Validate portable CI + branch-protection evidence for HI-2 (with optional `TrustPolicy` authentication).
+pub fn validate_ci_evidence(
+    ev: &CiEvidence,
+    expected_commit_sha: &str,
+    policy: Option<&TrustPolicy>,
+    now_unix: u64,
+) -> Result<(), String> {
     if ev.schema_version != "1.0" {
         return Err(format!(
             "unsupported CI evidence schema '{}'",
@@ -147,6 +199,13 @@ pub fn validate_ci_evidence(ev: &CiEvidence, expected_commit_sha: &str) -> Resul
             "CI conformance job is not verified as a required status check on the release branch"
                 .to_string(),
         );
+    }
+    if let Some(pol) = policy {
+        let auth = ev.auth.as_ref().ok_or_else(|| {
+            "CI evidence is unsigned; verifier trust policy requires authenticated evidence"
+                .to_string()
+        })?;
+        verify_evidence_auth(&ev.canonical_payload(), auth, pol, now_unix)?;
     }
     Ok(())
 }
@@ -230,11 +289,48 @@ mod tests {
             exit_code: 0,
             passed: true,
             output_sha256: format!("sha256:{}", "c".repeat(64)),
+            auth: None,
         };
-        assert!(validate_conformance_evidence(&good_conf, &sha).is_ok());
-        assert!(validate_conformance_evidence(&good_conf, &"d".repeat(40)).is_err());
+        assert!(validate_conformance_evidence(&good_conf, &sha, None, 0).is_ok());
+        assert!(validate_conformance_evidence(&good_conf, &"d".repeat(40), None, 0).is_err());
 
-        let good_ci = CiEvidence {
+        // Authenticated evidence pair with TrustPolicy
+        let sk_hex = crate::trust::hex_encode(&[0x55u8; 32]);
+        let mut signed_conf = good_conf.clone();
+        let auth = crate::trust::sign_evidence_payload(
+            &signed_conf.canonical_payload(),
+            &sk_hex,
+            "ci-key-1",
+        )
+        .unwrap();
+        let pub_hex = auth.public_key.clone();
+        signed_conf.auth = Some(auth);
+        let pol = crate::trust::TrustPolicy {
+            policy_version: "1.0".to_string(),
+            require_non_expired: true,
+            allow_self_assessed: true,
+            revoked_key_ids: vec![],
+            revoked_digests: vec![],
+            trusted_signers: vec![crate::trust::TrustedSigner {
+                key_id: "ci-key-1".to_string(),
+                public_key: pub_hex,
+                allowed_issuers: vec!["https://token.actions.githubusercontent.com".to_string()],
+                allowed_projects: vec!["*".to_string()],
+                allowed_workflows: vec!["*".to_string()],
+                not_before: None,
+                not_after: None,
+                revoked: false,
+            }],
+        };
+        assert!(validate_conformance_evidence(&signed_conf, &sha, Some(&pol), 1000).is_ok());
+        // Unsigned conformance evidence MUST fail when TrustPolicy is active!
+        assert!(validate_conformance_evidence(&good_conf, &sha, Some(&pol), 1000).is_err());
+        // Tampered conformance evidence MUST fail signature verification!
+        let mut tampered_conf = signed_conf.clone();
+        tampered_conf.endpoint = "http://evil.local".to_string();
+        assert!(validate_conformance_evidence(&tampered_conf, &sha, Some(&pol), 1000).is_err());
+
+        let mut good_ci = CiEvidence {
             schema_version: "1.0".to_string(),
             provider: "github_actions".to_string(),
             repository: "axp-foundation/demo".to_string(),
@@ -244,16 +340,23 @@ mod tests {
             conformance_job_passed: true,
             required_for_release_branch: true,
             branch_protection_verified: true,
+            auth: None,
         };
-        assert!(validate_ci_evidence(&good_ci, &sha).is_ok());
+        assert!(validate_ci_evidence(&good_ci, &sha, None, 0).is_ok());
+        assert!(validate_ci_evidence(&good_ci, &sha, Some(&pol), 1000).is_err());
+        good_ci.auth = Some(
+            crate::trust::sign_evidence_payload(&good_ci.canonical_payload(), &sk_hex, "ci-key-1")
+                .unwrap(),
+        );
+        assert!(validate_ci_evidence(&good_ci, &sha, Some(&pol), 1000).is_ok());
 
         let mut optional_ci = good_ci.clone();
         optional_ci.required_for_release_branch = false;
-        assert!(validate_ci_evidence(&optional_ci, &sha).is_err());
+        assert!(validate_ci_evidence(&optional_ci, &sha, None, 0).is_err());
 
         let mut failed_ci = good_ci;
         failed_ci.conformance_job_passed = false;
-        assert!(validate_ci_evidence(&failed_ci, &sha).is_err());
+        assert!(validate_ci_evidence(&failed_ci, &sha, None, 0).is_err());
     }
 
     #[test]

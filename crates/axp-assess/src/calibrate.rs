@@ -35,28 +35,90 @@ pub struct SensitivityRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RejectedCalibrationInput {
+    pub app_id: String,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationReport {
     pub schema_version: String,
     pub status: String,
     pub distinct_apps: usize,
     pub required_distinct_apps: usize,
+    pub surfaces_represented: Vec<String>,
     pub ready_to_freeze_weights: bool,
     pub entries: Vec<CalibrationEntry>,
+    pub rejected_inputs: Vec<RejectedCalibrationInput>,
     pub sensitivity: Vec<SensitivityRow>,
     pub notes: Vec<String>,
 }
 
+fn is_synthetic_commit_sha(sha: &str) -> bool {
+    sha.len() != 40
+        || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+        || sha.bytes().all(|b| b == sha.as_bytes()[0])
+}
+
 /// Evaluate a collection of audit-report JSON documents through the calibration pipeline.
+/// Rejects incomplete, synthetic-commit, or rubric-invalid reports before counting them toward readiness.
 pub fn run_calibration(reports: &[Value]) -> CalibrationReport {
     let mut distinct = BTreeSet::new();
+    let mut seen_commits = BTreeSet::new();
+    let mut surfaces_represented = BTreeSet::new();
     let mut entries = Vec::new();
+    let mut rejected_inputs = Vec::new();
     let mut dim_vectors: Vec<Vec<(String, f64)>> = Vec::new();
+    let expected_rubric = crate::trust::rubric_digest_sha256();
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
 
     for rep in reports {
         let org = rep["app"]["org"].as_str().unwrap_or("unknown").to_string();
         let app = rep["app"]["name"].as_str().unwrap_or("unknown").to_string();
+        let app_id = format!("{org}/{app}");
         let commit_sha = rep["app"]["commit_sha"].as_str().unwrap_or("").to_string();
-        distinct.insert(format!("{org}/{app}"));
+
+        let mut reasons = Vec::new();
+        if is_synthetic_commit_sha(&commit_sha) {
+            reasons.push(format!("invalid or synthetic commit_sha '{commit_sha}'"));
+        } else if !seen_commits.insert(commit_sha.clone()) {
+            reasons.push(format!("duplicate commit_sha '{commit_sha}'"));
+        }
+        if rep["assessed_at"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            reasons.push("missing assessed_at timestamp".to_string());
+        }
+        if rep["rubric_digest"].as_str() != Some(expected_rubric.as_str()) {
+            reasons.push("missing or mismatched rubric_digest".to_string());
+        }
+        if rep["conformance"]["passed"].as_bool() != Some(true) {
+            reasons.push("conformance.passed is not true".to_string());
+        }
+        if rep["blind_agent_friction"]["scenarios_run"]
+            .as_u64()
+            .unwrap_or(0)
+            < 3
+        {
+            reasons.push("fewer than 3 runtime scenarios_run".to_string());
+        }
+        let sem_errs = crate::verify_audit_report_semantics_with_policy(rep, None, now_unix);
+        if !sem_errs.is_empty() {
+            reasons.push(format!(
+                "failed authoritative rubric verification ({} errors)",
+                sem_errs.len()
+            ));
+        }
+        if !reasons.is_empty() {
+            rejected_inputs.push(RejectedCalibrationInput { app_id, reasons });
+            continue;
+        }
+
+        distinct.insert(app_id);
 
         let normative_score = rep["computed_verdict"]["total_score"].as_u64().unwrap_or(0);
         let tier = rep["computed_verdict"]["tier"]
@@ -69,6 +131,7 @@ pub fn run_calibration(reports: &[Value]) -> CalibrationReport {
             for (k, v) in s {
                 if v.as_bool() == Some(true) {
                     surfaces.push(k.clone());
+                    surfaces_represented.insert(k.clone());
                 }
             }
         }
@@ -146,13 +209,22 @@ pub fn run_calibration(reports: &[Value]) -> CalibrationReport {
     }
 
     let required = 4usize;
-    let ready = distinct.len() >= required;
+    let has_surface_diversity =
+        surfaces_represented.contains("gui") && surfaces_represented.contains("mutations");
+    let ready = distinct.len() >= required && has_surface_diversity;
     let mut notes = Vec::new();
-    if !ready {
+    if distinct.len() < required {
         notes.push(format!(
-            "Calibration requires >= {required} distinct real applications; only {} provided. Weights MUST NOT be frozen.",
-            distinct.len()
+            "Calibration requires >= {required} distinct valid real applications; only {} accepted ({} rejected). Weights MUST NOT be frozen.",
+            distinct.len(),
+            rejected_inputs.len()
         ));
+    }
+    if !has_surface_diversity {
+        notes.push(
+            "Calibration dataset lacks required surface diversity (must cover at least gui and mutations)."
+                .to_string(),
+        );
     }
 
     CalibrationReport {
@@ -164,8 +236,10 @@ pub fn run_calibration(reports: &[Value]) -> CalibrationReport {
         },
         distinct_apps: distinct.len(),
         required_distinct_apps: required,
+        surfaces_represented: surfaces_represented.into_iter().collect(),
         ready_to_freeze_weights: ready,
         entries,
+        rejected_inputs,
         sensitivity,
         notes,
     }
@@ -211,37 +285,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calibration_flags_insufficient_apps_and_computes_sensitivity() {
-        let rep1 = json!({
-            "app": { "org": "org", "name": "app-a", "commit_sha": "a".repeat(40) },
+    fn calibration_rejects_synthetic_and_incomplete_reports() {
+        let synthetic = json!({
+            "app": { "org": "org", "name": "fake-app", "commit_sha": "a".repeat(40) },
             "app_surfaces": { "gui": true, "mutations": true },
-            "dimensions": {
-                "D1": { "score": 10, "checks": [{ "status": "pass" }] },
-                "D2": { "score": 10, "checks": [{ "status": "pass" }] },
-                "D3": { "score": 5, "checks": [{ "status": "pass" }] }
-            },
-            "computed_verdict": { "total_score": 83, "tier": "silver" },
-            "blind_agent_friction": { "scenarios_run": 10, "scenarios_passed": 10 }
+            "dimensions": { "D1": { "score": 10, "checks": [] } },
+            "computed_verdict": { "total_score": 100, "tier": "platinum" },
+            "blind_agent_friction": { "scenarios_run": 1, "scenarios_passed": 1 }
         });
-        let rep2 = json!({
-            "app": { "org": "org", "name": "app-b", "commit_sha": "b".repeat(40) },
-            "app_surfaces": { "gui": false, "mutations": true },
-            "dimensions": {
-                "D1": { "score": 9, "checks": [{ "status": "pass" }] },
-                "D2": { "score": 9, "checks": [{ "status": "pass" }] },
-                "D3": { "score": 9, "checks": [{ "status": "pass" }] }
-            },
-            "computed_verdict": { "total_score": 90, "tier": "gold" },
-            "blind_agent_friction": { "scenarios_run": 3, "scenarios_passed": 3 }
-        });
-        let cal = run_calibration(&[rep1, rep2]);
+        let cal = run_calibration(&[synthetic]);
         assert_eq!(cal.status, "insufficient_real_apps");
         assert!(!cal.ready_to_freeze_weights);
-        assert_eq!(cal.distinct_apps, 2);
-        // Geometric mean penalizes app-a's weak D3=50 (79.37) vs balanced app-b (90.00).
-        assert!(cal.entries[1].geometric_score > cal.entries[0].geometric_score);
-        assert_eq!(cal.entries[0].wilson_95_lb_pct, 72.25);
-        assert_eq!(cal.entries[1].wilson_95_lb_pct, 43.85);
+        assert_eq!(cal.distinct_apps, 0);
+        assert_eq!(cal.rejected_inputs.len(), 1);
+        assert!(
+            cal.rejected_inputs[0]
+                .reasons
+                .iter()
+                .any(|r| r.contains("synthetic commit_sha"))
+        );
     }
 
     #[test]
