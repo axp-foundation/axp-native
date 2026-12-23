@@ -64,11 +64,44 @@ const ACTION_ENUM_NAMES: &[&str] = &[
 
 /// Pure UI-ephemeral or standard collection methods on `state.write()` that are not domain operations.
 const IGNORED_STATE_METHODS: &[&str] = &[
-    "clone", "default", "drop", "len", "is_empty", "clear", "push", "pop", "insert", "remove",
-    "get", "get_mut", "iter", "iter_mut", "as_ref", "as_mut", "unwrap", "expect", "to_owned",
-    "to_string", "fmt", "eq", "ne", "borrow", "borrow_mut", "deref", "deref_mut",
-    "take", "replace", "swap", "ok_or_else", "contains", "all", "any", "new",
-    "dispatch_action", "dispatch_human_action", "dispatch_action_as",
+    "clone",
+    "default",
+    "drop",
+    "len",
+    "is_empty",
+    "clear",
+    "push",
+    "pop",
+    "insert",
+    "remove",
+    "get",
+    "get_mut",
+    "iter",
+    "iter_mut",
+    "as_ref",
+    "as_mut",
+    "unwrap",
+    "expect",
+    "to_owned",
+    "to_string",
+    "fmt",
+    "eq",
+    "ne",
+    "borrow",
+    "borrow_mut",
+    "deref",
+    "deref_mut",
+    "take",
+    "replace",
+    "swap",
+    "ok_or_else",
+    "contains",
+    "all",
+    "any",
+    "new",
+    "dispatch_action",
+    "dispatch_human_action",
+    "dispatch_action_as",
 ];
 
 #[derive(Debug, Clone)]
@@ -107,6 +140,13 @@ struct DynamicDispatchSite {
     location: SourceLocation,
 }
 
+#[derive(Debug, Clone)]
+struct RawRegistration {
+    arg: String,
+    location: SourceLocation,
+    has_schema: bool,
+}
+
 #[derive(Default)]
 struct FileScanResult {
     language: Option<&'static str>,
@@ -114,6 +154,8 @@ struct FileScanResult {
     annotated_ops: Vec<(String, SourceLocation)>,
     schema_branches: BTreeSet<String>,
     registered_caps: BTreeSet<String>,
+    string_consts: Vec<(String, String)>,
+    raw_registrations: Vec<RawRegistration>,
     state_uris: BTreeSet<String>,
     ui_action_cap: Option<String>,
     has_studio_action_tagged_schema: bool,
@@ -149,6 +191,8 @@ pub fn analyze_repository(
     let mut annotated_ops: Vec<(String, SourceLocation)> = Vec::new();
     let mut schema_branches: BTreeSet<String> = BTreeSet::new();
     let mut registered_caps: BTreeSet<String> = BTreeSet::new();
+    let mut workspace_consts: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut raw_registrations: Vec<RawRegistration> = Vec::new();
     let mut state_uris: BTreeSet<String> = BTreeSet::new();
     let mut ui_action_cap: Option<String> = None;
     let mut has_studio_action_tagged_schema = false;
@@ -241,13 +285,16 @@ pub fn analyze_repository(
                 if policy.is_path_excluded(&rel) {
                     continue;
                 }
-                let is_js_ui = (rel.ends_with(".js") || rel.ends_with(".jsx"))
-                    && is_ui_file_path(&rel);
+                let is_js_ui =
+                    (rel.ends_with(".js") || rel.ends_with(".jsx")) && is_ui_file_path(&rel);
                 if !is_js_ui {
                     let Some(lang) = Language::from_path(&rel) else {
                         continue;
                     };
-                    if !matches!(lang, Language::Rust | Language::TypeScript | Language::Python) {
+                    if !matches!(
+                        lang,
+                        Language::Rust | Language::TypeScript | Language::Python
+                    ) {
                         continue;
                     }
                 }
@@ -270,6 +317,19 @@ pub fn analyze_repository(
             annotated_ops.extend(res.annotated_ops);
             schema_branches.extend(res.schema_branches);
             registered_caps.extend(res.registered_caps);
+            for (ident, value) in res.string_consts {
+                match workspace_consts.get(&ident) {
+                    None => {
+                        workspace_consts.insert(ident, Some(value));
+                    }
+                    Some(Some(existing)) if existing == &value => {}
+                    Some(_) => {
+                        // Conflicting values across files: mark ambiguous.
+                        workspace_consts.insert(ident, None);
+                    }
+                }
+            }
+            raw_registrations.extend(res.raw_registrations);
             state_uris.extend(res.state_uris);
             if let Some(cap) = res.ui_action_cap
                 && ui_action_cap.as_ref().is_none_or(|cur| cap < *cur)
@@ -284,6 +344,17 @@ pub fn analyze_repository(
             ui_direct_calls.extend(res.ui_direct_calls);
             dynamic_sites.extend(res.dynamic_sites);
         }
+    }
+
+    let mut resolved_registrations: Vec<(String, SourceLocation, bool)> = Vec::new();
+    for reg in raw_registrations {
+        if let Some(cap_id) = resolve_registration_arg(&reg.arg, &workspace_consts) {
+            registered_caps.insert(cap_id.clone());
+            resolved_registrations.push((cap_id, reg.location, reg.has_schema));
+        }
+    }
+    if !resolved_registrations.is_empty() {
+        detectors.push("axp_registrations".into());
     }
 
     let ui_cap_name = ui_action_cap.unwrap_or_else(|| format!("{app_name}.ui.action"));
@@ -306,7 +377,8 @@ pub fn analyze_repository(
 
     // 1. Enum-based entry points (`StudioAction`, `Command`, etc.).
     for entry in raw_entries {
-        let (module, op_id) = derive_op_id(&entry.enum_name, &entry.snake_name, &entry.location.file);
+        let (module, op_id) =
+            derive_op_id(&entry.enum_name, &entry.snake_name, &entry.location.file);
 
         let (axp_caps, has_schema, is_partial, confidence, domain_handlers) =
             if entry.is_axp_action_enum {
@@ -314,9 +386,21 @@ pub fn analyze_repository(
                     schema_branches.contains(&entry.snake_name) || has_studio_action_tagged_schema;
                 let cap_id = format!("{ui_cap_name}:{}", entry.snake_name);
                 if in_schema {
-                    (vec![cap_id], true, false, EvidenceConfidence::Confirmed, Vec::new())
+                    (
+                        vec![cap_id],
+                        true,
+                        false,
+                        EvidenceConfidence::Confirmed,
+                        Vec::new(),
+                    )
                 } else {
-                    (vec![cap_id], false, false, EvidenceConfidence::StructurallyConfirmed, Vec::new())
+                    (
+                        vec![cap_id],
+                        false,
+                        false,
+                        EvidenceConfidence::StructurallyConfirmed,
+                        Vec::new(),
+                    )
                 }
             } else if let Some(bindings) = handler_to_axp.get(&entry.snake_name) {
                 let caps: Vec<String> = bindings.iter().map(|b| b.cap_id.clone()).collect();
@@ -326,16 +410,34 @@ pub fn analyze_repository(
                     .get(&entry.snake_name)
                     .map(|d| vec![d.location.clone()])
                     .unwrap_or_default();
-                (caps, has_sch, partial, EvidenceConfidence::Confirmed, handlers)
+                (
+                    caps,
+                    has_sch,
+                    partial,
+                    EvidenceConfidence::Confirmed,
+                    handlers,
+                )
             } else if let Some((cap, has_sch, partial)) = match_capability(
                 &entry.snake_name,
                 &registered_caps,
                 &schema_branches,
                 &ui_cap_name,
             ) {
-                (vec![cap], has_sch, partial, EvidenceConfidence::StructurallyConfirmed, Vec::new())
+                (
+                    vec![cap],
+                    has_sch,
+                    partial,
+                    EvidenceConfidence::StructurallyConfirmed,
+                    Vec::new(),
+                )
             } else {
-                (Vec::new(), false, false, EvidenceConfidence::Candidate, Vec::new())
+                (
+                    Vec::new(),
+                    false,
+                    false,
+                    EvidenceConfidence::Candidate,
+                    Vec::new(),
+                )
             };
 
         upsert_op(
@@ -467,6 +569,25 @@ pub fn analyze_repository(
             });
     }
 
+    // 4b. Directly registered AXP capabilities not already present by `op.id`.
+    let app_dot_prefix = format!("{app_name}.");
+    for (cap_id, loc, has_schema) in resolved_registrations {
+        let module = module_from_cap_id(&cap_id, &app_dot_prefix);
+        ops_map
+            .entry(cap_id.clone())
+            .or_insert_with(|| DiscoveredOperation {
+                id: cap_id.clone(),
+                module,
+                app_entry_points: vec![loc],
+                domain_handlers: Vec::new(),
+                axp_capabilities: vec![cap_id],
+                has_schema,
+                is_partial: false,
+                confidence: EvidenceConfidence::StructurallyConfirmed,
+                manifest_policy: None,
+            });
+    }
+
     // 5. External `manifest_path` + inline `manifest` operations.
     let mut manifests: Vec<(String, ManifestSection)> = Vec::new();
     if let Some(mp) = &policy.coverage.manifest_path {
@@ -533,12 +654,11 @@ pub fn analyze_repository(
     let expected_inventory_path = policy.coverage.expected_inventory.clone();
     if let Some(inv_path) = &expected_inventory_path {
         let resolved = resolve_manifest_path(root, options.policy_path.as_deref(), inv_path);
-        expected_operations = load_expected_inventory(&resolved).map_err(|msg| {
-            AnalyzeError::Io {
+        expected_operations =
+            load_expected_inventory(&resolved).map_err(|msg| AnalyzeError::Io {
                 path: resolved,
                 source: std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
-            }
-        })?;
+            })?;
         detectors.push("expected_inventory".into());
     }
 
@@ -918,9 +1038,18 @@ fn scan_single_file(
     }
 
     scan_axp_annotations(&src, rel, &mut res.annotated_ops);
+    if lang == Language::Rust {
+        scan_rust_string_consts(&src, &mut res.string_consts);
+        scan_rust_registrations(&src, rel, &mut res.raw_registrations);
+    }
     if is_axp_file {
         scan_schema_branches(&src, &mut res.schema_branches);
-        scan_capability_names(&src, cap_prefix, &mut res.registered_caps, &mut res.ui_action_cap);
+        scan_capability_names(
+            &src,
+            cap_prefix,
+            &mut res.registered_caps,
+            &mut res.ui_action_cap,
+        );
         scan_state_uris(&src, app_name, &mut res.state_uris);
     }
     Some(res)
@@ -1073,7 +1202,8 @@ fn extract_called_identifiers(body: &str) -> BTreeSet<String> {
                 end -= 1;
             }
             let mut start = end;
-            while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+            while start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
             {
                 start -= 1;
             }
@@ -1082,9 +1212,23 @@ fn extract_called_identifiers(body: &str) -> BTreeSet<String> {
                 if ident.starts_with(|c: char| c.is_ascii_lowercase())
                     && !matches!(
                         ident,
-                        "if" | "for" | "while" | "match" | "return" | "let" | "fn" | "move"
-                            | "some" | "ok" | "err" | "format" | "println" | "eprintln" | "vec"
-                            | "json" | "assert" | "assert_eq"
+                        "if" | "for"
+                            | "while"
+                            | "match"
+                            | "return"
+                            | "let"
+                            | "fn"
+                            | "move"
+                            | "some"
+                            | "ok"
+                            | "err"
+                            | "format"
+                            | "println"
+                            | "eprintln"
+                            | "vec"
+                            | "json"
+                            | "assert"
+                            | "assert_eq"
                     )
                 {
                     out.insert(ident.to_string());
@@ -1256,16 +1400,49 @@ fn pascal_to_snake(name: &str) -> String {
 }
 
 fn derive_op_id(enum_name: &str, snake: &str, rel_path: &str) -> (String, String) {
-    if matches!(enum_name, "Command" | "Commands" | "CliCommand" | "SubCommand") {
+    if matches!(
+        enum_name,
+        "Command" | "Commands" | "CliCommand" | "SubCommand"
+    ) {
         return ("cli".to_string(), format!("cli.{snake}"));
     }
     if let Some((prefix, rest)) = snake.split_once('_') {
         let known_modules = [
-            "sketch", "model", "modeling", "feature", "assembly", "sim", "simulation",
-            "cam", "draw", "drawing", "render", "view", "viewport", "camera", "doc",
-            "document", "file", "workspace", "selection", "select", "tool", "ui",
-            "assistant", "tutor", "export", "import", "measure", "inspect", "mesh",
-            "frame", "ergo", "mbd", "study", "slice", "print",
+            "sketch",
+            "model",
+            "modeling",
+            "feature",
+            "assembly",
+            "sim",
+            "simulation",
+            "cam",
+            "draw",
+            "drawing",
+            "render",
+            "view",
+            "viewport",
+            "camera",
+            "doc",
+            "document",
+            "file",
+            "workspace",
+            "selection",
+            "select",
+            "tool",
+            "ui",
+            "assistant",
+            "tutor",
+            "export",
+            "import",
+            "measure",
+            "inspect",
+            "mesh",
+            "frame",
+            "ergo",
+            "mbd",
+            "study",
+            "slice",
+            "print",
         ];
         if known_modules.contains(&prefix) && !rest.is_empty() {
             return (prefix.to_string(), format!("{prefix}.{rest}"));
@@ -1316,6 +1493,419 @@ fn scan_schema_branches(src: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+fn is_valid_cap_id(cap: &str) -> bool {
+    let mut seg_count = 0usize;
+    let valid = cap.split('.').all(|s| {
+        seg_count += 1;
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    });
+    valid && (2..=4).contains(&seg_count)
+}
+
+fn module_from_cap_id(cap_id: &str, app_dot_prefix: &str) -> String {
+    let mut parts = cap_id.split('.');
+    let first = parts.next().unwrap_or("app");
+    if cap_id.starts_with(app_dot_prefix)
+        && let Some(second) = parts.next()
+        && parts.next().is_some()
+    {
+        return second.to_string();
+    }
+    first.to_string()
+}
+
+fn resolve_registration_arg(
+    arg: &str,
+    workspace_consts: &BTreeMap<String, Option<String>>,
+) -> Option<String> {
+    if let Some(inner) = arg.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return is_valid_cap_id(inner).then(|| inner.to_string());
+    }
+    let ident = arg.rsplit("::").next()?;
+    let value = workspace_consts.get(ident)?.as_ref()?;
+    is_valid_cap_id(value).then(|| value.clone())
+}
+
+fn count_brace_delta(line: &str) -> i32 {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut delta = 0i32;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'{' {
+            delta += 1;
+        } else if b == b'}' {
+            delta -= 1;
+        }
+        i += 1;
+    }
+    delta
+}
+
+/// Returns `(1-based line number, line slice)` pairs excluding `#[cfg(test)]` items/blocks.
+fn rust_non_test_lines(src: &str) -> Vec<(u32, &str)> {
+    let mut out = Vec::new();
+    let mut pending_cfg_test = false;
+    let mut test_brace_depth: i32 = 0;
+
+    for (idx, line) in src.lines().enumerate() {
+        let trimmed = line.trim();
+
+        if test_brace_depth > 0 {
+            test_brace_depth += count_brace_delta(line);
+            if test_brace_depth <= 0 {
+                test_brace_depth = 0;
+            }
+            continue;
+        }
+
+        if pending_cfg_test {
+            if trimmed.is_empty() || trimmed.starts_with("#[") || trimmed.starts_with("//") {
+                continue;
+            }
+            let delta = count_brace_delta(line);
+            if delta > 0 {
+                test_brace_depth = delta;
+                pending_cfg_test = false;
+            } else if line.contains('{') || trimmed.ends_with(';') {
+                pending_cfg_test = false;
+            }
+            continue;
+        }
+
+        if trimmed.starts_with("#[cfg(test)]") {
+            pending_cfg_test = true;
+            continue;
+        }
+
+        out.push(((idx + 1) as u32, line));
+    }
+    out
+}
+
+fn strip_const_prefix(line: &str) -> Option<&str> {
+    let s = line.trim_start();
+    let after_vis = if let Some(rest) = s.strip_prefix("pub") {
+        let rest_trimmed = rest.trim_start();
+        if let Some(paren) = rest_trimmed.strip_prefix('(') {
+            let close = paren.find(')')?;
+            paren[close + 1..].trim_start()
+        } else if rest.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+            rest_trimmed
+        } else {
+            return None;
+        }
+    } else {
+        s
+    };
+    after_vis.strip_prefix("const").and_then(|r| {
+        if r.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+            Some(r.trim_start())
+        } else {
+            None
+        }
+    })
+}
+
+fn is_str_const_type(ty: &str) -> bool {
+    let t = ty.trim();
+    if let Some(rest) = t.strip_prefix('&') {
+        let rest = rest.trim_start();
+        if rest == "str" {
+            return true;
+        }
+        if let Some(after_lt) = rest.strip_prefix("'static") {
+            return after_lt.trim_start() == "str";
+        }
+    }
+    false
+}
+
+fn scan_rust_string_consts(src: &str, out: &mut Vec<(String, String)>) {
+    let lines = rust_non_test_lines(src);
+    let mut i = 0usize;
+    while i < lines.len() {
+        let (_, line) = lines[i];
+        i += 1;
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let Some(after_const) = strip_const_prefix(trimmed) else {
+            continue;
+        };
+        let Some(ident_end) = after_const.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        else {
+            continue;
+        };
+        let ident = &after_const[..ident_end];
+        if ident.is_empty()
+            || !ident
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        {
+            continue;
+        }
+        let after_ident = after_const[ident_end..].trim_start();
+        let Some(after_colon) = after_ident.strip_prefix(':') else {
+            continue;
+        };
+        let Some((ty, after_eq)) = after_colon.split_once('=') else {
+            continue;
+        };
+        if !is_str_const_type(ty) {
+            continue;
+        }
+        let mut rhs = after_eq.trim_start();
+        if rhs.is_empty() || rhs.starts_with("//") {
+            let mut j = i;
+            while j < lines.len() {
+                let candidate = lines[j].1.trim();
+                j += 1;
+                if candidate.is_empty() || candidate.starts_with("//") {
+                    continue;
+                }
+                rhs = candidate;
+                break;
+            }
+        }
+        let Some(after_quote) = rhs.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end_quote) = after_quote.find('"') else {
+            continue;
+        };
+        let value = &after_quote[..end_quote];
+        let trailing = after_quote[end_quote + 1..].trim_start();
+        if !value.is_empty() && trailing.starts_with(';') {
+            out.push((ident.to_string(), value.to_string()));
+        }
+    }
+}
+
+fn extract_reg_arg(s: &str) -> Option<(String, &str)> {
+    let trimmed = s.trim_start();
+    if let Some(after_open) = trimmed.strip_prefix('"') {
+        let end = after_open.find('"')?;
+        let val = &after_open[..end];
+        return Some((format!("\"{val}\""), &after_open[end + 1..]));
+    }
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .unwrap_or(trimmed.len());
+    let token = &trimmed[..end];
+    if token.is_empty()
+        || !token
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        || matches!(token, "true" | "false" | "self" | "Self")
+    {
+        return None;
+    }
+    Some((token.to_string(), &trimmed[end..]))
+}
+
+fn next_non_comment_line<'a>(lines: &[(u32, &'a str)], start: usize) -> Option<(u32, &'a str)> {
+    for &(ln, line) in &lines[start..] {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("//") {
+            return Some((ln, trimmed));
+        }
+    }
+    None
+}
+
+fn find_spec_struct_start(code: &str) -> Option<&str> {
+    let trimmed = code.trim_start();
+    if trimmed.starts_with("struct ")
+        || trimmed.starts_with("pub struct ")
+        || trimmed.starts_with("pub(") && trimmed.contains("struct ")
+        || trimmed.starts_with("enum ")
+        || trimmed.starts_with("pub enum ")
+        || trimmed.starts_with("impl ")
+        || trimmed.starts_with("impl<")
+        || trimmed.starts_with("trait ")
+        || trimmed.starts_with("pub trait ")
+        || trimmed.starts_with("type ")
+    {
+        return None;
+    }
+    let bytes = code.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let mut end = i;
+            while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+            {
+                start -= 1;
+            }
+            if start < end {
+                let name = &code[start..end];
+                if (name.ends_with("Spec") || name == "CapabilityMeta")
+                    && name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                {
+                    return Some(name);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_name_field_arg(code: &str) -> Option<String> {
+    let needle = "name:";
+    let mut rest = code;
+    let mut offset = 0usize;
+    while let Some(pos) = rest.find(needle) {
+        let abs = offset + pos;
+        let prev = if abs > 0 {
+            code.as_bytes()[abs - 1]
+        } else {
+            b' '
+        };
+        let after = &rest[pos + needle.len()..];
+        let valid_prev = !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b':');
+        let valid_next = !after.starts_with(':');
+        if valid_prev
+            && valid_next
+            && let Some((arg, trailing)) = extract_reg_arg(after)
+        {
+            let t = trailing.trim_start();
+            if t.is_empty() || t.starts_with(',') || t.starts_with('}') || t.starts_with("//") {
+                return Some(arg);
+            }
+        }
+        offset = abs + needle.len();
+        rest = after;
+    }
+    None
+}
+
+fn scan_rust_registrations(src: &str, rel: &str, out: &mut Vec<RawRegistration>) {
+    let lines = rust_non_test_lines(src);
+    let call_patterns: &[(&str, &str, bool)] = &[
+        (".capability_with_meta(", ".capability_with_meta", true),
+        (".capability(", ".capability", false),
+        ("register_capability(", "register_capability", false),
+    ];
+
+    let mut spec_stack: Vec<(String, i32)> = Vec::new();
+
+    for (idx, &(line_no, line)) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let code = trimmed.split("//").next().unwrap_or(trimmed);
+
+        // 1. Method / function call registrations.
+        for &(needle, sym_name, has_schema) in call_patterns {
+            let mut rest = code;
+            while let Some(pos) = rest.find(needle) {
+                // Guard against matching `foo_register_capability(`.
+                if needle == "register_capability(" && pos > 0 {
+                    let prev = rest.as_bytes()[pos - 1];
+                    if prev.is_ascii_alphanumeric() || prev == b'_' {
+                        rest = &rest[pos + needle.len()..];
+                        continue;
+                    }
+                }
+                let after = &rest[pos + needle.len()..];
+                let arg_opt = if after.trim().is_empty() {
+                    next_non_comment_line(&lines, idx + 1)
+                        .and_then(|(_, next_line)| extract_reg_arg(next_line))
+                } else {
+                    extract_reg_arg(after)
+                };
+                if let Some((arg, trailing)) = arg_opt {
+                    let t = trailing.trim_start();
+                    if t.is_empty() || t.starts_with(',') || t.starts_with(')') {
+                        out.push(RawRegistration {
+                            arg,
+                            location: SourceLocation {
+                                symbol: sym_name.to_string(),
+                                file: rel.to_string(),
+                                line: line_no,
+                            },
+                            has_schema,
+                        });
+                    }
+                }
+                rest = after;
+            }
+        }
+
+        // 2. Struct literal `*Spec { ... }` / `CapabilityMeta { ... }` with `name: ARG`.
+        let delta = count_brace_delta(code);
+        if let Some(struct_name) = find_spec_struct_start(code) {
+            if let Some(after_brace) = code.split_once('{').map(|(_, r)| r)
+                && let Some(arg) = scan_name_field_arg(after_brace)
+            {
+                out.push(RawRegistration {
+                    arg,
+                    location: SourceLocation {
+                        symbol: struct_name.to_string(),
+                        file: rel.to_string(),
+                        line: line_no,
+                    },
+                    has_schema: true,
+                });
+            }
+            if delta > 0 {
+                spec_stack.push((struct_name.to_string(), delta));
+            }
+            continue;
+        }
+
+        if let Some((struct_name, depth)) = spec_stack.last_mut() {
+            if *depth == 1
+                && let Some(arg) = scan_name_field_arg(code)
+            {
+                out.push(RawRegistration {
+                    arg,
+                    location: SourceLocation {
+                        symbol: struct_name.clone(),
+                        file: rel.to_string(),
+                        line: line_no,
+                    },
+                    has_schema: true,
+                });
+            }
+            *depth += delta;
+            if *depth <= 0 {
+                spec_stack.pop();
+            }
+        }
+    }
+}
+
 fn scan_capability_names(
     src: &str,
     cap_prefix: &str,
@@ -1327,14 +1917,7 @@ fn scan_capability_names(
         rest = &rest[pos + 1..];
         if let Some(end) = rest.find('"') {
             let cap = &rest[..end];
-            let mut seg_count = 0usize;
-            let valid = cap.split('.').all(|s| {
-                seg_count += 1;
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-            });
-            if valid && (2..=4).contains(&seg_count) {
+            if is_valid_cap_id(cap) {
                 if cap.ends_with(".ui.action") {
                     *ui_action_cap = Some(cap.to_string());
                 }
@@ -1467,4 +2050,107 @@ fn utc_now_rfc3339() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir()
+                .join(format!("axp-cov-cg-{label}-{}-{ts}", std::process::id()));
+            let _ = fs::create_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn discovers_cross_file_const_capability_with_meta_and_cap_spec() {
+        let tmp = TempDirGuard::new("registrations");
+        let src_dir = tmp.0.join("src");
+        fs::create_dir_all(&src_dir).expect("create src dir");
+
+        fs::write(
+            src_dir.join("caps.rs"),
+            r#"
+pub const MYAPP_ITEMS_LIST: &str = "myapp.items.list";
+pub(crate) const MYAPP_ITEMS_CREATE: &str =
+    "myapp.items.create";
+"#,
+        )
+        .expect("write caps.rs");
+
+        fs::write(
+            src_dir.join("server.rs"),
+            r#"
+use crate::caps::{MYAPP_ITEMS_CREATE, MYAPP_ITEMS_LIST};
+
+pub fn register(builder: &mut Builder) {
+    builder.capability_with_meta(MYAPP_ITEMS_LIST, meta, handler);
+    let _spec = CapSpec {
+        name: MYAPP_ITEMS_CREATE,
+        description: "create item",
+    };
+}
+"#,
+        )
+        .expect("write server.rs");
+
+        let policy = ExposurePolicy::default();
+        let options = AnalyzeOptions {
+            app: Some("myapp".into()),
+            ..Default::default()
+        };
+        let report = analyze_repository(&tmp.0, &policy, &options).expect("analyze");
+
+        assert!(
+            report
+                .analyzer
+                .detectors
+                .iter()
+                .any(|d| d == "axp_registrations")
+        );
+
+        let list = report
+            .operations
+            .iter()
+            .find(|o| o.id == "myapp.items.list")
+            .expect("list op discovered");
+        assert_eq!(list.module, "items");
+        assert_eq!(list.confidence, EvidenceConfidence::StructurallyConfirmed);
+        assert_eq!(list.axp_capabilities, vec!["myapp.items.list"]);
+        assert!(
+            list.app_entry_points
+                .iter()
+                .any(|l| l.file == "src/server.rs")
+        );
+
+        let create = report
+            .operations
+            .iter()
+            .find(|o| o.id == "myapp.items.create")
+            .expect("create op discovered");
+        assert_eq!(create.module, "items");
+        assert_eq!(create.confidence, EvidenceConfidence::StructurallyConfirmed);
+        assert_eq!(create.axp_capabilities, vec!["myapp.items.create"]);
+        assert!(
+            create
+                .app_entry_points
+                .iter()
+                .any(|l| l.file == "src/server.rs")
+        );
+    }
 }

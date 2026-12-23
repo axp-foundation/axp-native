@@ -148,9 +148,19 @@ pub fn load_expected_inventory(path: &Path) -> Result<Vec<ExpectedOperation>, St
         vec![path.to_path_buf()]
     } else if path.is_dir() {
         let mut entries: Vec<_> = fs::read_dir(path)
-            .map_err(|e| format!("failed to read inventory directory `{}`: {e}", path.display()))?
+            .map_err(|e| {
+                format!(
+                    "failed to read inventory directory `{}`: {e}",
+                    path.display()
+                )
+            })?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("failed to read directory entry in `{}`: {e}", path.display()))?
+            .map_err(|e| {
+                format!(
+                    "failed to read directory entry in `{}`: {e}",
+                    path.display()
+                )
+            })?
             .into_iter()
             .map(|e| e.path())
             .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("toml"))
@@ -164,7 +174,10 @@ pub fn load_expected_inventory(path: &Path) -> Result<Vec<ExpectedOperation>, St
         }
         entries
     } else {
-        return Err(format!("expected inventory path `{}` does not exist", path.display()));
+        return Err(format!(
+            "expected inventory path `{}` does not exist",
+            path.display()
+        ));
     };
 
     let mut seen = BTreeSet::new();
@@ -192,14 +205,7 @@ pub fn load_expected_inventory(path: &Path) -> Result<Vec<ExpectedOperation>, St
                 .module
                 .or_else(|| parsed.module.clone())
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| {
-                    entry
-                        .id
-                        .split('.')
-                        .next()
-                        .unwrap_or(&entry.id)
-                        .to_string()
-                });
+                .unwrap_or_else(|| entry.id.split('.').next().unwrap_or(&entry.id).to_string());
             out.push(ExpectedOperation {
                 id: entry.id,
                 module,
@@ -246,15 +252,21 @@ impl ExposurePolicy {
             ));
         }
         if self.coverage.source.iter().any(|s| s.is_empty()) {
-            return Err(PolicyError::Validation("coverage.source entries cannot be empty".into()));
+            return Err(PolicyError::Validation(
+                "coverage.source entries cannot be empty".into(),
+            ));
         }
         if self.coverage.exclude_paths.iter().any(|s| s.is_empty()) {
-            return Err(PolicyError::Validation("coverage.exclude_paths entries cannot be empty".into()));
+            return Err(PolicyError::Validation(
+                "coverage.exclude_paths entries cannot be empty".into(),
+            ));
         }
         if let Some(mp) = &self.coverage.manifest_path
             && mp.is_empty()
         {
-            return Err(PolicyError::Validation("coverage.manifest_path cannot be empty".into()));
+            return Err(PolicyError::Validation(
+                "coverage.manifest_path cannot be empty".into(),
+            ));
         }
         if let Some(inv) = &self.coverage.expected_inventory
             && inv.trim().is_empty()
@@ -265,7 +277,9 @@ impl ExposurePolicy {
         }
         for rule in &self.operations {
             if rule.pattern.is_empty() {
-                return Err(PolicyError::Validation("operation match pattern cannot be empty".into()));
+                return Err(PolicyError::Validation(
+                    "operation match pattern cannot be empty".into(),
+                ));
             }
             if matches!(
                 rule.policy,
@@ -427,7 +441,11 @@ mod tests {
 
     #[test]
     fn glob_segment_semantics() {
-        assert!(glob_match_segments("cad.feature.*", "cad.feature.extrude", '.'));
+        assert!(glob_match_segments(
+            "cad.feature.*",
+            "cad.feature.extrude",
+            '.'
+        ));
         assert!(!glob_match_segments("cad.*", "cad.feature.extrude", '.'));
         assert!(glob_match_segments("cad.**", "cad.feature.extrude", '.'));
         assert!(glob_match_segments("tests/**", "tests/a/b.rs", '/'));
@@ -454,9 +472,18 @@ match = "cad.admin.ping"
 policy = "expose"
 "#;
         let pol = ExposurePolicy::from_toml_str(toml).unwrap();
-        assert_eq!(pol.resolve_operation("cad.feature.extrude").unwrap().policy, RulePolicy::Expose);
-        assert_eq!(pol.resolve_operation("cad.admin.reset").unwrap().policy, RulePolicy::HumanOnly);
-        assert_eq!(pol.resolve_operation("cad.admin.ping").unwrap().policy, RulePolicy::Expose);
+        assert_eq!(
+            pol.resolve_operation("cad.feature.extrude").unwrap().policy,
+            RulePolicy::Expose
+        );
+        assert_eq!(
+            pol.resolve_operation("cad.admin.reset").unwrap().policy,
+            RulePolicy::HumanOnly
+        );
+        assert_eq!(
+            pol.resolve_operation("cad.admin.ping").unwrap().policy,
+            RulePolicy::Expose
+        );
     }
 
     #[test]
@@ -474,10 +501,7 @@ policy = "internal"
 
     #[test]
     fn load_expected_inventory_single_dir_and_duplicate() {
-        let base = std::env::temp_dir().join(format!(
-            "axp-cov-inv-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("axp-cov-inv-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
 

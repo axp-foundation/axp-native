@@ -224,7 +224,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             license,
             evidence_url,
             output,
-        } => run_profile(&audit_report, &tagline, &category, &license, &evidence_url, output.as_deref()),
+        } => run_profile(
+            &audit_report,
+            &tagline,
+            &category,
+            &license,
+            &evidence_url,
+            output.as_deref(),
+        ),
         Commands::Rubric { json } => {
             if json {
                 println!("{RUBRIC_JSON}");
@@ -268,7 +275,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 path: exp_path,
             }) = action
             {
-                return run_coverage_explain(&exp_path, app.as_deref(), policy.as_deref(), &operation_id);
+                return run_coverage_explain(
+                    &exp_path,
+                    app.as_deref(),
+                    policy.as_deref(),
+                    &operation_id,
+                );
             }
             run_coverage(
                 &path,
@@ -305,7 +317,10 @@ fn run_test(
         println!("AXP Native 1.0 Live Probe — {}", opts.app);
         println!("Endpoint:          {}", opts.endpoint);
         println!("Score:             {}/100", verdict["total_score"]);
-        println!("Tier:              {}", verdict["tier"].as_str().unwrap_or("none"));
+        println!(
+            "Tier:              {}",
+            verdict["tier"].as_str().unwrap_or("none")
+        );
         println!("Platinum eligible: {}", verdict["platinum_eligible"]);
         println!(
             "Latency:           median {} ms, p95 {} ms",
@@ -325,7 +340,10 @@ fn run_test(
                         .as_array()
                         .map(|a| a.iter().filter(|c| c["status"] == "not_applicable").count())
                         .unwrap_or(0);
-                    println!("{:<6} {:>4}/10  {passed}/{checks} pass ({na} n/a)", k, d["score"]);
+                    println!(
+                        "{:<6} {:>4}/10  {passed}/{checks} pass ({na} n/a)",
+                        k, d["score"]
+                    );
                 }
             }
         }
@@ -356,13 +374,8 @@ fn run_profile(
         .map_err(|e| format!("read {}: {e}", audit_report_path.display()))?;
     let report: Value = serde_json::from_str(&raw)
         .map_err(|e| format!("parse {}: {e}", audit_report_path.display()))?;
-    let profile = probes::build_profile_from_audit_report(
-        &report,
-        tagline,
-        category,
-        license,
-        evidence_url,
-    )?;
+    let profile =
+        probes::build_profile_from_audit_report(&report, tagline, category, license, evidence_url)?;
     let serialized =
         serde_json::to_string_pretty(&profile).map_err(|e| format!("serialize profile: {e}"))?;
     if let Some(out) = output {
@@ -381,7 +394,9 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
                 toml::from_str(&raw).map_err(|e| format!("parse TOML {}: {e}", path.display()))?;
             serde_json::to_value(tval).map_err(|e| format!("convert TOML: {e}"))?
         }
-        _ => serde_json::from_str(&raw).map_err(|e| format!("parse JSON {}: {e}", path.display()))?,
+        _ => {
+            serde_json::from_str(&raw).map_err(|e| format!("parse JSON {}: {e}", path.display()))?
+        }
     };
 
     let schema_str = match kind {
@@ -392,8 +407,8 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
     };
     let schema_val: Value =
         serde_json::from_str(schema_str).map_err(|e| format!("parse embedded schema: {e}"))?;
-    let validator = jsonschema::draft202012::new(&schema_val)
-        .map_err(|e| format!("compile schema: {e}"))?;
+    let validator =
+        jsonschema::draft202012::new(&schema_val).map_err(|e| format!("compile schema: {e}"))?;
 
     let mut errors: Vec<String> = validator
         .iter_errors(&instance)
@@ -442,13 +457,14 @@ fn verify_file(kind: SchemaKind, path: &Path) -> Result<ExitCode, String> {
 }
 
 #[cfg(feature = "coverage")]
-fn load_policy(root: &Path, explicit: Option<&Path>) -> Result<(axp_coverage::ExposurePolicy, Option<String>), String> {
-    let candidate = explicit
-        .map(PathBuf::from)
-        .or_else(|| {
-            let p = root.join("axp-coverage.toml");
-            p.exists().then_some(p)
-        });
+fn load_policy(
+    root: &Path,
+    explicit: Option<&Path>,
+) -> Result<(axp_coverage::ExposurePolicy, Option<String>), String> {
+    let candidate = explicit.map(PathBuf::from).or_else(|| {
+        let p = root.join("axp-coverage.toml");
+        p.exists().then_some(p)
+    });
     match candidate {
         Some(p) => {
             let raw = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
@@ -504,7 +520,10 @@ fn run_coverage(
         println!("{serialized}");
     } else if let Some(mod_name) = module_filter {
         println!("AXP Coverage — {} (module: {mod_name})", report.app.name);
-        println!("{:<36} {:<16} {:<22} SOURCE", "OPERATION", "STATUS", "CONFIDENCE");
+        println!(
+            "{:<36} {:<16} {:<22} SOURCE",
+            "OPERATION", "STATUS", "CONFIDENCE"
+        );
         for op in report.operations.iter().filter(|o| o.module == mod_name) {
             let src = op
                 .app_entry_points
@@ -538,7 +557,10 @@ fn run_coverage(
             || s.expected_implementation_pct.is_some()
             || s.target_coverage_pct.is_some()
         {
-            println!("Expected impl:     {}", fmt_pct(s.expected_implementation_pct));
+            println!(
+                "Expected impl:     {}",
+                fmt_pct(s.expected_implementation_pct)
+            );
             println!("Target coverage:   {}", fmt_pct(s.target_coverage_pct));
             println!("Missing ops:       {}", s.counts.missing);
         }
@@ -555,7 +577,10 @@ fn run_coverage(
         );
         println!("Policy violations: {}", s.policy_violations_count);
         if !report.analyzer.detectors.is_empty() {
-            println!("Detectors:         {}", report.analyzer.detectors.join(", "));
+            println!(
+                "Detectors:         {}",
+                report.analyzer.detectors.join(", ")
+            );
         }
         if let Some(d) = &report.diff {
             println!(
@@ -585,7 +610,10 @@ fn run_coverage(
                 );
             }
         } else {
-            println!("{:<18} {:>8} {:>8} {:>10}", "MODULE", "COVERED", "TOTAL", "RAW PCT");
+            println!(
+                "{:<18} {:>8} {:>8} {:>10}",
+                "MODULE", "COVERED", "TOTAL", "RAW PCT"
+            );
             for m in &report.modules {
                 println!(
                     "{:<18} {:>8} {:>8} {:>10}",

@@ -15,10 +15,8 @@ struct TempRepo(PathBuf);
 impl TempRepo {
     fn new(label: &str) -> Self {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "axp-calib-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("axp-calib-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("src/ui")).unwrap();
         fs::create_dir_all(dir.join("src/axp")).unwrap();
@@ -179,7 +177,11 @@ pub fn axp_fillet(radius: f64) {
 "#,
     );
     let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
-    let ext = rep.operations.iter().find(|o| o.id == "cli.extrude").unwrap();
+    let ext = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "cli.extrude")
+        .unwrap();
     assert_eq!(ext.status, OperationStatus::Covered);
     assert_eq!(ext.axp_capabilities, vec!["demo.modeling.extrude_boss_v2"]);
 }
@@ -219,7 +221,11 @@ pub fn axp_hygiene_audit(min_wall: f64, min_draft: f64) {
 "#,
     );
     let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
-    let dfm = rep.operations.iter().find(|o| o.id == "cli.dfm_check").unwrap();
+    let dfm = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "cli.dfm_check")
+        .unwrap();
     assert_eq!(dfm.status, OperationStatus::Partial);
 }
 
@@ -239,8 +245,14 @@ pub fn nurbs_basis_eval(u: f64, p: usize) -> f64 {
 "#,
     );
     let after = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
-    assert_eq!(before.summary.raw_denominator, after.summary.raw_denominator);
-    assert_eq!(before.summary.raw_coverage_pct, after.summary.raw_coverage_pct);
+    assert_eq!(
+        before.summary.raw_denominator,
+        after.summary.raw_denominator
+    );
+    assert_eq!(
+        before.summary.raw_coverage_pct,
+        after.summary.raw_coverage_pct
+    );
 }
 
 /// Case 7: Add a duplicate keyboard shortcut for an existing handler -> no denominator increase.
@@ -259,8 +271,15 @@ pub fn shortcut_extrude_e() {
 "#,
     );
     let after = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
-    assert_eq!(before.summary.raw_denominator, after.summary.raw_denominator);
-    let ext = after.operations.iter().find(|o| o.id == "cli.extrude").unwrap();
+    assert_eq!(
+        before.summary.raw_denominator,
+        after.summary.raw_denominator
+    );
+    let ext = after
+        .operations
+        .iter()
+        .find(|o| o.id == "cli.extrude")
+        .unwrap();
     assert!(ext.app_entry_points.len() >= 3);
 }
 
@@ -409,12 +428,22 @@ pub async fn export_logs() {}
     );
     let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
     assert_eq!(rep.metrics.state_coverage.observable_via_axp, 2);
-    let save = rep.operations.iter().find(|o| o.id == "tauri.provider_save").unwrap();
+    let save = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "tauri.provider_save")
+        .unwrap();
     assert_eq!(save.status, OperationStatus::Covered);
-    let export = rep.operations.iter().find(|o| o.id == "tauri.export_logs").unwrap();
+    let export = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "tauri.export_logs")
+        .unwrap();
     assert_eq!(export.status, OperationStatus::Uncovered);
     assert!(
-        !rep.operations.iter().any(|o| o.id.contains("plain_helper_after_tauri")),
+        !rep.operations
+            .iter()
+            .any(|o| o.id.contains("plain_helper_after_tauri")),
         "#[tauri::command] must not bleed into following plain function"
     );
 }
@@ -435,10 +464,18 @@ const btn2 = {
 "#,
     );
     let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
-    let exp = rep.operations.iter().find(|o| o.id == "ui.open_export").unwrap();
+    let exp = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "ui.open_export")
+        .unwrap();
     assert_eq!(exp.status, OperationStatus::Uncovered);
     assert_eq!(exp.app_entry_points.len(), 1);
-    let pb = rep.operations.iter().find(|o| o.id == "ui.path_boolean").unwrap();
+    let pb = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "ui.path_boolean")
+        .unwrap();
     assert_eq!(pb.status, OperationStatus::Uncovered);
 }
 
@@ -482,7 +519,11 @@ pub fn render() {
 "#,
     );
     let rep = analyze_repository(repo.path(), &ExposurePolicy::default(), &opts()).unwrap();
-    let cam = rep.operations.iter().find(|o| o.id == "ui.add_cam_tool").unwrap();
+    let cam = rep
+        .operations
+        .iter()
+        .find(|o| o.id == "ui.add_cam_tool")
+        .unwrap();
     assert_eq!(cam.status, OperationStatus::Uncovered);
 }
 

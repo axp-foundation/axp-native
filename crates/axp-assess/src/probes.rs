@@ -91,7 +91,11 @@ struct AxpClient {
 }
 
 impl AxpClient {
-    fn new(endpoint: &str, bootstrap_token: Option<String>, timeout_secs: u64) -> Result<Self, String> {
+    fn new(
+        endpoint: &str,
+        bootstrap_token: Option<String>,
+        timeout_secs: u64,
+    ) -> Result<Self, String> {
         let timeout = Duration::from_secs(timeout_secs.max(1));
         let transport = if let Some(sock) = endpoint.strip_prefix("unix://") {
             #[cfg(unix)]
@@ -183,11 +187,16 @@ impl AxpClient {
                 timeout,
             } => unix_http_request(socket_path, *timeout, method, path, headers, body),
         };
-        self.latencies_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        self.latencies_ms
+            .push(started.elapsed().as_secs_f64() * 1000.0);
         res
     }
 
-    fn get_bytes(&mut self, path: &str, headers: &[(&str, &str)]) -> Result<(u16, Vec<u8>), String> {
+    fn get_bytes(
+        &mut self,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, Vec<u8>), String> {
         let (st, _, bytes) = self.request_raw("GET", path, headers, None)?;
         Ok((st, bytes))
     }
@@ -256,7 +265,13 @@ impl AxpClient {
         } else {
             None
         };
-        self.rpc_call("session.open", Value::Object(params), token.as_deref(), None, "2.0")
+        self.rpc_call(
+            "session.open",
+            Value::Object(params),
+            token.as_deref(),
+            None,
+            "2.0",
+        )
     }
 }
 
@@ -463,7 +478,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             tier_candidates.push(opt);
         }
     }
-    for fallback in [Some("kernel-lsm".to_string()), None, Some("dev-none".to_string())] {
+    for fallback in [
+        Some("kernel-lsm".to_string()),
+        None,
+        Some("dev-none".to_string()),
+    ] {
         if !tier_candidates.contains(&fallback) {
             tier_candidates.push(fallback);
         }
@@ -531,12 +550,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .map(ToString::to_string)
         })
-        .unwrap_or_else(|| {
-            match granted_tier.as_deref() {
-                Some("kernel-lsm") | Some("os") => "os".to_string(),
-                Some("dev-none") | None => "none".to_string(),
-                Some(_) => "process".to_string(),
-            }
+        .unwrap_or_else(|| match granted_tier.as_deref() {
+            Some("kernel-lsm") | Some("os") => "os".to_string(),
+            Some("dev-none") | None => "none".to_string(),
+            Some(_) => "process".to_string(),
         });
 
     let lifecycle_durable = open_result
@@ -564,8 +581,13 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let has_artifact = profiles.iter().any(|p| p == "axp.artifact");
 
     // 3. Tool Discovery & Schema Quality (axp.index, axp.describe, axp.describe_batch)
-    let (_, idx_body) =
-        client.rpc_call("axp.index", json!({}), Some(&cap_token), Some(&session_id), "2.0")?;
+    let (_, idx_body) = client.rpc_call(
+        "axp.index",
+        json!({}),
+        Some(&cap_token),
+        Some(&session_id),
+        "2.0",
+    )?;
     inline_base64_violations += count_inline_base64(&idx_body);
     let cap_entries: Vec<Value> = idx_body
         .get("result")
@@ -603,10 +625,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         if nl.contains(".approve") || nl.contains(".admin.") {
             admin_approval_leaked = true;
         }
-        if nl.contains("ui.") || nl.contains("view.") || nl.contains("perceive.") || nl.contains("observe") {
+        if nl.contains("ui.")
+            || nl.contains("view.")
+            || nl.contains("perceive.")
+            || nl.contains("observe")
+        {
             has_gui_cap = true;
         }
-        if nl.contains("screenshot") || nl.contains("capture") || nl.contains("render") || nl.contains("audio") || nl.contains("video") {
+        if nl.contains("screenshot")
+            || nl.contains("capture")
+            || nl.contains("render")
+            || nl.contains("audio")
+            || nl.contains("video")
+        {
             has_media_cap = true;
         }
         if nl.contains("undo") || nl.contains("redo") {
@@ -701,17 +732,17 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             "2.0",
         )?;
         inline_base64_violations += count_inline_base64(&list_body);
-        if let Some(arr) = list_body
-            .get("result")
-            .and_then(|r| {
-                r.get("entries")
-                    .or_else(|| r.get("resources"))
-                    .or_else(|| r.get("uris"))
-                    .and_then(Value::as_array)
-            })
-        {
+        if let Some(arr) = list_body.get("result").and_then(|r| {
+            r.get("entries")
+                .or_else(|| r.get("resources"))
+                .or_else(|| r.get("uris"))
+                .and_then(Value::as_array)
+        }) {
             for item in arr {
-                if let Some(u) = item.as_str().or_else(|| item.get("uri").and_then(Value::as_str)) {
+                if let Some(u) = item
+                    .as_str()
+                    .or_else(|| item.get("uri").and_then(Value::as_str))
+                {
                     state_uris.push(u.to_string());
                 }
             }
@@ -762,7 +793,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             ("x-axp-session-id", session_id.as_str()),
             ("content-type", "application/json"),
         ];
-        if let Ok((st, ct, _)) = client.request_raw("POST", "/state/subscribe", &hdrs, Some(b"{}")) {
+        if let Ok((st, ct, _)) = client.request_raw("POST", "/state/subscribe", &hdrs, Some(b"{}"))
+        {
             sse_subscribe_ok = st == 200 && ct.contains("text/event-stream");
         }
     }
@@ -795,7 +827,9 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     ("authorization", auth_hdr.as_str()),
                     ("x-axp-session-id", session_id.as_str()),
                 ];
-                if let Ok((g_st, g_bytes)) = client.get_bytes(&format!("/artifacts/{art_id}"), &get_hdrs) {
+                if let Ok((g_st, g_bytes)) =
+                    client.get_bytes(&format!("/artifacts/{art_id}"), &get_hdrs)
+                {
                     digest_verified = g_st == 200 && g_bytes == probe_bytes;
                 }
                 let range_hdrs = [
@@ -812,13 +846,20 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     client.get_bytes(&format!("/artifacts/{art_id}"), &range_hdrs),
                     client.get_bytes(&format!("/artifacts/{art_id}"), &oob_hdrs),
                 ) {
-                    byte_range_verified = r_st == 206 && r_bytes == &probe_bytes[..16] && oob_st == 416;
+                    byte_range_verified =
+                        r_st == 206 && r_bytes == &probe_bytes[..16] && oob_st == 416;
                 }
                 if let Ok((_, no_grant_body)) =
                     client.open_session(&opts.workspace, chosen_tier.as_deref(), &[], true)
                     && let (Some(ng_sid), Some(ng_tok)) = (
-                        no_grant_body.get("result").and_then(|r| r.get("session_id")).and_then(Value::as_str),
-                        no_grant_body.get("result").and_then(|r| r.get("cap_token")).and_then(Value::as_str),
+                        no_grant_body
+                            .get("result")
+                            .and_then(|r| r.get("session_id"))
+                            .and_then(Value::as_str),
+                        no_grant_body
+                            .get("result")
+                            .and_then(|r| r.get("cap_token"))
+                            .and_then(Value::as_str),
                     )
                 {
                     let ng_auth = format!("Bearer {ng_tok}");
@@ -826,10 +867,18 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                         ("authorization", ng_auth.as_str()),
                         ("x-axp-session-id", ng_sid),
                     ];
-                    if let Ok((ng_st, _)) = client.get_bytes(&format!("/artifacts/{art_id}"), &ng_hdrs) {
+                    if let Ok((ng_st, _)) =
+                        client.get_bytes(&format!("/artifacts/{art_id}"), &ng_hdrs)
+                    {
                         artifact_grant_enforced = ng_st == 403 || ng_st == 401;
                     }
-                    let _ = client.rpc_call("session.close", json!({}), Some(ng_tok), Some(ng_sid), "2.0");
+                    let _ = client.rpc_call(
+                        "session.close",
+                        json!({}),
+                        Some(ng_tok),
+                        Some(ng_sid),
+                        "2.0",
+                    );
                 }
             }
         }
@@ -852,7 +901,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         Some(&session_id),
         "2.0",
     )?;
-    let bad_token_rejected = bad_tok_st == 401 || bad_tok_st == 403 || bad_tok_body.get("error").is_some();
+    let bad_token_rejected =
+        bad_tok_st == 401 || bad_tok_st == 403 || bad_tok_body.get("error").is_some();
 
     let _ = client.rpc_call(
         "session.close",
@@ -880,9 +930,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stub_count = sa.and_then(|s| s.stub_count).unwrap_or(0);
     let no_stubs_verified = scenarios_run > 0 && stub_count == 0;
     let ui_tree_measured = sa.and_then(|s| s.ui_tree_measured).unwrap_or(false);
-    let capture_redacted_before_crop = sa.and_then(|s| s.capture_redacted_before_crop).unwrap_or(false);
+    let capture_redacted_before_crop = sa
+        .and_then(|s| s.capture_redacted_before_crop)
+        .unwrap_or(false);
     let perception_checks_passed = sa.and_then(|s| s.perception_checks_passed);
-    let stream_resume_verified = sse_subscribe_ok || sa.and_then(|s| s.stream_resume_verified).unwrap_or(false);
+    let stream_resume_verified =
+        sse_subscribe_ok || sa.and_then(|s| s.stream_resume_verified).unwrap_or(false);
     let stream_checkpoint_verified = sa.and_then(|s| s.stream_checkpoint_verified);
     let unified_state_verified = sa
         .and_then(|s| s.unified_state_verified)
@@ -909,86 +962,545 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     tool_calls_by_capability.insert("axp.describe".to_string(), described_count as u64);
 
     // 8. Honest Check Evaluation against embedded rubric.json (ZERO rubber-stamping!)
-    let rubric: Value = serde_json::from_str(RUBRIC_JSON).map_err(|e| format!("rubric.json: {e}"))?;
+    let rubric: Value =
+        serde_json::from_str(RUBRIC_JSON).map_err(|e| format!("rubric.json: {e}"))?;
     let mut check_outcomes: BTreeMap<&'static str, (&'static str, String)> = BTreeMap::new();
 
     // D1
-    check_outcomes.insert("d1.l0_discovery_document", (if l0_discovery_ok { "pass" } else { "fail" }, format!("GET / HTTP {disc_status}")));
-    check_outcomes.insert("d1.local_endpoint_manifest", (if local_manifest_ok { "pass" } else { "fail" }, if local_manifest_ok { "0700 dir / 0600 local endpoint permissions verified".into() } else { "local endpoint 0700/0600 permissions not verified (use unix:// or --manifest)".into() }));
-    check_outcomes.insert("d1.session_open_profiles", (if has_core { "pass" } else { "fail" }, format!("profiles: {}", profiles.join(", "))));
-    check_outcomes.insert("d1.lazy_index_and_describe", (if total_caps > 0 && described_count > 0 { "pass" } else { "fail" }, format!("{described_count}/{total_caps} capabilities described")));
-    check_outcomes.insert("d1.blind_discovery_success", (if friction_budgets_ok { "pass" } else { "fail" }, if friction_budgets_ok { format!("{scenarios_passed}/{scenarios_run} blind scenarios passed") } else { "requires --self-audit blind discovery run".into() }));
+    check_outcomes.insert(
+        "d1.l0_discovery_document",
+        (
+            if l0_discovery_ok { "pass" } else { "fail" },
+            format!("GET / HTTP {disc_status}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d1.local_endpoint_manifest",
+        (
+            if local_manifest_ok { "pass" } else { "fail" },
+            if local_manifest_ok {
+                "0700 dir / 0600 local endpoint permissions verified".into()
+            } else {
+                "local endpoint 0700/0600 permissions not verified (use unix:// or --manifest)"
+                    .into()
+            },
+        ),
+    );
+    check_outcomes.insert(
+        "d1.session_open_profiles",
+        (
+            if has_core { "pass" } else { "fail" },
+            format!("profiles: {}", profiles.join(", ")),
+        ),
+    );
+    check_outcomes.insert(
+        "d1.lazy_index_and_describe",
+        (
+            if total_caps > 0 && described_count > 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("{described_count}/{total_caps} capabilities described"),
+        ),
+    );
+    check_outcomes.insert(
+        "d1.blind_discovery_success",
+        (
+            if friction_budgets_ok { "pass" } else { "fail" },
+            if friction_budgets_ok {
+                format!("{scenarios_passed}/{scenarios_run} blind scenarios passed")
+            } else {
+                "requires --self-audit blind discovery run".into()
+            },
+        ),
+    );
 
     // D2
-    check_outcomes.insert("d2.typed_capability_schemas", (if total_caps > 0 && strict_schema_count == described_count && described_count > 0 { "pass" } else { "fail" }, format!("{strict_schema_count}/{described_count} strict additionalProperties:false schemas")));
-    check_outcomes.insert("d2.capability_annotations", (if total_caps > 0 && annotated_count == described_count && described_count > 0 { "pass" } else { "fail" }, format!("{annotated_count}/{described_count} annotated capabilities")));
-    check_outcomes.insert("d2.no_noop_stubs", (if no_stubs_verified { "pass" } else { "fail" }, if no_stubs_verified { "0 stubs verified in live self-audit".into() } else { "requires live execution / --self-audit stub verification".into() }));
+    check_outcomes.insert(
+        "d2.typed_capability_schemas",
+        (
+            if total_caps > 0 && strict_schema_count == described_count && described_count > 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!(
+                "{strict_schema_count}/{described_count} strict additionalProperties:false schemas"
+            ),
+        ),
+    );
+    check_outcomes.insert(
+        "d2.capability_annotations",
+        (
+            if total_caps > 0 && annotated_count == described_count && described_count > 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("{annotated_count}/{described_count} annotated capabilities"),
+        ),
+    );
+    check_outcomes.insert(
+        "d2.no_noop_stubs",
+        (
+            if no_stubs_verified { "pass" } else { "fail" },
+            if no_stubs_verified {
+                "0 stubs verified in live self-audit".into()
+            } else {
+                "requires live execution / --self-audit stub verification".into()
+            },
+        ),
+    );
     check_outcomes.insert("d2.mutation_safety_contracts", (if !has_mutations { "not_applicable" } else if has_dry_run_cap && (has_revision_cap || has_idempotency_cap) { "pass" } else { "fail" }, format!("dry_run={has_dry_run_cap}, expected_revision={has_revision_cap}, idempotency_key={has_idempotency_cap}")));
-    check_outcomes.insert("d2.semantic_execution_coverage", (if friction_budgets_ok { "pass" } else { "fail" }, if friction_budgets_ok { "verified via --self-audit".into() } else { "requires --self-audit semantic execution run".into() }));
+    check_outcomes.insert(
+        "d2.semantic_execution_coverage",
+        (
+            if friction_budgets_ok { "pass" } else { "fail" },
+            if friction_budgets_ok {
+                "verified via --self-audit".into()
+            } else {
+                "requires --self-audit semantic execution run".into()
+            },
+        ),
+    );
 
     // D3
-    check_outcomes.insert("d3.state_uri_addressing", (if has_state && !state_uris.is_empty() && state_reads_ok > 0 { "pass" } else { "fail" }, format!("{} state URIs listed, {state_reads_ok} read", state_uris.len())));
-    check_outcomes.insert("d3.monotonic_revisions", (if state_revisions_present { "pass" } else { "fail" }, format!("numeric revisions observed={state_revisions_present}")));
-    check_outcomes.insert("d3.resumable_state_subscribe", (if stream_resume_verified { "pass" } else { "fail" }, format!("POST /state/subscribe SSE verified={stream_resume_verified}")));
-    check_outcomes.insert("d3.measured_ui_tree_projection", (if !has_gui_cap { "not_applicable" } else if ui_tree_measured { "pass" } else { "fail" }, format!("ui_tree_measured={ui_tree_measured}")));
-    check_outcomes.insert("d3.unified_state_coherence", (if unified_state_verified { "pass" } else { "fail" }, format!("unified_state_verified={unified_state_verified}")));
+    check_outcomes.insert(
+        "d3.state_uri_addressing",
+        (
+            if has_state && !state_uris.is_empty() && state_reads_ok > 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!(
+                "{} state URIs listed, {state_reads_ok} read",
+                state_uris.len()
+            ),
+        ),
+    );
+    check_outcomes.insert(
+        "d3.monotonic_revisions",
+        (
+            if state_revisions_present {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("numeric revisions observed={state_revisions_present}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d3.resumable_state_subscribe",
+        (
+            if stream_resume_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("POST /state/subscribe SSE verified={stream_resume_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d3.measured_ui_tree_projection",
+        (
+            if !has_gui_cap {
+                "not_applicable"
+            } else if ui_tree_measured {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("ui_tree_measured={ui_tree_measured}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d3.unified_state_coherence",
+        (
+            if unified_state_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("unified_state_verified={unified_state_verified}"),
+        ),
+    );
 
     // D4
-    check_outcomes.insert("d4.runtime_schema_introspection", (if described_count > 0 && good_desc_count == described_count { "pass" } else { "fail" }, format!("{good_desc_count}/{described_count} concise single-line descriptions")));
+    check_outcomes.insert(
+        "d4.runtime_schema_introspection",
+        (
+            if described_count > 0 && good_desc_count == described_count {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("{good_desc_count}/{described_count} concise single-line descriptions"),
+        ),
+    );
     check_outcomes.insert("d4.typed_failure_diagnostics", (if bad_jsonrpc_rejected && bad_token_rejected { "pass" } else { "fail" }, format!("bad_jsonrpc_rejected={bad_jsonrpc_rejected}, bad_token_rejected={bad_token_rejected}")));
-    check_outcomes.insert("d4.constraint_and_unit_metadata", (if strict_schema_count > 0 { "pass" } else { "fail" }, format!("{strict_schema_count} strict schemas")));
-    check_outcomes.insert("d4.contextual_next_actions", (if friction_budgets_ok { "pass" } else { "fail" }, if friction_budgets_ok { "verified via --self-audit".into() } else { "requires --self-audit recovery diagnostics".into() }));
-    check_outcomes.insert("d4.zero_docs_onboarding", (if friction_budgets_ok { "pass" } else { "fail" }, if friction_budgets_ok { "verified via --self-audit".into() } else { "requires --self-audit zero-docs run".into() }));
+    check_outcomes.insert(
+        "d4.constraint_and_unit_metadata",
+        (
+            if strict_schema_count > 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("{strict_schema_count} strict schemas"),
+        ),
+    );
+    check_outcomes.insert(
+        "d4.contextual_next_actions",
+        (
+            if friction_budgets_ok { "pass" } else { "fail" },
+            if friction_budgets_ok {
+                "verified via --self-audit".into()
+            } else {
+                "requires --self-audit recovery diagnostics".into()
+            },
+        ),
+    );
+    check_outcomes.insert(
+        "d4.zero_docs_onboarding",
+        (
+            if friction_budgets_ok { "pass" } else { "fail" },
+            if friction_budgets_ok {
+                "verified via --self-audit".into()
+            } else {
+                "requires --self-audit zero-docs run".into()
+            },
+        ),
+    );
 
     // D5
-    check_outcomes.insert("d5.job_lifecycle_contract", (if job_lifecycle_verified { "pass" } else { "fail" }, format!("job_lifecycle_verified={job_lifecycle_verified}")));
-    check_outcomes.insert("d5.resumable_job_attach", (if job_attach_verified { "pass" } else { "fail" }, format!("job_attach_verified={job_attach_verified}")));
-    check_outcomes.insert("d5.nonblocking_control_calls", (if p95_ms <= 250.0 { "pass" } else { "fail" }, format!("p95 control latency {p95_ms:.1} ms")));
-    check_outcomes.insert("d5.timeouts_and_idempotency", (if idempotency_verified { "pass" } else { "fail" }, format!("idempotency_verified={idempotency_verified}")));
-    check_outcomes.insert("d5.concurrent_job_resilience", (if friction_budgets_ok && job_lifecycle_verified { "pass" } else { "fail" }, "verified via --self-audit concurrent job run".into()));
+    check_outcomes.insert(
+        "d5.job_lifecycle_contract",
+        (
+            if job_lifecycle_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("job_lifecycle_verified={job_lifecycle_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d5.resumable_job_attach",
+        (
+            if job_attach_verified { "pass" } else { "fail" },
+            format!("job_attach_verified={job_attach_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d5.nonblocking_control_calls",
+        (
+            if p95_ms <= 250.0 { "pass" } else { "fail" },
+            format!("p95 control latency {p95_ms:.1} ms"),
+        ),
+    );
+    check_outcomes.insert(
+        "d5.timeouts_and_idempotency",
+        (
+            if idempotency_verified { "pass" } else { "fail" },
+            format!("idempotency_verified={idempotency_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d5.concurrent_job_resilience",
+        (
+            if friction_budgets_ok && job_lifecycle_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            "verified via --self-audit concurrent job run".into(),
+        ),
+    );
 
     // D6
-    check_outcomes.insert("d6.zero_external_harness", ("pass", "probe executed strictly over AXP 1.0.0".into()));
+    check_outcomes.insert(
+        "d6.zero_external_harness",
+        ("pass", "probe executed strictly over AXP 1.0.0".into()),
+    );
     check_outcomes.insert("d6.artifact_offloaded_media", (if has_artifact && digest_verified && inline_base64_violations == 0 { "pass" } else { "fail" }, format!("digest_verified={digest_verified}, inline_base64_violations={inline_base64_violations}")));
-    check_outcomes.insert("d6.frame_locked_masked_capture", (if !has_gui_cap { "not_applicable" } else if capture_redacted_before_crop { "pass" } else { "fail" }, format!("capture_redacted_before_crop={capture_redacted_before_crop}")));
-    check_outcomes.insert("d6.deterministic_perception_metrics", (if !has_gui_cap { "not_applicable" } else if perception_checks_passed.unwrap_or(0) > 0 { "pass" } else { "fail" }, format!("perception_checks_passed={perception_checks_passed:?}")));
-    check_outcomes.insert("d6.independent_checker_audit", (if friction_budgets_ok { "pass" } else { "fail" }, "2-session independent checker audit".into()));
+    check_outcomes.insert(
+        "d6.frame_locked_masked_capture",
+        (
+            if !has_gui_cap {
+                "not_applicable"
+            } else if capture_redacted_before_crop {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("capture_redacted_before_crop={capture_redacted_before_crop}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d6.deterministic_perception_metrics",
+        (
+            if !has_gui_cap {
+                "not_applicable"
+            } else if perception_checks_passed.unwrap_or(0) > 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("perception_checks_passed={perception_checks_passed:?}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d6.independent_checker_audit",
+        (
+            if friction_budgets_ok { "pass" } else { "fail" },
+            "2-session independent checker audit".into(),
+        ),
+    );
 
     // D7
-    check_outcomes.insert("d7.reversible_mutations", (if !has_mutations { "not_applicable" } else if has_undo_cap || undo_verified { "pass" } else { "fail" }, format!("undo_cap={has_undo_cap}, undo_verified={undo_verified}")));
-    check_outcomes.insert("d7.durable_session_persistence", (if lifecycle_durable && durable_restart_verified { "pass" } else { "fail" }, format!("lifecycle.durable={lifecycle_durable}, restart_verified={durable_restart_verified}")));
-    check_outcomes.insert("d7.atomic_writes_and_conflicts", (if !has_mutations { "not_applicable" } else if has_revision_cap { "pass" } else { "fail" }, format!("expected_revision={has_revision_cap}")));
-    check_outcomes.insert("d7.crash_safe_artifact_refs", (if has_artifact && digest_verified && (!lifecycle_durable || durable_restart_verified) { "pass" } else { "fail" }, format!("digest_verified={digest_verified}, restart_verified={durable_restart_verified}")));
-    check_outcomes.insert("d7.rollback_and_restart_audit", (if durable_restart_verified && (!has_mutations || undo_verified) { "pass" } else { "fail" }, format!("restart_verified={durable_restart_verified}, undo_verified={undo_verified}")));
+    check_outcomes.insert(
+        "d7.reversible_mutations",
+        (
+            if !has_mutations {
+                "not_applicable"
+            } else if has_undo_cap || undo_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("undo_cap={has_undo_cap}, undo_verified={undo_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d7.durable_session_persistence",
+        (
+            if lifecycle_durable && durable_restart_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!(
+                "lifecycle.durable={lifecycle_durable}, restart_verified={durable_restart_verified}"
+            ),
+        ),
+    );
+    check_outcomes.insert(
+        "d7.atomic_writes_and_conflicts",
+        (
+            if !has_mutations {
+                "not_applicable"
+            } else if has_revision_cap {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("expected_revision={has_revision_cap}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d7.crash_safe_artifact_refs",
+        (
+            if has_artifact && digest_verified && (!lifecycle_durable || durable_restart_verified) {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!(
+                "digest_verified={digest_verified}, restart_verified={durable_restart_verified}"
+            ),
+        ),
+    );
+    check_outcomes.insert(
+        "d7.rollback_and_restart_audit",
+        (
+            if durable_restart_verified && (!has_mutations || undo_verified) {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("restart_verified={durable_restart_verified}, undo_verified={undo_verified}"),
+        ),
+    );
 
     // D8
-    check_outcomes.insert("d8.standard_presence_uri", (if presence_ok { "pass" } else { "fail" }, format!("state://host/presence valid={presence_ok}")));
-    check_outcomes.insert("d8.human_priority_handoff", (if !presence_ok { "not_applicable" } else if co_driving_verified { "pass" } else { "fail" }, format!("co_driving_verified={co_driving_verified}")));
-    check_outcomes.insert("d8.approval_staging_and_respond", (if !has_mutations { "not_applicable" } else if co_driving_verified { "pass" } else { "fail" }, format!("approval_staging_verified={co_driving_verified}")));
-    check_outcomes.insert("d8.opaque_element_handles", (if !has_gui_cap { "not_applicable" } else if ui_tree_measured { "pass" } else { "fail" }, format!("opaque_handles_verified={ui_tree_measured}")));
-    check_outcomes.insert("d8.co_driving_conflict_audit", (if !presence_ok { "not_applicable" } else if co_driving_verified { "pass" } else { "fail" }, format!("co_driving_conflict_audit={co_driving_verified}")));
+    check_outcomes.insert(
+        "d8.standard_presence_uri",
+        (
+            if presence_ok { "pass" } else { "fail" },
+            format!("state://host/presence valid={presence_ok}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d8.human_priority_handoff",
+        (
+            if !presence_ok {
+                "not_applicable"
+            } else if co_driving_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("co_driving_verified={co_driving_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d8.approval_staging_and_respond",
+        (
+            if !has_mutations {
+                "not_applicable"
+            } else if co_driving_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("approval_staging_verified={co_driving_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d8.opaque_element_handles",
+        (
+            if !has_gui_cap {
+                "not_applicable"
+            } else if ui_tree_measured {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("opaque_handles_verified={ui_tree_measured}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d8.co_driving_conflict_audit",
+        (
+            if !presence_ok {
+                "not_applicable"
+            } else if co_driving_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("co_driving_conflict_audit={co_driving_verified}"),
+        ),
+    );
 
     // D9
-    check_outcomes.insert("d9.transport_and_origin_auth", (if unauth_rejected && bad_token_rejected { "pass" } else { "fail" }, format!("unauth_rejected={unauth_rejected}, bad_token_rejected={bad_token_rejected}")));
-    check_outcomes.insert("d9.grants_and_delegation", (if artifact_grant_enforced { "pass" } else { "fail" }, format!("ungranted artifact read denied={artifact_grant_enforced}")));
-    check_outcomes.insert("d9.strict_request_validation", (if bad_jsonrpc_rejected { "pass" } else { "fail" }, format!("jsonrpc 1.0 rejected={bad_jsonrpc_rejected}")));
-    check_outcomes.insert("d9.honest_enforced_by_and_sandbox", (if os_sandboxed { "pass" } else { "fail" }, format!("granted_tier={granted_tier:?}, enforced_by={enforced_by}")));
-    check_outcomes.insert("d9.mask_before_crop", (if !has_gui_cap { "not_applicable" } else if capture_redacted_before_crop { "pass" } else { "fail" }, format!("capture_redacted_before_crop={capture_redacted_before_crop}")));
-    check_outcomes.insert("d9.hidden_admin_approval_tools", (if !admin_approval_leaked && (total_caps > 0 || !has_mutations) { "pass" } else { "fail" }, format!("admin_approval_leaked={admin_approval_leaked}")));
+    check_outcomes.insert(
+        "d9.transport_and_origin_auth",
+        (
+            if unauth_rejected && bad_token_rejected {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("unauth_rejected={unauth_rejected}, bad_token_rejected={bad_token_rejected}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d9.grants_and_delegation",
+        (
+            if artifact_grant_enforced {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("ungranted artifact read denied={artifact_grant_enforced}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d9.strict_request_validation",
+        (
+            if bad_jsonrpc_rejected { "pass" } else { "fail" },
+            format!("jsonrpc 1.0 rejected={bad_jsonrpc_rejected}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d9.honest_enforced_by_and_sandbox",
+        (
+            if os_sandboxed { "pass" } else { "fail" },
+            format!("granted_tier={granted_tier:?}, enforced_by={enforced_by}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d9.mask_before_crop",
+        (
+            if !has_gui_cap {
+                "not_applicable"
+            } else if capture_redacted_before_crop {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("capture_redacted_before_crop={capture_redacted_before_crop}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d9.hidden_admin_approval_tools",
+        (
+            if !admin_approval_leaked && (total_caps > 0 || !has_mutations) {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("admin_approval_leaked={admin_approval_leaked}"),
+        ),
+    );
 
     // D10
-    check_outcomes.insert("d10.bounded_token_payloads", (if state_bounded { "pass" } else { "fail" }, format!("state payloads <= 64 KiB={state_bounded}")));
-    check_outcomes.insert("d10.byte_range_artifact_reads", (if byte_range_verified { "pass" } else { "fail" }, format!("HTTP 206 + 416 verified={byte_range_verified}")));
-    check_outcomes.insert("d10.operational_limits_enforced", (if state_bounded && byte_range_verified { "pass" } else { "fail" }, "operational limits checked".into()));
-    check_outcomes.insert("d10.batch_and_delta_efficiency", (if describe_batch_ok && (!has_state || state_uris.is_empty() || state_read_batch_ok) { "pass" } else { "fail" }, format!("describe_batch={describe_batch_ok}, state_read_batch={state_read_batch_ok}")));
-    check_outcomes.insert("d10.friction_budgets_met", (if friction_budgets_ok { "pass" } else { "fail" }, format!("scenarios={scenarios_passed}/{scenarios_run}, schema_errors={schema_errors}")));
+    check_outcomes.insert(
+        "d10.bounded_token_payloads",
+        (
+            if state_bounded { "pass" } else { "fail" },
+            format!("state payloads <= 64 KiB={state_bounded}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d10.byte_range_artifact_reads",
+        (
+            if byte_range_verified { "pass" } else { "fail" },
+            format!("HTTP 206 + 416 verified={byte_range_verified}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d10.operational_limits_enforced",
+        (
+            if state_bounded && byte_range_verified {
+                "pass"
+            } else {
+                "fail"
+            },
+            "operational limits checked".into(),
+        ),
+    );
+    check_outcomes.insert(
+        "d10.batch_and_delta_efficiency",
+        (
+            if describe_batch_ok && (!has_state || state_uris.is_empty() || state_read_batch_ok) {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!("describe_batch={describe_batch_ok}, state_read_batch={state_read_batch_ok}"),
+        ),
+    );
+    check_outcomes.insert(
+        "d10.friction_budgets_met",
+        (
+            if friction_budgets_ok { "pass" } else { "fail" },
+            format!("scenarios={scenarios_passed}/{scenarios_run}, schema_errors={schema_errors}"),
+        ),
+    );
 
     // Score D1..D10 using exact integer half-up rounding from rubric.json
     let mut dimensions_map = Map::new();
     let mut dim_scores: BTreeMap<String, u64> = BTreeMap::new();
     let mut total_score: u64 = 0;
 
-    for dim in rubric["dimensions"].as_array().ok_or("rubric.json missing dimensions")? {
+    for dim in rubric["dimensions"]
+        .as_array()
+        .ok_or("rubric.json missing dimensions")?
+    {
         let dim_id = dim["id"].as_str().unwrap_or("").to_string();
         let mut earned = 0u64;
         let mut max_app = 0u64;
@@ -1035,7 +1547,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     }
 
     // Evaluate HI-1..HI-8
-    let hi_1 = if opts.conformance_passed { "pass" } else { "fail" };
+    let hi_1 = if opts.conformance_passed {
+        "pass"
+    } else {
+        "fail"
+    };
     let hi_2 = if opts.ci_wired { "pass" } else { "fail" };
     let hi_3 = "pass";
     let hi_4 = if !has_gui_cap {
@@ -1045,13 +1561,21 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     } else {
         "fail"
     };
-    let hi_5 = if has_artifact && digest_verified && byte_range_verified && inline_base64_violations == 0 {
+    let hi_5 = if has_artifact
+        && digest_verified
+        && byte_range_verified
+        && inline_base64_violations == 0
+    {
         "pass"
     } else {
         "fail"
     };
     let hi_6 = if no_stubs_verified { "pass" } else { "fail" };
-    let hi_7 = if unified_state_verified { "pass" } else { "fail" };
+    let hi_7 = if unified_state_verified {
+        "pass"
+    } else {
+        "fail"
+    };
     let hi_8 = if friction_budgets_ok { "pass" } else { "fail" };
 
     let all_invariants_pass = hi_1 == "pass"
@@ -1064,13 +1588,28 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         && hi_8 == "pass";
 
     let mut disqualifiers = Vec::new();
-    if hi_1 != "pass" { disqualifiers.push("HI-1: axp-conformance not passed".to_string()); }
-    if hi_2 != "pass" { disqualifiers.push("HI-2: CI conformance gate not wired".to_string()); }
-    if hi_4 == "fail" { disqualifiers.push("HI-4: pure-AXP GUI/UI/UX audit not verified".to_string()); }
-    if hi_5 != "pass" { disqualifiers.push("HI-5: artifact offload / byte-range verification failed".to_string()); }
-    if hi_6 != "pass" { disqualifiers.push("HI-6: zero-stub live execution not verified".to_string()); }
-    if hi_7 != "pass" { disqualifiers.push("HI-7: unified state coherence not verified".to_string()); }
-    if hi_8 != "pass" { disqualifiers.push("HI-8: 3-scenario blind-agent self-audit required for Platinum".to_string()); }
+    if hi_1 != "pass" {
+        disqualifiers.push("HI-1: axp-conformance not passed".to_string());
+    }
+    if hi_2 != "pass" {
+        disqualifiers.push("HI-2: CI conformance gate not wired".to_string());
+    }
+    if hi_4 == "fail" {
+        disqualifiers.push("HI-4: pure-AXP GUI/UI/UX audit not verified".to_string());
+    }
+    if hi_5 != "pass" {
+        disqualifiers.push("HI-5: artifact offload / byte-range verification failed".to_string());
+    }
+    if hi_6 != "pass" {
+        disqualifiers.push("HI-6: zero-stub live execution not verified".to_string());
+    }
+    if hi_7 != "pass" {
+        disqualifiers.push("HI-7: unified state coherence not verified".to_string());
+    }
+    if hi_8 != "pass" {
+        disqualifiers
+            .push("HI-8: 3-scenario blind-agent self-audit required for Platinum".to_string());
+    }
     if tickets.iter().any(|t| t["severity"] == "blocking") {
         disqualifiers.push("open blocking audit ticket".to_string());
     }
@@ -1104,12 +1643,24 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         "tool_calls_by_capability": tool_calls_by_capability,
     });
     if let Some(sa) = sa {
-        if let Some(v) = &sa.benchmark_version { friction_obj["benchmark_version"] = json!(v); }
-        if let Some(v) = &sa.model_id { friction_obj["model_id"] = json!(v); }
-        if let Some(v) = &sa.model_config { friction_obj["model_config"] = v.clone(); }
-        if let Some(v) = &sa.fixtures_digest { friction_obj["fixtures_digest"] = json!(v); }
-        if let Some(v) = sa.token_budget { friction_obj["token_budget"] = json!(v); }
-        if let Some(v) = sa.time_budget_s { friction_obj["time_budget_s"] = json!(v); }
+        if let Some(v) = &sa.benchmark_version {
+            friction_obj["benchmark_version"] = json!(v);
+        }
+        if let Some(v) = &sa.model_id {
+            friction_obj["model_id"] = json!(v);
+        }
+        if let Some(v) = &sa.model_config {
+            friction_obj["model_config"] = v.clone();
+        }
+        if let Some(v) = &sa.fixtures_digest {
+            friction_obj["fixtures_digest"] = json!(v);
+        }
+        if let Some(v) = sa.token_budget {
+            friction_obj["token_budget"] = json!(v);
+        }
+        if let Some(v) = sa.time_budget_s {
+            friction_obj["time_budget_s"] = json!(v);
+        }
     }
 
     let mut report = json!({
@@ -1400,8 +1951,9 @@ fn count_inline_base64(v: &Value) -> u64 {
 }
 
 fn is_likely_base64(s: &str) -> bool {
-    s.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=' || b == b'-' || b == b'_')
+    s.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=' || b == b'-' || b == b'_'
+    })
 }
 
 fn make_ticket(
@@ -1485,12 +2037,24 @@ mod tests {
         for k in ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"] {
             dims.insert(k.to_string(), 9u64);
         }
-        assert_eq!(resolve_tier_from_rubric(&rubric, true, 90, &dims, true), ("platinum", true));
-        assert_eq!(resolve_tier_from_rubric(&rubric, true, 90, &dims, false), ("gold", false));
+        assert_eq!(
+            resolve_tier_from_rubric(&rubric, true, 90, &dims, true),
+            ("platinum", true)
+        );
+        assert_eq!(
+            resolve_tier_from_rubric(&rubric, true, 90, &dims, false),
+            ("gold", false)
+        );
         // Gold requires D6 >= 7: drop D6 to 6 and verify downgrade to silver.
         dims.insert("D6".to_string(), 6);
-        assert_eq!(resolve_tier_from_rubric(&rubric, true, 87, &dims, false), ("silver", false));
-        assert_eq!(resolve_tier_from_rubric(&rubric, false, 90, &dims, true), ("none", false));
+        assert_eq!(
+            resolve_tier_from_rubric(&rubric, true, 87, &dims, false),
+            ("silver", false)
+        );
+        assert_eq!(
+            resolve_tier_from_rubric(&rubric, false, 90, &dims, true),
+            ("none", false)
+        );
     }
 
     #[test]

@@ -53,9 +53,13 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
     let mut declared_only_count = 0u64;
     let mut exposed_with_schema = 0u64;
     let mut discovered_ids = BTreeSet::new();
+    let mut discovered_caps = BTreeSet::new();
 
     for mut op in input.operations {
         discovered_ids.insert(op.id.clone());
+        for cap in &op.axp_capabilities {
+            discovered_caps.insert(cap.clone());
+        }
         let matched = policy.resolve_operation(&op.id);
         let (eff_policy, policy_match, policy_reason) = match matched {
             Some(m) => (rule_to_effective(m.policy), Some(m.pattern), m.reason),
@@ -162,7 +166,7 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
     let mut missing_intended = 0u64;
 
     for exp in input.expected_operations {
-        if discovered_ids.contains(&exp.id) {
+        if discovered_ids.contains(&exp.id) || discovered_caps.contains(&exp.id) {
             continue;
         }
         let (eff_policy, policy_reason) = match policy.resolve_operation(&exp.id) {
@@ -201,13 +205,14 @@ pub fn evaluate_coverage(input: EvaluationInput, policy: &ExposurePolicy) -> Cov
 
     let passed = !(input.analyzer.fail_on_policy_violation && policy_violations_count > 0);
 
-    let implementation_coverage = input.reachable_symbols.map(|(reach, total)| {
-        ImplementationCoverage {
-            reachable_symbols: reach,
-            total_symbols: total,
-            pct: pct(reach, total),
-        }
-    });
+    let implementation_coverage =
+        input
+            .reachable_symbols
+            .map(|(reach, total)| ImplementationCoverage {
+                reachable_symbols: reach,
+                total_symbols: total,
+                pct: pct(reach, total),
+            });
 
     CoverageReport {
         schema_version: "1.0.0".to_string(),
@@ -267,11 +272,18 @@ fn rule_to_effective(rp: RulePolicy) -> EffectivePolicy {
 
 /// Compute a deterministic [`DiffSummary`] between a base and current [`CoverageReport`].
 #[must_use]
-pub fn compute_diff(base_ref: &str, base: &CoverageReport, current: &CoverageReport) -> DiffSummary {
+pub fn compute_diff(
+    base_ref: &str,
+    base: &CoverageReport,
+    current: &CoverageReport,
+) -> DiffSummary {
     let base_ops: BTreeMap<&str, &OperationEntry> =
         base.operations.iter().map(|o| (o.id.as_str(), o)).collect();
-    let curr_ops: BTreeMap<&str, &OperationEntry> =
-        current.operations.iter().map(|o| (o.id.as_str(), o)).collect();
+    let curr_ops: BTreeMap<&str, &OperationEntry> = current
+        .operations
+        .iter()
+        .map(|o| (o.id.as_str(), o))
+        .collect();
 
     let mut added_operations = 0u64;
     let mut removed_operations = 0u64;
@@ -281,7 +293,10 @@ pub fn compute_diff(base_ref: &str, base: &CoverageReport, current: &CoverageRep
     let mut removed_operation_ids = Vec::new();
 
     for (id, op) in &curr_ops {
-        let curr_covered = matches!(op.status, OperationStatus::Covered | OperationStatus::Restricted);
+        let curr_covered = matches!(
+            op.status,
+            OperationStatus::Covered | OperationStatus::Restricted
+        );
         match base_ops.get(id) {
             None => {
                 added_operations += 1;
@@ -292,8 +307,10 @@ pub fn compute_diff(base_ref: &str, base: &CoverageReport, current: &CoverageRep
                 }
             }
             Some(prev) => {
-                let prev_covered =
-                    matches!(prev.status, OperationStatus::Covered | OperationStatus::Restricted);
+                let prev_covered = matches!(
+                    prev.status,
+                    OperationStatus::Covered | OperationStatus::Restricted
+                );
                 if curr_covered && !prev_covered {
                     added_mappings += 1;
                 } else if !curr_covered && prev_covered {
@@ -310,7 +327,10 @@ pub fn compute_diff(base_ref: &str, base: &CoverageReport, current: &CoverageRep
         if !curr_ops.contains_key(id) {
             removed_operations += 1;
             removed_operation_ids.push((*id).to_string());
-            if matches!(prev.status, OperationStatus::Covered | OperationStatus::Restricted) {
+            if matches!(
+                prev.status,
+                OperationStatus::Covered | OperationStatus::Restricted
+            ) {
                 removed_mappings += 1;
             }
         }
@@ -552,5 +572,102 @@ reason = "admin action"
         assert_eq!(report.summary.counts.missing, 1);
         assert_eq!(report.summary.expected_implementation_pct, Some(50.0));
         assert_eq!(report.summary.target_coverage_pct, Some(100.0));
+    }
+
+    #[test]
+    fn expected_inventory_matches_discovered_capability_ids() {
+        let policy = ExposurePolicy::from_toml_str(
+            r#"
+[[operations]]
+match = "items.delete"
+policy = "restricted"
+reason = "Destructive delete requires approval"
+"#,
+        )
+        .unwrap();
+        let report = evaluate_coverage(
+            EvaluationInput {
+                app: AppInfo {
+                    org: "axp-foundation".into(),
+                    name: "demo".into(),
+                    commit_sha: None,
+                    dirty: false,
+                    version: None,
+                },
+                analyzer: AnalyzerInfo {
+                    name: "axp-coverage".into(),
+                    version: "0.1.0".into(),
+                    mode: AnalysisMode::Auto,
+                    incremental: false,
+                    fail_on_policy_violation: true,
+                    languages: vec!["rust".into()],
+                    detectors: vec!["axp_registrations".into(), "expected_inventory".into()],
+                },
+                policy_path: None,
+                generated_at: "2026-12-22T00:00:00Z".into(),
+                operations: vec![
+                    DiscoveredOperation {
+                        id: "items.list".into(),
+                        module: "items".into(),
+                        app_entry_points: vec![],
+                        domain_handlers: vec![],
+                        axp_capabilities: vec!["demo.items.list".into()],
+                        has_schema: true,
+                        is_partial: false,
+                        confidence: EvidenceConfidence::StructurallyConfirmed,
+                        manifest_policy: None,
+                    },
+                    DiscoveredOperation {
+                        id: "items.delete".into(),
+                        module: "items".into(),
+                        app_entry_points: vec![],
+                        domain_handlers: vec![],
+                        axp_capabilities: vec!["demo.items.delete".into()],
+                        has_schema: true,
+                        is_partial: false,
+                        confidence: EvidenceConfidence::StructurallyConfirmed,
+                        manifest_policy: None,
+                    },
+                ],
+                reachable_symbols: None,
+                state_counts: (0, 0),
+                include_internal: false,
+                diff: None,
+                expected_operations: vec![
+                    ExpectedOperation {
+                        id: "demo.items.list".into(),
+                        module: "items".into(),
+                        policy: None,
+                        reason: None,
+                    },
+                    ExpectedOperation {
+                        id: "demo.items.delete".into(),
+                        module: "items".into(),
+                        policy: Some(RulePolicy::Restricted),
+                        reason: None,
+                    },
+                ],
+                expected_inventory_path: Some("inventories/items.toml".into()),
+            },
+            &policy,
+        );
+
+        assert_eq!(report.summary.counts.missing, 0);
+        assert_eq!(report.summary.counts.covered, 1);
+        assert_eq!(report.summary.counts.restricted, 1);
+        assert_eq!(report.summary.expected_implementation_pct, Some(100.0));
+        assert_eq!(report.summary.target_coverage_pct, Some(100.0));
+        let list_op = report
+            .operations
+            .iter()
+            .find(|o| o.id == "items.list")
+            .unwrap();
+        assert_eq!(list_op.status, OperationStatus::Covered);
+        let delete_op = report
+            .operations
+            .iter()
+            .find(|o| o.id == "items.delete")
+            .unwrap();
+        assert_eq!(delete_op.status, OperationStatus::Restricted);
     }
 }
