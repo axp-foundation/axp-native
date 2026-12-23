@@ -288,7 +288,7 @@
   "$defs": {
     "invariant_status": {
       "type": "string",
-      "enum": ["pass", "fail", "not_applicable"]
+      "enum": ["pass", "fail", "unverified", "not_applicable"]
     },
     "app_surfaces": {
       "type": "object",

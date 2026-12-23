@@ -54,6 +54,28 @@ $$W_{95}(k, n) = \frac{\hat{p} + \frac{z^2}{2n} - z\sqrt{\frac{\hat{p}(1-\hat{p}
 
 Repeating the same trivial fixture does not increase independent trial count.
 
+### 5.1 Reliability Integration into Verdict
+
+- Reported alongside `Q` on every run (`Wilson 95% LB`).
+- Minimum reliability floor for Platinum certification (target: `W_95 >= 43.0%` at `3/3` baseline; `>= 72.0%` for high-assurance `10/10+` profiles) will be frozen in `rubric.json` after calibration.
+
+### 5.2 Efficiency Curves (L4 — Uncalibrated Draft Equations)
+
+- **Latency (logistic decay):** $S_{\text{lat}}(m) = \frac{100}{1 + e^{k_l (m - m_0)}}$ where $m$ is median latency in ms.
+- **Retry rate (exponential decay):** $S_{\text{retry}}(r) = 100 e^{-k_r r}$ where $r = \text{retry\_count} / \text{total\_jobs}$.
+- **Token overhead (logarithmic penalty):** $S_{\text{tok}}(t) = 100 \cdot \text{clamp}\!\left(1 - k_t \ln\!\left(\max(1, t / t_0)\right), 0, 1\right)$.
+
+### 5.3 Deterministic Rounding & Reference Numerical Test Vectors
+
+- Continuous scores round half-up to 2 decimal places: $\text{round}_2(x) = \lfloor 100x + 0.5 \rfloor / 100$.
+- Reference vectors verified in `crates/axp-assess/src/probes.rs` (`ed25519_provenance_signature_and_scoring_reference_vectors`):
+  - `weighted_geometric_mean([(90.0, 0.5), (90.0, 0.5)]) == 90.00`
+  - `weighted_geometric_mean([(100.0, 0.9), (0.0, 0.1)]) == 0.00`
+  - `weighted_geometric_mean([(100.0, 0.9), (20.0, 0.1)]) == 85.13`
+  - `wilson_lower_bound_95(3, 3) == 43.85%`
+  - `wilson_lower_bound_95(10, 10) == 72.25%`
+  - `wilson_lower_bound_95(100, 100) == 96.30%`
+
 ## 6. Evidence Assurance Levels (L5)
 
 | Level | Meaning | Max Claimable Status |

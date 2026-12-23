@@ -92,7 +92,7 @@
         "provenance": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["issuer", "workflow", "run_id", "commit_sha", "signature_digest"],
+          "required": ["issuer", "workflow", "run_id", "commit_sha", "signature_digest", "public_key", "signature"],
           "properties": {
             "issuer": {
               "type": "string",
@@ -113,6 +113,14 @@
             "signature_digest": {
               "type": "string",
               "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "public_key": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "signature": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{128}$"
             }
           }
         }
@@ -196,7 +204,7 @@
       "properties": {
         "status": {
           "type": "string",
-          "enum": ["pass", "fail", "not_applicable"]
+          "enum": ["pass", "fail", "unverified", "not_applicable"]
         },
         "ui_tree_measured": {
           "type": ["boolean", "null"]
@@ -230,7 +238,7 @@
       "properties": {
         "status": {
           "type": "string",
-          "enum": ["pass", "fail", "not_applicable"]
+          "enum": ["pass", "fail", "unverified", "not_applicable"]
         },
         "inline_base64_violations": {
           "type": "integer",
@@ -625,7 +633,7 @@
       "properties": {
         "status": {
           "type": "string",
-          "enum": ["pass", "fail", "not_applicable"]
+          "enum": ["pass", "fail", "unverified", "not_applicable"]
         },
         "evidence": {
           "type": "string",
@@ -658,7 +666,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pass", "fail", "not_applicable"]
+          "enum": ["pass", "fail", "unverified", "not_applicable"]
         },
         "detail": {
           "type": "string"

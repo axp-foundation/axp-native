@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -68,10 +69,34 @@ pub struct SelfAuditTrace {
     pub co_driving_verified: Option<bool>,
     pub enforced_by: Option<String>,
     pub external_harness_used: Option<bool>,
+    /// Legacy bare capability list (no longer sufficient for HI-6 without `execution_traces`).
     pub exercised_capabilities: Option<Vec<String>>,
+    /// Per-capability execution trace records proving terminal `exited` status and postcondition verification.
+    pub execution_traces: Option<Vec<ExecutionTraceEntry>>,
+    /// Structured active-mutation coherence and recovery proof for HI-7.
+    pub coherence_trace: Option<CoherenceTrace>,
     pub verification_status: Option<String>,
     pub valid_until: Option<String>,
     pub provenance: Option<Value>,
+}
+
+/// Independently observed execution trace record for Verified Execution Coverage (HI-6).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExecutionTraceEntry {
+    pub capability: String,
+    pub job_id: String,
+    pub status: String,
+    pub postcondition_verified: bool,
+}
+
+/// Structured active mutation, independent observation, content comparison, and recovery proof (HI-7).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CoherenceTrace {
+    pub before_revision: u64,
+    pub after_revision: u64,
+    pub independent_session_revision: u64,
+    pub content_matched: bool,
+    pub recovery_verified: bool,
 }
 
 enum EndpointTransport {
@@ -876,32 +901,40 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     };
     let mut read_only_executed = 0usize;
     let mut dry_run_executed = 0usize;
+    let mut live_verified_caps: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
 
     if has_state && has_execution && !state_uris.is_empty() {
         let rev_sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
         for cap in &read_only_probe_caps {
-            let before = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
-            let call = client.rpc_call(
-                "job.start",
-                json!({
-                    "session_id": session_id,
-                    "cap_token": cap_token,
-                    "kind": "capability",
-                    "name": cap,
-                    "params": {},
-                    "wait_ms": 2000,
-                }),
-                Some(&cap_token),
-                Some(&session_id),
-                "2.0",
+            let before = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
+            let outcome = run_capability_to_terminal(
+                &mut client,
+                &session_id,
+                &cap_token,
+                cap,
+                json!({}),
+                false,
             );
-            let Ok((_, job_body)) = call else {
-                continue;
+            let job_body = match outcome {
+                TerminalJobOutcome::Exited(body) => body,
+                TerminalJobOutcome::NonTerminal(st) => {
+                    tickets.push(make_ticket(
+                        "execution",
+                        "high",
+                        &format!("job.start + job.status {cap}"),
+                        "terminal job status `exited`",
+                        &format!("job remained non-terminal (`{st}`)"),
+                        None,
+                    ));
+                    continue;
+                }
+                TerminalJobOutcome::Failed(_) | TerminalJobOutcome::RpcError { .. } => {
+                    continue;
+                }
             };
-            if !job_start_succeeded(&job_body) {
-                continue;
-            }
             read_only_executed += 1;
+            let mut artifact_ok = true;
             if has_artifact && let Some((art_id, media_type)) = extract_artifact_ref(&job_body) {
                 let auth_hdr = format!("Bearer {cap_token}");
                 let get_hdrs = [
@@ -912,6 +945,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     client.get_bytes(&format!("/artifacts/{art_id}"), &get_hdrs)
                     && let Err(reason) = validate_artifact_content(&media_type, &bytes)
                 {
+                    artifact_ok = false;
                     tickets.push(make_ticket(
                         "artifact",
                         "blocking",
@@ -922,17 +956,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     ));
                 }
             }
-            let after = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
-            if revisions_advanced(&before, &after) {
+            let after = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
+            if snapshots_advanced(&before, &after) {
                 read_only_probe = ProbeOutcome::Fail;
                 tickets.push(make_ticket(
                     "semantics",
                     "high",
                     &format!("job.start {cap} (read_only: true)"),
-                    "state:// revisions unchanged",
-                    "state:// revision advanced after read-only capability",
+                    "state:// revisions and values unchanged",
+                    "state:// revision or content changed after read-only capability",
                     None,
                 ));
+            } else if artifact_ok {
+                live_verified_caps.insert(cap.clone());
             }
         }
         if read_only_probe != ProbeOutcome::Fail && read_only_executed > 0 {
@@ -940,38 +976,42 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
 
         for cap in &dry_run_probe_caps {
-            let before = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
-            let call = client.rpc_call(
-                "job.start",
-                json!({
-                    "session_id": session_id,
-                    "cap_token": cap_token,
-                    "kind": "capability",
-                    "name": cap,
-                    "params": { "dry_run": true },
-                    "dry_run": true,
-                    "wait_ms": 2000,
-                }),
-                Some(&cap_token),
-                Some(&session_id),
-                "2.0",
+            let before = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
+            let outcome = run_capability_to_terminal(
+                &mut client,
+                &session_id,
+                &cap_token,
+                cap,
+                json!({ "dry_run": true }),
+                true,
             );
-            let Ok((_, job_body)) = call else {
-                continue;
-            };
-            if !job_start_succeeded(&job_body) {
-                continue;
+            match outcome {
+                TerminalJobOutcome::Exited(_) => {}
+                TerminalJobOutcome::NonTerminal(st) => {
+                    tickets.push(make_ticket(
+                        "execution",
+                        "high",
+                        &format!("job.start + job.status {cap} (dry_run: true)"),
+                        "terminal job status `exited`",
+                        &format!("dry_run job remained non-terminal (`{st}`)"),
+                        None,
+                    ));
+                    continue;
+                }
+                TerminalJobOutcome::Failed(_) | TerminalJobOutcome::RpcError { .. } => {
+                    continue;
+                }
             }
             dry_run_executed += 1;
-            let after = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
-            if revisions_advanced(&before, &after) {
+            let after = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
+            if snapshots_advanced(&before, &after) {
                 dry_run_probe = ProbeOutcome::Fail;
                 tickets.push(make_ticket(
                     "semantics",
                     "high",
                     &format!("job.start {cap} with dry_run: true"),
-                    "state:// revisions unchanged on dry_run",
-                    "state:// revision advanced during dry_run",
+                    "state:// revisions and values unchanged on dry_run",
+                    "state:// revision or content changed during dry_run",
                     None,
                 ));
             }
@@ -981,14 +1021,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
     }
 
-    // 4c. Live Cross-Session State Coherence Probe (HI-7):
-    // Open an independent second AXP session and confirm it observes matching state:// revisions.
-    let mut cross_session_coherence_ok = true;
+    // 4c. Active Cross-Session State & Artifact Coherence Probe (HI-7):
+    // 1) Open an independent second AXP session and compare BOTH revisions AND full JSON values.
+    // 2) Mutate via artifact PUT in session 1 and verify independent session 2 reads bit-exact bytes.
+    let mut cross_session_coherence = if has_state && !state_uris.is_empty() {
+        ProbeOutcome::Unverified
+    } else {
+        ProbeOutcome::NotApplicable
+    };
     if has_state && !state_uris.is_empty() {
         let rev_sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
-        let revs_s1 = read_state_revisions(&mut client, &rev_sample, &cap_token, &session_id);
+        let snap_s1 = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
         let s2_grants: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
-        if !revs_s1.is_empty()
+        if !snap_s1.is_empty()
             && let Ok((_, s2_body)) =
                 client.open_session(&opts.workspace, chosen_tier.as_deref(), &s2_grants, true)
             && let (Some(s2_id), Some(s2_tok)) = (
@@ -1002,18 +1047,64 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     .and_then(Value::as_str),
             )
         {
-            let revs_s2 = read_state_revisions(&mut client, &rev_sample, s2_tok, s2_id);
-            if revs_s2 != revs_s1 {
-                cross_session_coherence_ok = false;
+            let snap_s2 = read_state_snapshots(&mut client, &rev_sample, s2_tok, s2_id);
+            let mut coherent = true;
+            if snap_s2 != snap_s1 {
+                coherent = false;
                 tickets.push(make_ticket(
                     "state_coherence",
                     "blocking",
-                    "compare state.read revisions across two independent AXP sessions",
-                    &format!("matching revisions {revs_s1:?}"),
-                    &format!("session 2 observed divergent revisions {revs_s2:?}"),
+                    "compare state.read revisions and values across two independent AXP sessions",
+                    "identical state:// revisions and JSON content across sessions",
+                    "session 2 observed divergent state revision or content",
                     None,
                 ));
             }
+            if has_artifact {
+                let coh_bytes =
+                    format!("axp-assess-hi7-coherence-{session_id}-{s2_id}").into_bytes();
+                let expected_sha = hex_sha256(&coh_bytes);
+                let s1_auth = format!("Bearer {cap_token}");
+                let s1_hdrs = [
+                    ("authorization", s1_auth.as_str()),
+                    ("x-axp-session-id", session_id.as_str()),
+                    ("content-type", "application/octet-stream"),
+                ];
+                if let Ok((put_st, put_text)) = client.put_bytes("/artifacts", &s1_hdrs, &coh_bytes)
+                    && (put_st == 200 || put_st == 201)
+                    && let Ok(meta) = serde_json::from_str::<Value>(&put_text)
+                    && let Some(art_id) = meta
+                        .get("id")
+                        .or_else(|| meta.get("artifact_id"))
+                        .and_then(Value::as_str)
+                    && art_id == expected_sha
+                {
+                    let s2_auth = format!("Bearer {s2_tok}");
+                    let s2_hdrs = [
+                        ("authorization", s2_auth.as_str()),
+                        ("x-axp-session-id", s2_id),
+                    ];
+                    match client.get_bytes(&format!("/artifacts/{art_id}"), &s2_hdrs) {
+                        Ok((200, s2_bytes)) if s2_bytes == coh_bytes => {}
+                        _ => {
+                            coherent = false;
+                            tickets.push(make_ticket(
+                                "state_coherence",
+                                "blocking",
+                                &format!("PUT /artifacts in {session_id} -> GET /artifacts/{art_id} in {s2_id}"),
+                                "independent session 2 retrieves bit-exact artifact bytes",
+                                "session 2 failed to read or matched different bytes for session 1 artifact",
+                                Some(art_id),
+                            ));
+                        }
+                    }
+                }
+            }
+            cross_session_coherence = if coherent {
+                ProbeOutcome::Pass
+            } else {
+                ProbeOutcome::Fail
+            };
         }
     }
 
@@ -1190,18 +1281,31 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stub_count_opt = sa.and_then(|s| s.stub_count);
     let stub_count = stub_count_opt.unwrap_or(0);
     let all_caps_described = total_caps > 0 && described_count == total_caps;
-    let exercised_set: Option<std::collections::BTreeSet<&str>> = sa
-        .and_then(|s| s.exercised_capabilities.as_ref())
-        .map(|list| list.iter().map(String::as_str).collect());
-    let (exercised_in_index, unknown_exercised) = match &exercised_set {
-        Some(set) => {
-            let cap_set: std::collections::BTreeSet<&str> =
-                cap_names.iter().map(String::as_str).collect();
-            let valid = set.iter().filter(|c| cap_set.contains(*c)).count();
-            let unknown = set.len().saturating_sub(valid);
-            (Some(valid), unknown)
+    // Derive Verified Execution Coverage strictly from independently observed live executions
+    // plus structured `execution_traces` with terminal `exited` status and `postcondition_verified: true`.
+    let cap_set: std::collections::BTreeSet<&str> = cap_names.iter().map(String::as_str).collect();
+    let mut verified_exec_caps: std::collections::BTreeSet<String> = live_verified_caps.clone();
+    let mut unknown_exercised = 0usize;
+    let mut trace_supplied = false;
+    if let Some(traces) = sa.and_then(|s| s.execution_traces.as_ref()) {
+        trace_supplied = true;
+        for entry in traces {
+            if !cap_set.contains(entry.capability.as_str()) {
+                unknown_exercised += 1;
+                continue;
+            }
+            if entry.status == "exited"
+                && entry.postcondition_verified
+                && !entry.job_id.trim().is_empty()
+            {
+                verified_exec_caps.insert(entry.capability.clone());
+            }
         }
-        None => (None, 0),
+    }
+    let exercised_in_index = if trace_supplied || !verified_exec_caps.is_empty() {
+        Some(verified_exec_caps.len())
+    } else {
+        None
     };
     let mut no_stubs_verified = evaluate_no_stubs_verified(
         stub_count_opt,
@@ -1212,16 +1316,27 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         exercised_in_index,
         unknown_exercised,
     );
-    if let Some(valid_count) = exercised_in_index
-        && (valid_count < total_caps || unknown_exercised > 0)
-    {
+    if trace_supplied && (verified_exec_caps.len() < total_caps || unknown_exercised > 0) {
         no_stubs_verified = false;
         tickets.push(make_ticket(
             "self_audit",
             "blocking",
-            "compare self-audit exercised_capabilities against live axp.index",
-            &format!("all {total_caps} advertised capabilities exercised with 0 unknown names"),
-            &format!("exercised_in_index={valid_count}/{total_caps}, unknown_exercised={unknown_exercised}"),
+            "compare execution_traces (status=exited, postcondition_verified=true) against live axp.index",
+            &format!("all {total_caps} advertised capabilities verified with 0 unknown names"),
+            &format!(
+                "verified_exec={}/{total_caps}, unknown_exercised={unknown_exercised}",
+                verified_exec_caps.len()
+            ),
+            None,
+        ));
+    }
+    if sa.and_then(|s| s.exercised_capabilities.as_ref()).is_some() && !trace_supplied {
+        tickets.push(make_ticket(
+            "self_audit",
+            "high",
+            "self-audit supplied legacy exercised_capabilities without execution_traces",
+            "structured execution_traces with job_id, status=exited, postcondition_verified=true",
+            "bare capability name list is insufficient for HI-6",
             None,
         ));
     }
@@ -1235,10 +1350,32 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stream_resume_verified =
         sse_subscribe_ok || sa.and_then(|s| s.stream_resume_verified).unwrap_or(false);
     let stream_checkpoint_verified = sa.and_then(|s| s.stream_checkpoint_verified);
-    let unified_state_verified = cross_session_coherence_ok
-        && sa
-            .and_then(|s| s.unified_state_verified)
-            .unwrap_or(!has_gui_cap && state_reads_ok > 0);
+    let coherence_trace_ok = sa
+        .and_then(|s| s.coherence_trace.as_ref())
+        .is_some_and(|ct| {
+            ct.after_revision > ct.before_revision
+                && ct.independent_session_revision == ct.after_revision
+                && ct.content_matched
+                && ct.recovery_verified
+        });
+    let unified_state_status = match cross_session_coherence {
+        ProbeOutcome::Fail => "fail",
+        ProbeOutcome::Unverified => "unverified",
+        ProbeOutcome::Pass | ProbeOutcome::NotApplicable => {
+            if coherence_trace_ok
+                || (!has_gui_cap
+                    && cross_session_coherence == ProbeOutcome::Pass
+                    && sa.and_then(|s| s.unified_state_verified).unwrap_or(true))
+                || (cross_session_coherence == ProbeOutcome::Pass
+                    && sa.and_then(|s| s.unified_state_verified) == Some(true))
+            {
+                "pass"
+            } else {
+                "unverified"
+            }
+        }
+    };
+    let unified_state_verified = unified_state_status == "pass";
     let job_lifecycle_verified = sa.and_then(|s| s.job_lifecycle_verified).unwrap_or(false);
     let job_attach_verified = sa.and_then(|s| s.job_attach_verified).unwrap_or(false);
     let idempotency_verified = sa.and_then(|s| s.idempotency_verified).unwrap_or(false);
@@ -1334,48 +1471,53 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("{annotated_count}/{total_caps} annotated capabilities"),
         ),
     );
-    let read_only_blocks = matches!(
-        read_only_probe,
-        ProbeOutcome::Fail | ProbeOutcome::Unverified
-    );
+    let d2_no_stubs_status = if read_only_probe == ProbeOutcome::Fail {
+        "fail"
+    } else if read_only_probe == ProbeOutcome::Unverified {
+        "unverified"
+    } else if no_stubs_verified {
+        "pass"
+    } else if sa.is_none() {
+        "unverified"
+    } else {
+        "fail"
+    };
     check_outcomes.insert(
         "d2.no_noop_stubs",
         (
-            if no_stubs_verified && !read_only_blocks {
-                "pass"
-            } else {
-                "fail"
-            },
-            if no_stubs_verified && !read_only_blocks {
+            d2_no_stubs_status,
+            if d2_no_stubs_status == "pass" {
                 format!(
                     "0 stubs verified across all {total_caps} advertised capabilities; read_only_probe={read_only_probe:?} (executed={read_only_executed})"
                 )
             } else if read_only_probe == ProbeOutcome::Fail {
-                "read_only capability mutated state:// revision".into()
+                "read_only capability mutated state:// revision or content".into()
             } else if read_only_probe == ProbeOutcome::Unverified {
                 format!(
-                    "read_only invariance probe unverified (0/{} read_only caps executed cleanly via job.start)",
+                    "read_only invariance probe unverified (0/{} read_only caps reached terminal exited status via job.start)",
                     read_only_probe_caps.len()
                 )
             } else {
-                "requires live execution of all advertised capabilities in --self-audit".into()
+                "requires structured execution_traces covering all advertised capabilities".into()
             },
         ),
     );
-    let dry_run_blocks = matches!(dry_run_probe, ProbeOutcome::Fail | ProbeOutcome::Unverified);
+    let d2_mut_status = if !has_mutations {
+        "not_applicable"
+    } else if dry_run_probe == ProbeOutcome::Fail
+        || !has_dry_run_cap
+        || !(has_revision_cap || has_idempotency_cap)
+    {
+        "fail"
+    } else if dry_run_probe == ProbeOutcome::Unverified {
+        "unverified"
+    } else {
+        "pass"
+    };
     check_outcomes.insert(
         "d2.mutation_safety_contracts",
         (
-            if !has_mutations {
-                "not_applicable"
-            } else if has_dry_run_cap
-                && (has_revision_cap || has_idempotency_cap)
-                && !dry_run_blocks
-            {
-                "pass"
-            } else {
-                "fail"
-            },
+            d2_mut_status,
             format!(
                 "dry_run={has_dry_run_cap}, dry_run_probe={dry_run_probe:?} (executed={dry_run_executed}), expected_revision={has_revision_cap}, idempotency_key={has_idempotency_cap}"
             ),
@@ -1446,12 +1588,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d3.unified_state_coherence",
         (
-            if unified_state_verified {
-                "pass"
-            } else {
-                "fail"
-            },
-            format!("unified_state_verified={unified_state_verified}"),
+            unified_state_status,
+            format!(
+                "cross_session_coherence={cross_session_coherence:?}, coherence_trace_ok={coherence_trace_ok}"
+            ),
         ),
     );
 
@@ -1736,18 +1876,17 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             format!("ungranted artifact read denied={artifact_grant_enforced}"),
         ),
     );
-    let strict_schema_ok = matches!(
-        strict_schema_probe,
-        ProbeOutcome::Pass | ProbeOutcome::NotApplicable
-    );
+    let d9_strict_status = if !bad_jsonrpc_rejected || strict_schema_probe == ProbeOutcome::Fail {
+        "fail"
+    } else if strict_schema_probe == ProbeOutcome::Unverified {
+        "unverified"
+    } else {
+        "pass"
+    };
     check_outcomes.insert(
         "d9.strict_request_validation",
         (
-            if bad_jsonrpc_rejected && strict_schema_ok {
-                "pass"
-            } else {
-                "fail"
-            },
+            d9_strict_status,
             format!(
                 "jsonrpc 1.0 rejected={bad_jsonrpc_rejected}, strict_schema_probe={strict_schema_probe:?}"
             ),
@@ -1920,12 +2059,14 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     } else {
         "fail"
     };
-    let hi_6 = if no_stubs_verified { "pass" } else { "fail" };
-    let hi_7 = if unified_state_verified {
+    let hi_6 = if d2_no_stubs_status == "pass" {
         "pass"
+    } else if d2_no_stubs_status == "unverified" {
+        "unverified"
     } else {
         "fail"
     };
+    let hi_7 = unified_state_status;
     let hi_8 = if friction_budgets_ok { "pass" } else { "fail" };
 
     let all_invariants_pass = hi_1 == "pass"
@@ -2287,6 +2428,115 @@ enum ProbeOutcome {
     NotApplicable,
 }
 
+enum TerminalJobOutcome {
+    Exited(Value),
+    Failed(#[allow(dead_code)] String),
+    NonTerminal(String),
+    RpcError {
+        #[allow(dead_code)]
+        code: Option<i64>,
+        #[allow(dead_code)]
+        message: String,
+    },
+}
+
+/// Invoke an AXP 1.0 capability via `job.start` and poll `job.status` until terminal completion.
+/// Only terminal `status == "exited"` counts as a completed execution.
+fn run_capability_to_terminal(
+    client: &mut AxpClient,
+    session_id: &str,
+    cap_token: &str,
+    cap: &str,
+    params: Value,
+    dry_run: bool,
+) -> TerminalJobOutcome {
+    let mut req = json!({
+        "session_id": session_id,
+        "cap_token": cap_token,
+        "kind": "capability",
+        "name": cap,
+        "params": params,
+        "wait_ms": 2000,
+    });
+    if dry_run {
+        req["dry_run"] = json!(true);
+    }
+    let Ok((_, body)) = client.rpc_call("job.start", req, Some(cap_token), Some(session_id), "2.0")
+    else {
+        return TerminalJobOutcome::RpcError {
+            code: None,
+            message: "transport error".into(),
+        };
+    };
+    if let Some(err) = body.get("error") {
+        return TerminalJobOutcome::RpcError {
+            code: err.get("code").and_then(Value::as_i64),
+            message: err
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("rpc error")
+                .to_string(),
+        };
+    }
+    let Some(res) = body.get("result") else {
+        return TerminalJobOutcome::Failed("missing result".into());
+    };
+    let Some(job_id) = res
+        .get("job_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return TerminalJobOutcome::Failed("missing job_id".into());
+    };
+    let mut status = res
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("pending")
+        .to_string();
+
+    if status == "exited" {
+        return TerminalJobOutcome::Exited(body);
+    }
+    if matches!(
+        status.as_str(),
+        "failed" | "killed" | "interrupted" | "awaiting_approval"
+    ) {
+        return TerminalJobOutcome::Failed(status);
+    }
+
+    // Poll `job.status` for non-terminal `pending`/`running` jobs up to 10 bounded attempts.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(15));
+        if let Ok((_, st_body)) = client.rpc_call(
+            "job.status",
+            json!({
+                "session_id": session_id,
+                "cap_token": cap_token,
+                "job_id": job_id,
+            }),
+            Some(cap_token),
+            Some(session_id),
+            "2.0",
+        ) && let Some(st_str) = st_body
+            .get("result")
+            .and_then(|r| r.get("status"))
+            .and_then(Value::as_str)
+        {
+            status = st_str.to_string();
+            if status == "exited" {
+                return TerminalJobOutcome::Exited(st_body);
+            }
+            if matches!(
+                status.as_str(),
+                "failed" | "killed" | "interrupted" | "awaiting_approval"
+            ) {
+                return TerminalJobOutcome::Failed(status);
+            }
+        }
+    }
+    TerminalJobOutcome::NonTerminal(status)
+}
+
 fn job_start_succeeded(resp: &Value) -> bool {
     if resp.get("error").is_some() {
         return false;
@@ -2294,16 +2544,12 @@ fn job_start_succeeded(resp: &Value) -> bool {
     let Some(res) = resp.get("result") else {
         return false;
     };
-    if res
+    let has_job_id = res
         .get("job_id")
         .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        return false;
-    }
-    !res.get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|st| matches!(st, "failed" | "killed" | "interrupted"))
+        .is_some_and(|s| !s.is_empty());
+    let is_exited = res.get("status").and_then(Value::as_str) == Some("exited");
+    has_job_id && is_exited
 }
 
 fn is_invalid_params_rejection(resp: &Value) -> bool {
@@ -2374,30 +2620,151 @@ pub fn has_valid_provenance(prov: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
     };
+    let is_lower_hex = |s: &str, len: usize| {
+        s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
     let sha_ok = obj
         .get("commit_sha")
         .and_then(Value::as_str)
-        .is_some_and(|s| {
-            (s.len() == 40 || s.len() == 64)
-                && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
-    let sig_ok = obj
+        .is_some_and(|s| is_lower_hex(s, 40) || is_lower_hex(s, 64));
+    let digest_ok = obj
         .get("signature_digest")
         .and_then(Value::as_str)
         .and_then(|s| s.strip_prefix("sha256:"))
-        .is_some_and(|h| {
-            h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
-    non_empty("issuer") && non_empty("workflow") && non_empty("run_id") && sha_ok && sig_ok
+        .is_some_and(|h| is_lower_hex(h, 64));
+    let pk_ok = obj
+        .get("public_key")
+        .and_then(Value::as_str)
+        .is_some_and(|h| is_lower_hex(h, 64));
+    let sig_ok = obj
+        .get("signature")
+        .and_then(Value::as_str)
+        .is_some_and(|h| is_lower_hex(h, 128));
+    non_empty("issuer")
+        && non_empty("workflow")
+        && non_empty("run_id")
+        && sha_ok
+        && digest_ok
+        && pk_ok
+        && sig_ok
 }
 
-fn read_state_revisions(
+/// Deterministic canonical JSON payload for cryptographic provenance signing & verification.
+pub fn canonical_report_signing_payload(report: &Value) -> Vec<u8> {
+    let canonical = json!({
+        "app": report["app"],
+        "protocol_version": report["protocol_version"],
+        "standard_version": report["standard_version"],
+        "app_surfaces": report["app_surfaces"],
+        "conformance": report["conformance"],
+        "dimensions": report["dimensions"],
+        "platinum_invariants": report["platinum_invariants"],
+        "computed_verdict": report["computed_verdict"],
+        "tickets": report["tickets"],
+    });
+    serde_json::to_vec(&canonical).unwrap_or_default()
+}
+
+fn decode_hex_bytes<const N: usize>(hex: &str) -> Result<[u8; N], String> {
+    if hex.len() != N * 2 {
+        return Err(format!("expected {} hex chars, got {}", N * 2, hex.len()));
+    }
+    let mut out = [0u8; N];
+    let bytes = hex.as_bytes();
+    for i in 0..N {
+        let hi = (bytes[i * 2] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex digit".to_string())?;
+        let lo = (bytes[i * 2 + 1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex digit".to_string())?;
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    Ok(out)
+}
+
+/// Cryptographically verify Ed25519 signature, canonical evidence digest, commit SHA binding,
+/// and trusted OIDC issuer on a `verification.status == "verified"` audit report.
+pub fn verify_provenance_signature(report: &Value, prov: &Value) -> Result<(), String> {
+    if !has_valid_provenance(prov) {
+        return Err("incomplete or malformed provenance fields".to_string());
+    }
+    let issuer = prov["issuer"].as_str().unwrap_or("");
+    if !is_trusted_oidc_issuer(issuer) {
+        return Err(format!("untrusted OIDC issuer `{issuer}`"));
+    }
+    let app_sha = report["app"]["commit_sha"].as_str().unwrap_or("");
+    let prov_sha = prov["commit_sha"].as_str().unwrap_or("");
+    if !app_sha.is_empty() && prov_sha != app_sha {
+        return Err(format!(
+            "provenance commit_sha `{prov_sha}` does not match app commit_sha `{app_sha}`"
+        ));
+    }
+    let payload = canonical_report_signing_payload(report);
+    let expected_digest = format!("sha256:{}", hex_sha256(&payload));
+    let claimed_digest = prov["signature_digest"].as_str().unwrap_or("");
+    if claimed_digest != expected_digest {
+        return Err(format!(
+            "signature_digest mismatch: claimed `{claimed_digest}`, expected `{expected_digest}`"
+        ));
+    }
+    let pk_bytes = decode_hex_bytes::<32>(prov["public_key"].as_str().unwrap_or(""))?;
+    let sig_bytes = decode_hex_bytes::<64>(prov["signature"].as_str().unwrap_or(""))?;
+    let vk = VerifyingKey::from_bytes(&pk_bytes)
+        .map_err(|e| format!("invalid Ed25519 public_key: {e}"))?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    vk.verify_strict(&payload, &sig)
+        .map_err(|e| format!("Ed25519 signature verification failed: {e}"))
+}
+
+/// Weighted geometric mean quality score (0.0..=100.0) over applicable dimensions (SCORING.md §4).
+#[allow(dead_code)]
+pub fn weighted_geometric_mean(dim_scores_and_weights: &[(f64, f64)]) -> f64 {
+    let total_w: f64 = dim_scores_and_weights
+        .iter()
+        .filter(|(_, w)| *w > 0.0)
+        .map(|(_, w)| *w)
+        .sum();
+    if total_w <= 0.0 {
+        return 0.0;
+    }
+    let mut log_sum = 0.0;
+    for &(score_pct, w) in dim_scores_and_weights {
+        if w <= 0.0 {
+            continue;
+        }
+        let clamped = score_pct.clamp(0.0, 100.0);
+        if clamped == 0.0 {
+            return 0.0;
+        }
+        log_sum += (w / total_w) * (clamped / 100.0).ln();
+    }
+    (100.0 * log_sum.exp()).clamp(0.0, 100.0)
+}
+
+/// 95% Wilson lower confidence bound (0.0..=100.0%) for `passed` out of `total` trials (SCORING.md §5).
+#[allow(dead_code)]
+pub fn wilson_lower_bound_95(passed: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    let n = total as f64;
+    let p = (passed.min(total) as f64) / n;
+    let z = 1.959963984540054;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = p + z2 / (2.0 * n);
+    let margin = z * ((p * (1.0 - p) / n) + (z2 / (4.0 * n * n))).sqrt();
+    (((center - margin) / denom).clamp(0.0, 1.0)) * 100.0
+}
+
+fn read_state_snapshots(
     client: &mut AxpClient,
     uris: &[&str],
     cap_token: &str,
     session_id: &str,
-) -> BTreeMap<String, u64> {
-    let mut revs = BTreeMap::new();
+) -> BTreeMap<String, (u64, Value)> {
+    let mut snaps = BTreeMap::new();
     for uri in uris {
         if let Ok((_, body)) = client.rpc_call(
             "state.read",
@@ -2405,22 +2772,24 @@ fn read_state_revisions(
             Some(cap_token),
             Some(session_id),
             "2.0",
-        ) && let Some(rev) = body
-            .get("result")
-            .and_then(|r| r.get("revision"))
-            .and_then(Value::as_u64)
+        ) && let Some(res) = body.get("result")
+            && let Some(rev) = res.get("revision").and_then(Value::as_u64)
         {
-            revs.insert((*uri).to_string(), rev);
+            let val = res.get("value").cloned().unwrap_or(Value::Null);
+            snaps.insert((*uri).to_string(), (rev, val));
         }
     }
-    revs
+    snaps
 }
 
-fn revisions_advanced(before: &BTreeMap<String, u64>, after: &BTreeMap<String, u64>) -> bool {
-    after.iter().any(|(uri, &rev_after)| {
-        before
-            .get(uri)
-            .is_some_and(|&rev_before| rev_after > rev_before)
+fn snapshots_advanced(
+    before: &BTreeMap<String, (u64, Value)>,
+    after: &BTreeMap<String, (u64, Value)>,
+) -> bool {
+    after.iter().any(|(uri, (rev_after, val_after))| {
+        before.get(uri).is_some_and(|(rev_before, val_before)| {
+            rev_after > rev_before || val_after != val_before
+        })
     })
 }
 
@@ -2867,8 +3236,66 @@ mod tests {
             "workflow": "ci.yml",
             "run_id": "123",
             "commit_sha": "a".repeat(40),
-            "signature_digest": format!("sha256:{}", "b".repeat(64))
+            "signature_digest": format!("sha256:{}", "b".repeat(64)),
+            "public_key": "c".repeat(64),
+            "signature": "d".repeat(128)
         })));
+    }
+
+    #[test]
+    fn ed25519_provenance_signature_and_scoring_reference_vectors() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let verifying_key = signing_key.verifying_key();
+        let pk_hex: String = verifying_key
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let mut report = json!({
+            "app": { "org": "axp-foundation", "name": "demo", "commit_sha": "a".repeat(40) },
+            "protocol_version": "1.0.0",
+            "standard_version": "1.0.0",
+            "app_surfaces": { "gui": false, "media": false, "streams": false, "mutations": false, "human_codriving": false },
+            "conformance": { "passed": true },
+            "dimensions": {},
+            "platinum_invariants": {},
+            "computed_verdict": { "total_score": 95, "tier": "platinum", "platinum_eligible": true },
+            "tickets": []
+        });
+        let payload = canonical_report_signing_payload(&report);
+        let sig = signing_key.sign(&payload);
+        let sig_hex: String = sig.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let digest = format!("sha256:{}", hex_sha256(&payload));
+
+        let prov = json!({
+            "issuer": "https://token.actions.githubusercontent.com",
+            "workflow": "ci.yml",
+            "run_id": "42",
+            "commit_sha": "a".repeat(40),
+            "signature_digest": digest,
+            "public_key": pk_hex,
+            "signature": sig_hex
+        });
+        assert!(verify_provenance_signature(&report, &prov).is_ok());
+
+        // Single-field tamper to score MUST fail cryptographic verification.
+        report["computed_verdict"]["total_score"] = json!(100);
+        assert!(verify_provenance_signature(&report, &prov).is_err());
+
+        // Reference numerical vectors for weighted geometric mean & Wilson 95% lower bound.
+        let g_balanced = weighted_geometric_mean(&[(90.0, 0.5), (90.0, 0.5)]);
+        assert!((g_balanced - 90.0).abs() < 1e-6);
+        let g_zero = weighted_geometric_mean(&[(100.0, 0.9), (0.0, 0.1)]);
+        assert_eq!(g_zero, 0.0);
+        let g_imbalanced = weighted_geometric_mean(&[(100.0, 0.9), (20.0, 0.1)]);
+        assert!((g_imbalanced - 85.134).abs() < 0.01);
+
+        assert!((wilson_lower_bound_95(3, 3) - 43.85).abs() < 0.1);
+        assert!((wilson_lower_bound_95(10, 10) - 72.25).abs() < 0.1);
+        assert!((wilson_lower_bound_95(100, 100) - 96.30).abs() < 0.1);
     }
 
     #[test]
@@ -2974,6 +3401,10 @@ mod tests {
         zero_area_ui_tree: bool,
         identical_fixed_ui_tree: bool,
         cross_session_state_drift: bool,
+        same_rev_divergent_content: bool,
+        cross_session_artifact_hidden: bool,
+        hang_job_pending: bool,
+        async_running_then_exited: bool,
     }
 
     struct MockServer {
@@ -3004,6 +3435,7 @@ mod tests {
         let stop_bg = Arc::clone(&stop);
         let state_rev = Arc::new(AtomicU64::new(1));
         let session_counter = Arc::new(AtomicU64::new(0));
+        let poll_counter = Arc::new(AtomicU64::new(0));
         let artifacts: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let handle = std::thread::spawn(move || {
@@ -3077,7 +3509,11 @@ mod tests {
                     (201, "application/json", serde_json::to_vec(&meta).unwrap())
                 } else if method == "GET" && path.starts_with("/artifacts/") {
                     let id = path.trim_start_matches("/artifacts/");
-                    if auth_hdr.as_deref() == Some("Bearer tok-nogrant") {
+                    if auth_hdr.as_deref() == Some("Bearer tok-nogrant")
+                        || (defects.cross_session_artifact_hidden
+                            && session_hdr.as_deref() != Some("sess-2")
+                            && session_hdr.as_deref() != Some("sess-1"))
+                    {
                         (
                             403,
                             "application/json",
@@ -3196,10 +3632,18 @@ mod tests {
                                     base_rev
                                 };
                                 if uri == "state://host/presence" {
+                                    let actor = if defects.same_rev_divergent_content
+                                        && session_hdr.as_deref() != Some("sess-2")
+                                        && session_hdr.as_deref() != Some("sess-1")
+                                    {
+                                        "human"
+                                    } else {
+                                        "idle"
+                                    };
                                     json!({
                                         "jsonrpc": "2.0",
                                         "id": id,
-                                        "result": { "revision": rev, "value": { "actor": "idle", "busy": false } }
+                                        "result": { "revision": rev, "value": { "actor": actor, "busy": false } }
                                     })
                                 } else {
                                     let controls = if defects.zero_area_ui_tree {
@@ -3236,6 +3680,13 @@ mod tests {
                                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "invalid kind" } })
                                     } else if has_unknown && !defects.accept_unknown_params {
                                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "unknown field" } })
+                                    } else if defects.hang_job_pending {
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": "job-hung", "status": "pending" } })
+                                    } else if defects.async_running_then_exited
+                                        && cap == "demo.ui.inspect"
+                                    {
+                                        poll_counter.store(0, Ordering::Relaxed);
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": "job-async-1", "status": "running" } })
                                     } else if cap == "demo.ui.inspect" {
                                         if defects.read_only_mutates_state {
                                             state_rev.fetch_add(1, Ordering::Relaxed);
@@ -3272,6 +3723,18 @@ mod tests {
                                         }
                                         json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": "job-mut-1", "status": "exited" } })
                                     }
+                                }
+                            }
+                            "job.status" => {
+                                let jid = params["job_id"].as_str().unwrap_or("");
+                                if jid == "job-hung" {
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": jid, "status": "pending", "seq": 1 } })
+                                } else if jid == "job-async-1" {
+                                    let n = poll_counter.fetch_add(1, Ordering::Relaxed);
+                                    let st = if n >= 1 { "exited" } else { "running" };
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": jid, "status": st, "seq": n + 1 } })
+                                } else {
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "job_id": jid, "status": "exited", "seq": 1 } })
                                 }
                             }
                             _ => {
@@ -3346,7 +3809,17 @@ mod tests {
                 "retry_count": 0,
                 "schema_errors": 0,
                 "stub_count": 0,
-                "exercised_capabilities": ["demo.ui.inspect", "demo.doc.edit"],
+                "execution_traces": [
+                    { "capability": "demo.ui.inspect", "job_id": "j1", "status": "exited", "postcondition_verified": true },
+                    { "capability": "demo.doc.edit", "job_id": "j2", "status": "exited", "postcondition_verified": true }
+                ],
+                "coherence_trace": {
+                    "before_revision": 1,
+                    "after_revision": 2,
+                    "independent_session_revision": 2,
+                    "content_matched": true,
+                    "recovery_verified": true
+                },
                 "ui_tree_measured": true,
                 "capture_redacted_before_crop": true,
                 "unified_state_verified": true,
@@ -3375,7 +3848,7 @@ mod tests {
         assert_eq!(rep["verification"]["status"], "self_assessed");
         drop(clean);
 
-        // 1. Missing/unsupported job.start (-32601) MUST NEVER earn points on any execution probe.
+        // 1. Missing/unsupported job.start (-32601) MUST be explicitly `unverified` (never `pass`).
         let no_job_start = spawn_mock_axp_server(MockDefects {
             reject_job_start_method_not_found: true,
             ..Default::default()
@@ -3385,14 +3858,17 @@ mod tests {
             Some(sa_path.clone()),
         ))
         .unwrap();
-        assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "fail");
+        assert_eq!(
+            find_check_status(&rep, "D2", "d2.no_noop_stubs"),
+            "unverified"
+        );
         assert_eq!(
             find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
-            "fail"
+            "unverified"
         );
         assert_eq!(
             find_check_status(&rep, "D9", "d9.strict_request_validation"),
-            "fail"
+            "unverified"
         );
         drop(no_job_start);
 
@@ -3511,6 +3987,71 @@ mod tests {
         );
         assert_eq!(rep["computed_verdict"]["platinum_eligible"], false);
         drop(drift);
+
+        // 9. Hung non-terminal `pending` job MUST NOT pass execution probes (remains unverified + ticket).
+        let hung = spawn_mock_axp_server(MockDefects {
+            hang_job_pending: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            hung.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            find_check_status(&rep, "D2", "d2.no_noop_stubs"),
+            "unverified"
+        );
+        assert_eq!(
+            find_check_status(&rep, "D2", "d2.mutation_safety_contracts"),
+            "unverified"
+        );
+        drop(hung);
+
+        // 10. Async `running` job that transitions to `exited` via `job.status` polling MUST pass.
+        let async_ok = spawn_mock_axp_server(MockDefects {
+            async_running_then_exited: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            async_ok.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(find_check_status(&rep, "D2", "d2.no_noop_stubs"), "pass");
+        drop(async_ok);
+
+        // 11. Same revision number across sessions but divergent JSON content MUST fail HI-7.
+        let same_rev_drift = spawn_mock_axp_server(MockDefects {
+            same_rev_divergent_content: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            same_rev_drift.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            rep["platinum_invariants"]["unified_state_coherence"]["status"],
+            "fail"
+        );
+        drop(same_rev_drift);
+
+        // 12. Cross-session artifact hidden from session 2 MUST fail HI-7.
+        let hidden_art = spawn_mock_axp_server(MockDefects {
+            cross_session_artifact_hidden: true,
+            ..Default::default()
+        });
+        let rep = run_live_probes(&base_test_opts(
+            hidden_art.endpoint.clone(),
+            Some(sa_path.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            rep["platinum_invariants"]["unified_state_coherence"]["status"],
+            "fail"
+        );
+        drop(hidden_art);
 
         let _ = fs::remove_file(&sa_path);
     }

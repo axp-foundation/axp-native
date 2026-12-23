@@ -18,6 +18,7 @@ axp-coverage = { path = "crates/axp-coverage", version = "0.1.0" }
 axp-coverage-codegraph = { path = "crates/axp-coverage-codegraph", version = "0.1.0" }
 code2graph = { version = "0.2.0", default-features = false, features = ["rust", "typescript", "python"] }
 clap = { version = "4", features = ["derive"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 jsonschema = { version = "0.29", default-features = false }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }

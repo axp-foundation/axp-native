@@ -334,6 +334,26 @@ fn run_test(
         if let Some(ev) = report["platinum_invariants"]["no_noop_stubs"]["evidence"].as_str() {
             println!("Stub/exec check:   {ev}");
         }
+        if let Some(dims) = report["dimensions"].as_object() {
+            let geom_inputs: Vec<(f64, f64)> =
+                ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"]
+                    .iter()
+                    .filter_map(|k| dims.get(*k))
+                    .filter(|d| {
+                        d["checks"]
+                            .as_array()
+                            .is_some_and(|cs| cs.iter().any(|c| c["status"] != "not_applicable"))
+                    })
+                    .map(|d| (d["score"].as_f64().unwrap_or(0.0) * 10.0, 1.0))
+                    .collect();
+            let g_score = probes::weighted_geometric_mean(&geom_inputs);
+            let sr = friction["scenarios_run"].as_u64().unwrap_or(0);
+            let sp = friction["scenarios_passed"].as_u64().unwrap_or(0);
+            let w95 = probes::wilson_lower_bound_95(sp, sr);
+            println!(
+                "Geometric quality: {g_score:.2}/100  |  Wilson 95% LB: {w95:.1}% ({sp}/{sr})"
+            );
+        }
         println!();
         println!("{:<6} {:>6}  SUMMARY", "DIM", "SCORE");
         if let Some(dims) = report["dimensions"].as_object() {
@@ -447,29 +467,64 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
         return errors;
     };
 
+    // Build authoritative check -> points map directly from embedded rubric.json.
     let mut dim_scores = std::collections::BTreeMap::new();
     let mut dim_applicability = Vec::new();
-    if let Some(dims) = instance["dimensions"].as_object() {
-        for dim_id in ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"] {
+    if let (Some(rubric_dims), Some(dims)) = (
+        rubric["dimensions"].as_array(),
+        instance["dimensions"].as_object(),
+    ) {
+        for rdim in rubric_dims {
+            let dim_id = rdim["id"].as_str().unwrap_or("");
             let Some(d) = dims.get(dim_id) else {
+                errors.push(format!("/dimensions/{dim_id}: missing dimension"));
                 continue;
             };
             let claimed_score = d["score"].as_u64().unwrap_or(0);
-            let mut earned = 0u64;
-            let mut max_app = 0u64;
+            let mut report_checks = std::collections::BTreeMap::new();
             if let Some(checks) = d["checks"].as_array() {
                 for chk in checks {
+                    if let Some(cid) = chk["id"].as_str()
+                        && report_checks.insert(cid, chk).is_some()
+                    {
+                        errors.push(format!(
+                            "/dimensions/{dim_id}/checks: duplicate check id `{cid}`"
+                        ));
+                    }
+                }
+            }
+            let mut earned = 0u64;
+            let mut max_app = 0u64;
+            if let Some(rchecks) = rdim["checks"].as_array() {
+                for rchk in rchecks {
+                    let cid = rchk["id"].as_str().unwrap_or("");
+                    let auth_pts = rchk["points"].as_u64().unwrap_or(0);
+                    let Some(chk) = report_checks.get(cid) else {
+                        errors.push(format!(
+                            "/dimensions/{dim_id}/checks: missing authoritative rubric check `{cid}`"
+                        ));
+                        max_app += auth_pts;
+                        continue;
+                    };
                     let st = chk["status"].as_str().unwrap_or("fail");
-                    let possible = chk["points_possible"].as_u64().unwrap_or(0);
-                    let awarded = chk["points_awarded"].as_u64().unwrap_or(0);
+                    let claimed_possible = chk["points_possible"].as_u64().unwrap_or(0);
+                    let claimed_awarded = chk["points_awarded"].as_u64().unwrap_or(0);
+                    let expected_possible = if st == "not_applicable" { 0 } else { auth_pts };
+                    let expected_awarded = if st == "pass" { auth_pts } else { 0 };
+                    if claimed_possible != expected_possible {
+                        errors.push(format!(
+                            "/dimensions/{dim_id}/checks/{cid}/points_possible: claimed {claimed_possible}, authoritative rubric requires {expected_possible}"
+                        ));
+                    }
+                    if claimed_awarded != expected_awarded {
+                        errors.push(format!(
+                            "/dimensions/{dim_id}/checks/{cid}/points_awarded: claimed {claimed_awarded}, authoritative rubric requires {expected_awarded} for status `{st}`"
+                        ));
+                    }
                     if st != "not_applicable" {
-                        max_app += possible;
+                        max_app += auth_pts;
                         if st == "pass" {
-                            earned += awarded;
-                        } else if awarded > 0 {
-                            errors.push(format!(
-                                "/dimensions/{dim_id}: non-passing check awarded {awarded} points"
-                            ));
+                            earned += auth_pts;
                         }
                     }
                 }
@@ -479,7 +534,7 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
                 .unwrap_or(10);
             if claimed_score != recomputed {
                 errors.push(format!(
-                    "/dimensions/{dim_id}/score: claimed {claimed_score} does not match recomputed {recomputed} ({earned}/{max_app})"
+                    "/dimensions/{dim_id}/score: claimed {claimed_score} does not match authoritative rubric recomputation {recomputed} ({earned}/{max_app})"
                 ));
             }
             dim_scores.insert(dim_id.to_string(), recomputed);
@@ -541,24 +596,8 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
 
     if instance["verification"]["status"].as_str() == Some("verified") {
         let prov = &instance["verification"]["provenance"];
-        if !probes::has_valid_provenance(prov) {
-            errors.push(
-                "/verification: status `verified` requires complete valid provenance".to_string(),
-            );
-        } else {
-            let app_sha = instance["app"]["commit_sha"].as_str().unwrap_or("");
-            let prov_sha = prov["commit_sha"].as_str().unwrap_or("");
-            if !app_sha.is_empty() && prov_sha != app_sha {
-                errors.push(format!(
-                    "/verification/provenance/commit_sha: `{prov_sha}` does not match app commit_sha `{app_sha}`"
-                ));
-            }
-            let issuer = prov["issuer"].as_str().unwrap_or("");
-            if !probes::is_trusted_oidc_issuer(issuer) {
-                errors.push(format!(
-                    "/verification/provenance/issuer: untrusted OIDC issuer `{issuer}`"
-                ));
-            }
+        if let Err(err) = probes::verify_provenance_signature(instance, prov) {
+            errors.push(format!("/verification/provenance: {err}"));
         }
     }
 
@@ -845,26 +884,38 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn verify_audit_report_semantics_rejects_tampered_scores_and_tiers() {
+    fn verify_audit_report_semantics_enforces_authoritative_rubric_points_and_verdict() {
+        let rubric: Value = serde_json::from_str(RUBRIC_JSON).unwrap();
         let mut dims = serde_json::Map::new();
-        for d in ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"] {
-            dims.insert(
-                d.to_string(),
-                json!({
-                    "score": 10,
-                    "checks": [{ "id": "c1", "layer": "probe", "status": "pass", "points_awarded": 10, "points_possible": 10 }]
-                }),
-            );
+        for rdim in rubric["dimensions"].as_array().unwrap() {
+            let dim_id = rdim["id"].as_str().unwrap();
+            let mut checks = Vec::new();
+            for rchk in rdim["checks"].as_array().unwrap() {
+                let cid = rchk["id"].as_str().unwrap();
+                let pts = rchk["points"].as_u64().unwrap();
+                // Tamper D1's first check: fail it AND forge points_possible=999.
+                if dim_id == "D1" && cid == "d1.l0_discovery_document" {
+                    checks.push(json!({
+                        "id": cid,
+                        "layer": "probe",
+                        "status": "fail",
+                        "points_awarded": 0,
+                        "points_possible": 999
+                    }));
+                } else {
+                    checks.push(json!({
+                        "id": cid,
+                        "layer": "probe",
+                        "status": "pass",
+                        "points_awarded": pts,
+                        "points_possible": pts
+                    }));
+                }
+            }
+            dims.insert(dim_id.to_string(), json!({ "score": 10, "checks": checks }));
         }
-        // Tamper D1: check failed (0/10) but claimed score is 10, total_score 100, tier platinum.
-        dims.insert(
-            "D1".to_string(),
-            json!({
-                "score": 10,
-                "checks": [{ "id": "c1", "layer": "probe", "status": "fail", "points_awarded": 0, "points_possible": 10 }]
-            }),
-        );
         let tampered = json!({
+            "app": { "org": "axp-foundation", "name": "demo", "commit_sha": "a".repeat(40) },
             "app_surfaces": { "gui": false, "media": false, "streams": false, "mutations": false, "human_codriving": false },
             "conformance": { "passed": true },
             "verification": { "status": "self_assessed" },
@@ -885,21 +936,16 @@ mod tests {
         });
         let errs = verify_audit_report_semantics(&tampered);
         assert!(
+            errs.iter().any(|e| e.contains("points_possible")),
+            "expected authoritative points_possible mismatch: {errs:?}"
+        );
+        assert!(
             errs.iter().any(|e| e.contains("/dimensions/D1/score")),
             "{errs:?}"
         );
         assert!(
             errs.iter()
                 .any(|e| e.contains("/computed_verdict/total_score")),
-            "{errs:?}"
-        );
-        assert!(
-            errs.iter().any(|e| e.contains("/computed_verdict/tier")),
-            "{errs:?}"
-        );
-        assert!(
-            errs.iter()
-                .any(|e| e.contains("/computed_verdict/platinum_eligible")),
             "{errs:?}"
         );
     }

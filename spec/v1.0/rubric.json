@@ -20,6 +20,7 @@
     "check_statuses": [
       "pass",
       "fail",
+      "unverified",
       "not_applicable"
     ],
     "dimension_formula": "floor((10 * earned_applicable + floor(max_applicable / 2)) / max_applicable)",
