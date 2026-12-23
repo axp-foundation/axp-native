@@ -14,7 +14,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::probes::{
-    AxpClient, TerminalJobOutcome, read_state_snapshots_pub, run_capability_to_terminal_pub,
+    AxpClient, SessionResourceSpec, TerminalJobOutcome, read_state_snapshots_pub,
+    run_capability_to_terminal_pub,
 };
 use crate::trust::{EvidenceAuth, hex_encode};
 
@@ -73,6 +74,12 @@ pub struct StepObservation {
     pub passed: bool,
     pub postcondition_verified: bool,
     pub unaffected_preserved: bool,
+    #[serde(default)]
+    pub predicates_evaluated: usize,
+    #[serde(default)]
+    pub unaffected_checked: usize,
+    #[serde(default)]
+    pub independent_mutation_verified: bool,
     pub detail: String,
 }
 
@@ -99,7 +106,7 @@ pub struct ScenarioEvidence {
 pub fn run_scenario_suite(
     endpoint: &str,
     token: Option<&str>,
-    workspace: &str,
+    resources: &SessionResourceSpec,
     timeout_secs: u64,
     suite: &ScenarioSuite,
 ) -> Result<ScenarioEvidence, String> {
@@ -112,9 +119,9 @@ pub fn run_scenario_suite(
 
     let mut client = AxpClient::new(endpoint, token, timeout_secs)?;
 
-    // 1. Open primary actor session with suite grants.
-    let (_, primary_body) = client
-        .open_session_pub(workspace, None, &suite.grants, true)
+    // 1. Open primary actor session with negotiated/explicit AXP resources and suite grants.
+    let ((_, primary_body), negotiated_res) = client
+        .open_session_negotiated_pub(resources, None, &suite.grants, true)
         .map_err(|e| format!("open primary session failed: {e}"))?;
     let primary_sid = primary_body["result"]["session_id"]
         .as_str()
@@ -125,9 +132,9 @@ pub fn run_scenario_suite(
         .ok_or_else(|| "primary session.open missing cap_token".to_string())?
         .to_string();
 
-    // 2. Open independent observer session.
+    // 2. Open independent observer session with the exact negotiated resources.
     let (_, obs_body) = client
-        .open_session_pub(workspace, None, &suite.grants, true)
+        .open_session_with_resources_pub(&negotiated_res, None, &suite.grants, true)
         .map_err(|e| format!("open observer session failed: {e}"))?;
     let obs_sid = obs_body["result"]["session_id"]
         .as_str()
@@ -140,7 +147,7 @@ pub fn run_scenario_suite(
 
     // 3. Optional unprivileged session (empty grants) for authorization-denial tests.
     let unpriv = client
-        .open_session_pub(workspace, None, &[], true)
+        .open_session_with_resources_pub(&negotiated_res, None, &[], true)
         .ok()
         .and_then(|(_, b)| {
             let sid = b["result"]["session_id"].as_str()?.to_string();
@@ -196,6 +203,9 @@ pub fn run_scenario_suite(
                     passed: false,
                     postcondition_verified: false,
                     unaffected_preserved: true,
+                    predicates_evaluated: 0,
+                    unaffected_checked: 0,
+                    independent_mutation_verified: false,
                     detail: "cannot establish unprivileged session — refusing privileged fallback"
                         .to_string(),
                 });
@@ -270,29 +280,68 @@ pub fn run_scenario_suite(
             }
         };
 
-        // Check unaffected controls MUST remain completely identical (revision + value).
+        // Check unaffected controls: EVERY declared control MUST be independently observed in both
+        // BEFORE and AFTER snapshots and remain completely identical (revision + value).
         let mut unaffected_preserved = true;
+        let mut unaffected_checked = 0usize;
         for u in &step.unaffected_state_uris {
-            if before.get(u) != after.get(u) {
-                unaffected_preserved = false;
-                detail.push_str(&format!("; unaffected control '{u}' changed unexpectedly"));
+            match (before.get(u), after.get(u)) {
+                (Some(b), Some(a)) => {
+                    unaffected_checked += 1;
+                    if b != a {
+                        unaffected_preserved = false;
+                        detail
+                            .push_str(&format!("; unaffected control '{u}' changed unexpectedly"));
+                    }
+                }
+                _ => {
+                    unaffected_preserved = false;
+                    detail.push_str(&format!(
+                        "; unaffected control '{u}' missing from independent observer snapshot"
+                    ));
+                }
             }
         }
 
         // Evaluate bounded predicates against independent observer snapshots.
         let mut predicates_ok = true;
+        let mut predicates_evaluated = 0usize;
         for pred in &step.predicates {
+            predicates_evaluated += 1;
             if let Err(msg) = evaluate_predicate(pred, &before, &after) {
                 predicates_ok = false;
                 detail.push_str(&format!("; predicate failed: {msg}"));
             }
         }
 
+        // Meaningful independent postconditions are mandatory for verified execution:
+        // empty predicates + empty/missing controls NEVER establish domain success.
+        let is_invariance_step = step.dry_run || step.variant == "read_only";
+        let has_meaningful_evidence = if step.expect_status == "exited" {
+            if is_invariance_step {
+                predicates_evaluated > 0 || unaffected_checked > 0
+            } else {
+                predicates_evaluated > 0
+            }
+        } else {
+            true
+        };
+        if !has_meaningful_evidence {
+            detail.push_str(
+                "; no meaningful independent postcondition predicate or observed unaffected control",
+            );
+        }
+
         let job_not_reused = job_id
             .as_ref()
             .is_none_or(|id| !reused_job_ids.contains(id));
-        let postcondition_verified =
-            status_ok && predicates_ok && unaffected_preserved && job_not_reused;
+        let postcondition_verified = status_ok
+            && predicates_ok
+            && unaffected_preserved
+            && job_not_reused
+            && has_meaningful_evidence;
+        let independent_mutation_verified =
+            postcondition_verified && predicates_evaluated > 0 && !is_invariance_step;
         let passed = postcondition_verified;
 
         if passed {
@@ -313,6 +362,9 @@ pub fn run_scenario_suite(
             passed,
             postcondition_verified,
             unaffected_preserved,
+            predicates_evaluated,
+            unaffected_checked,
+            independent_mutation_verified,
             detail,
         });
     }

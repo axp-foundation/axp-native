@@ -2,7 +2,8 @@
 //! Ensures no missing IDs, no duplicate IDs, every embedded `rubric.json` check & invariant
 //! is tracked, every referenced enforcement file exists, and no `implemented` row lacks tests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -65,6 +66,10 @@ pub fn validate_ledger(ledger: &ObligationLedger, repo_root: &Path) -> Vec<Strin
     let mut seen_ids = BTreeSet::new();
     let mut covered_clauses = BTreeSet::new();
 
+    // Collect all real test symbols/files in the repository so phantom test names fail CI.
+    let repo_test_corpus = collect_test_corpus(repo_root);
+    let mut test_ref_counts: BTreeMap<String, usize> = BTreeMap::new();
+
     for row in &ledger.rows {
         if row.id.trim().is_empty() {
             errors.push("ledger row has empty id".to_string());
@@ -104,6 +109,20 @@ pub fn validate_ledger(ledger: &ObligationLedger, repo_root: &Path) -> Vec<Strin
                 ));
             }
         }
+        for t in row.positive_tests.iter().chain(row.negative_tests.iter()) {
+            let trimmed = t.trim();
+            if trimmed.is_empty() {
+                errors.push(format!("{}: empty test reference", row.id));
+                continue;
+            }
+            *test_ref_counts.entry(trimmed.to_string()).or_insert(0) += 1;
+            if !test_reference_exists(trimmed, repo_root, &repo_test_corpus) {
+                errors.push(format!(
+                    "{}: referenced test '{}' does not exist in repository",
+                    row.id, trimmed
+                ));
+            }
+        }
         if row.status == "implemented" {
             if row.positive_tests.is_empty() {
                 errors.push(format!(
@@ -115,6 +134,22 @@ pub fn validate_ledger(ledger: &ObligationLedger, repo_root: &Path) -> Vec<Strin
                 errors.push(format!(
                     "{}: status=implemented requires >= 1 negative_test",
                     row.id
+                ));
+            }
+            if row.positive_tests.len() == 1
+                && row.negative_tests.len() == 1
+                && row.positive_tests[0] == row.negative_tests[0]
+                && !row.positive_tests[0].contains("pairs")
+                && !row.positive_tests[0].contains("vs_")
+                && !row.positive_tests[0].contains("detects_")
+                && !row.positive_tests[0].contains("rejects_")
+                && !row.positive_tests[0].contains("separates_")
+                && !row.positive_tests[0].contains("test.mjs")
+                && !row.positive_tests[0].contains("verify-vectors.mjs")
+            {
+                errors.push(format!(
+                    "{}: positive_tests and negative_tests cite the same single generic test '{}' without paired positive/negative coverage",
+                    row.id, row.positive_tests[0]
                 ));
             }
         }
@@ -162,4 +197,40 @@ pub fn validate_ledger(ledger: &ObligationLedger, repo_root: &Path) -> Vec<Strin
     }
 
     errors
+}
+
+fn collect_test_corpus(repo_root: &Path) -> String {
+    let mut out = String::new();
+    let dirs = [
+        repo_root.join("crates/axp-assess/src"),
+        repo_root.join("crates/axp-coverage/src"),
+        repo_root.join("crates/axp-coverage-codegraph/src"),
+        repo_root.join("crates/axp-coverage-codegraph/tests"),
+    ];
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|s| s.to_str()) == Some("rs")
+                    && let Ok(text) = fs::read_to_string(&p)
+                {
+                    out.push_str(&text);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+fn test_reference_exists(reference: &str, repo_root: &Path, corpus: &str) -> bool {
+    if reference.ends_with(".mjs") || reference.contains('/') {
+        let file_part = reference.split('#').next().unwrap_or(reference);
+        return repo_root.join(file_part).exists();
+    }
+    let fn_name = reference.rsplit("::").next().unwrap_or(reference);
+    if fn_name.is_empty() {
+        return false;
+    }
+    corpus.contains(&format!("fn {fn_name}("))
 }

@@ -15,11 +15,83 @@ use sha2::{Digest, Sha256};
 
 const RUBRIC_JSON: &str = include_str!("../../../spec/v1.0/rubric.json");
 
+/// A typed AXP `session.open` resource entry (`{ "kind": "...", "id": "..." }`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SessionResource {
+    pub kind: String,
+    pub id: String,
+}
+
+/// Generic AXP resource specification for `session.open` across resource-free, typed,
+/// multi-resource, and negotiated-workspace servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionResourceSpec {
+    /// Explicitly open resource-free sessions (`"resources": []`).
+    ResourceFree,
+    /// Explicitly open sessions with caller-supplied typed resources (`--resource kind:id`).
+    Explicit(Vec<SessionResource>),
+    /// Negotiate automatically: try `workspace` first, then fall back to resource-free `[]`
+    /// if the server rejects `workspace` as an unsupported resource kind.
+    Negotiated { workspace: String },
+}
+
+impl SessionResourceSpec {
+    /// Parse CLI `--resource <KIND:ID>`, `--no-resources`, and `--workspace` flags.
+    pub fn from_cli(
+        resources: &[String],
+        no_resources: bool,
+        workspace: &str,
+    ) -> Result<Self, String> {
+        if no_resources && !resources.is_empty() {
+            return Err("cannot combine --no-resources with --resource".to_string());
+        }
+        if no_resources {
+            return Ok(Self::ResourceFree);
+        }
+        if !resources.is_empty() {
+            let mut parsed = Vec::with_capacity(resources.len());
+            for raw in resources {
+                let (kind, id) = raw.split_once(':').ok_or_else(|| {
+                    format!("invalid --resource '{raw}': expected '<kind>:<id>' (e.g. 'workspace:/path' or 'desktop:primary')")
+                })?;
+                if kind.trim().is_empty() || id.trim().is_empty() {
+                    return Err(format!(
+                        "invalid --resource '{raw}': both <kind> and <id> must be non-empty"
+                    ));
+                }
+                parsed.push(SessionResource {
+                    kind: kind.trim().to_string(),
+                    id: id.trim().to_string(),
+                });
+            }
+            return Ok(Self::Explicit(parsed));
+        }
+        Ok(Self::Negotiated {
+            workspace: workspace.to_string(),
+        })
+    }
+
+    pub fn candidate_lists(&self) -> Vec<Vec<SessionResource>> {
+        match self {
+            Self::ResourceFree => vec![Vec::new()],
+            Self::Explicit(list) => vec![list.clone()],
+            Self::Negotiated { workspace } => vec![
+                vec![SessionResource {
+                    kind: "workspace".to_string(),
+                    id: workspace.clone(),
+                }],
+                Vec::new(),
+            ],
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TestOptions {
     pub endpoint: String,
     pub token: Option<String>,
     pub workspace: String,
+    pub resources: SessionResourceSpec,
     pub org: String,
     pub app: String,
     pub version: String,
@@ -66,7 +138,6 @@ pub struct SelfAuditTrace {
     pub perception_checks_passed: Option<u64>,
     pub stream_resume_verified: Option<bool>,
     pub stream_checkpoint_verified: Option<bool>,
-    pub unified_state_verified: Option<bool>,
     pub job_lifecycle_verified: Option<bool>,
     pub job_attach_verified: Option<bool>,
     pub idempotency_verified: Option<bool>,
@@ -79,21 +150,11 @@ pub struct SelfAuditTrace {
     pub exercised_capabilities: Option<Vec<String>>,
     /// Legacy applicant-supplied execution traces (no longer earn independent HI-6 credit).
     pub execution_traces: Option<Vec<Value>>,
-    /// Structured active-mutation coherence and recovery proof for HI-7.
-    pub coherence_trace: Option<CoherenceTrace>,
+    /// Legacy self-reported coherence trace (no longer earns independent HI-7 credit).
+    pub coherence_trace: Option<Value>,
     pub verification_status: Option<String>,
     pub valid_until: Option<String>,
     pub provenance: Option<Value>,
-}
-
-/// Structured active mutation, independent observation, content comparison, and recovery proof (HI-7).
-#[derive(Debug, Clone, Deserialize)]
-pub struct CoherenceTrace {
-    pub before_revision: u64,
-    pub after_revision: u64,
-    pub independent_session_revision: u64,
-    pub content_matched: bool,
-    pub recovery_verified: bool,
 }
 
 enum EndpointTransport {
@@ -269,30 +330,52 @@ impl AxpClient {
         Ok((status, parsed))
     }
 
-    pub(crate) fn open_session_pub(
+    pub(crate) fn open_session_with_resources_pub(
         &mut self,
-        workspace: &str,
+        resources: &[SessionResource],
         sandbox_tier: Option<&str>,
         grants: &[String],
         use_token: bool,
     ) -> Result<(u16, Value), String> {
         let refs: Vec<&str> = grants.iter().map(String::as_str).collect();
-        self.open_session(workspace, sandbox_tier, &refs, use_token)
+        self.open_session_with_resources(resources, sandbox_tier, &refs, use_token)
     }
 
-    fn open_session(
+    pub(crate) fn open_session_negotiated_pub(
         &mut self,
-        workspace: &str,
+        spec: &SessionResourceSpec,
+        sandbox_tier: Option<&str>,
+        grants: &[String],
+        use_token: bool,
+    ) -> Result<((u16, Value), Vec<SessionResource>), String> {
+        let refs: Vec<&str> = grants.iter().map(String::as_str).collect();
+        let candidates = spec.candidate_lists();
+        let mut last = None;
+        for res_list in candidates {
+            let resp =
+                self.open_session_with_resources(&res_list, sandbox_tier, &refs, use_token)?;
+            if resp.1.get("result").is_some() {
+                return Ok((resp, res_list));
+            }
+            last = Some((resp, res_list));
+        }
+        last.ok_or_else(|| "no resource candidates available for session.open".to_string())
+    }
+
+    fn open_session_with_resources(
+        &mut self,
+        resources: &[SessionResource],
         sandbox_tier: Option<&str>,
         grants: &[&str],
         use_token: bool,
     ) -> Result<(u16, Value), String> {
         let mut params = Map::new();
         params.insert("protocol_version".to_string(), json!("1.0.0"));
-        params.insert(
-            "resources".to_string(),
-            json!([{ "kind": "workspace", "id": workspace }]),
-        );
+        let res_json: Vec<Value> = resources
+            .iter()
+            .map(|r| json!({ "kind": r.kind, "id": r.id }))
+            .collect();
+        params.insert("resources".to_string(), Value::Array(res_json));
         if let Some(tier) = sandbox_tier {
             params.insert("sandbox_tier".to_string(), json!(tier));
         }
@@ -457,6 +540,13 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         None => None,
     };
 
+    // Fail-closed trust policy loading: an explicitly supplied unreadable, missing, or malformed
+    // trust policy MUST terminate assessment immediately and NEVER silently downgrade auth.
+    let loaded_policy: Option<crate::trust::TrustPolicy> = match opts.trust_policy_path.as_deref() {
+        Some(p) => Some(crate::trust::load_trust_policy(p)?),
+        None => None,
+    };
+
     let mut client = AxpClient::new(&opts.endpoint, opts.token.as_deref(), opts.timeout_secs)?;
     let mut tickets: Vec<Value> = Vec::new();
     let mut inline_base64_violations: u64 = 0;
@@ -525,10 +615,15 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         }
     }
 
-    // 2. Auth Rejection + Session Open
+    // 2. Auth Rejection + Generic AXP Resource-Negotiated Session Open
+    let resource_candidates = opts.resources.candidate_lists();
     let unauth_rejected = if opts.token.is_some() {
         let first_tier = tier_candidates.first().and_then(Option::as_deref);
-        let (st, body) = client.open_session(&opts.workspace, first_tier, &[], false)?;
+        let first_res = resource_candidates
+            .first()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let (st, body) = client.open_session_with_resources(first_res, first_tier, &[], false)?;
         st == 401 || st == 403 || body.get("error").is_some()
     } else {
         true
@@ -547,16 +642,21 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
 
     let mut open_result: Option<Value> = None;
     let mut chosen_tier: Option<String> = None;
+    let mut chosen_resources: Vec<SessionResource> = Vec::new();
     let mut last_err = String::new();
-    'outer: for tier in &tier_candidates {
-        for grants in &grant_sets {
-            let (st, body) = client.open_session(&opts.workspace, tier.as_deref(), grants, true)?;
-            if let Some(res) = body.get("result").cloned() {
-                chosen_tier = tier.clone();
-                open_result = Some(res);
-                break 'outer;
+    'outer: for res_list in &resource_candidates {
+        for tier in &tier_candidates {
+            for grants in &grant_sets {
+                let (st, body) =
+                    client.open_session_with_resources(res_list, tier.as_deref(), grants, true)?;
+                if let Some(res) = body.get("result").cloned() {
+                    chosen_tier = tier.clone();
+                    chosen_resources = res_list.clone();
+                    open_result = Some(res);
+                    break 'outer;
+                }
+                last_err = format!("HTTP {st}: {body}");
             }
-            last_err = format!("HTTP {st}: {body}");
         }
     }
     let open_result = open_result.ok_or_else(|| format!("session.open failed: {last_err}"))?;
@@ -1043,8 +1143,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         let snap_s1 = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
         let s2_grants: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
         if !snap_s1.is_empty()
-            && let Ok((_, s2_body)) =
-                client.open_session(&opts.workspace, chosen_tier.as_deref(), &s2_grants, true)
+            && let Ok((_, s2_body)) = client.open_session_with_resources(
+                &chosen_resources,
+                chosen_tier.as_deref(),
+                &s2_grants,
+                true,
+            )
             && let (Some(s2_id), Some(s2_tok)) = (
                 s2_body
                     .get("result")
@@ -1167,19 +1271,21 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     byte_range_verified =
                         r_st == 206 && r_bytes == probe_bytes[..16] && oob_st == 416;
                 }
-                if let Ok((_, no_grant_body)) =
-                    client.open_session(&opts.workspace, chosen_tier.as_deref(), &[], true)
-                    && let (Some(ng_sid), Some(ng_tok)) = (
-                        no_grant_body
-                            .get("result")
-                            .and_then(|r| r.get("session_id"))
-                            .and_then(Value::as_str),
-                        no_grant_body
-                            .get("result")
-                            .and_then(|r| r.get("cap_token"))
-                            .and_then(Value::as_str),
-                    )
-                {
+                if let Ok((_, no_grant_body)) = client.open_session_with_resources(
+                    &chosen_resources,
+                    chosen_tier.as_deref(),
+                    &[],
+                    true,
+                ) && let (Some(ng_sid), Some(ng_tok)) = (
+                    no_grant_body
+                        .get("result")
+                        .and_then(|r| r.get("session_id"))
+                        .and_then(Value::as_str),
+                    no_grant_body
+                        .get("result")
+                        .and_then(|r| r.get("cap_token"))
+                        .and_then(Value::as_str),
+                ) {
                     let ng_auth = format!("Bearer {ng_tok}");
                     let ng_hdrs = [
                         ("authorization", ng_auth.as_str()),
@@ -1290,11 +1396,6 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stub_count_opt = sa.and_then(|s| s.stub_count);
     let stub_count = stub_count_opt.unwrap_or(0);
     let all_caps_described = total_caps > 0 && described_count == total_caps;
-    let loaded_policy: Option<crate::trust::TrustPolicy> = opts
-        .trust_policy_path
-        .as_deref()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok());
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1307,10 +1408,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut verified_exec_caps: std::collections::BTreeSet<String> = live_verified_caps.clone();
     let mut unknown_exercised = 0usize;
     let mut trace_supplied = false;
-    if let Some(ref sc_path) = opts.scenario_evidence_path
-        && let Ok(raw) = fs::read_to_string(sc_path)
-        && let Ok(sc_ev) = serde_json::from_str::<crate::scenarios::ScenarioEvidence>(&raw)
-    {
+    let mut scenario_mutation_coherence_verified = false;
+    if let Some(ref sc_path) = opts.scenario_evidence_path {
+        let raw = fs::read_to_string(sc_path)
+            .map_err(|e| format!("read scenario evidence '{}': {e}", sc_path.display()))?;
+        let sc_ev: crate::scenarios::ScenarioEvidence = serde_json::from_str(&raw)
+            .map_err(|e| format!("parse scenario evidence '{}': {e}", sc_path.display()))?;
         trace_supplied = true;
         let auth_ok = if let Some(ref pol) = loaded_policy {
             let mut unsigned = sc_ev.clone();
@@ -1333,17 +1436,26 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 None,
             ));
         } else if sc_ev.reused_job_ids_detected.is_empty() {
+            let independent_observer = !sc_ev.primary_session_id.trim().is_empty()
+                && !sc_ev.observer_session_id.trim().is_empty()
+                && sc_ev.primary_session_id != sc_ev.observer_session_id;
             for obs in &sc_ev.observations {
                 if !cap_set.contains(obs.capability.as_str()) {
                     unknown_exercised += 1;
                     continue;
                 }
+                let meaningful_postcondition =
+                    obs.predicates_evaluated > 0 || obs.unaffected_checked > 0;
                 if obs.terminal_status == "exited"
                     && obs.postcondition_verified
                     && obs.unaffected_preserved
+                    && meaningful_postcondition
                     && obs.job_id.as_deref().is_some_and(|j| !j.trim().is_empty())
                 {
                     verified_exec_caps.insert(obs.capability.clone());
+                    if independent_observer && obs.independent_mutation_verified {
+                        scenario_mutation_coherence_verified = true;
+                    }
                 }
             }
         } else {
@@ -1420,25 +1532,35 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let stream_resume_verified =
         sse_subscribe_ok || sa.and_then(|s| s.stream_resume_verified).unwrap_or(false);
     let stream_checkpoint_verified = sa.and_then(|s| s.stream_checkpoint_verified);
-    let coherence_trace_ok = sa
-        .and_then(|s| s.coherence_trace.as_ref())
-        .is_some_and(|ct| {
-            ct.after_revision > ct.before_revision
-                && ct.independent_session_revision == ct.after_revision
-                && ct.content_matched
-                && ct.recovery_verified
-        });
+    // HI-7 MUST NOT trust self-reported `self_audit.coherence_trace.recovery_verified` booleans.
+    // Independent coherence requires either live cross-session coherence (active artifact round-trip
+    // + dual-session state comparison) OR an independent ScenarioEvidence mutating observation
+    // across two distinct sessions (`observer_session_id != primary_session_id`).
+    if sa.and_then(|s| s.coherence_trace.as_ref()).is_some()
+        && !scenario_mutation_coherence_verified
+        && cross_session_coherence != ProbeOutcome::Pass
+    {
+        tickets.push(make_ticket(
+            "state_coherence",
+            "medium",
+            "self_audit.coherence_trace supplied without independent live or scenario mutation proof",
+            "independently observed cross-session mutation and recovery evidence",
+            "self-reported coherence_trace.recovery_verified cannot establish independent HI-7 coherence",
+            None,
+        ));
+    }
     let unified_state_status = match cross_session_coherence {
         ProbeOutcome::Fail => "fail",
         ProbeOutcome::Unverified => "unverified",
-        ProbeOutcome::Pass | ProbeOutcome::NotApplicable => {
-            if coherence_trace_ok
-                || (!has_gui_cap
-                    && cross_session_coherence == ProbeOutcome::Pass
-                    && sa.and_then(|s| s.unified_state_verified).unwrap_or(true))
-                || (cross_session_coherence == ProbeOutcome::Pass
-                    && sa.and_then(|s| s.unified_state_verified) == Some(true))
-            {
+        ProbeOutcome::Pass => {
+            if scenario_mutation_coherence_verified || !has_gui_cap {
+                "pass"
+            } else {
+                "unverified"
+            }
+        }
+        ProbeOutcome::NotApplicable => {
+            if scenario_mutation_coherence_verified {
                 "pass"
             } else {
                 "unverified"
@@ -1660,7 +1782,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         (
             unified_state_status,
             format!(
-                "cross_session_coherence={cross_session_coherence:?}, coherence_trace_ok={coherence_trace_ok}"
+                "cross_session_coherence={cross_session_coherence:?}, scenario_mutation_coherence_verified={scenario_mutation_coherence_verified}"
             ),
         ),
     );
@@ -3812,6 +3934,12 @@ mod tests {
                                         "id": id,
                                         "result": { "revision": rev, "value": { "actor": actor, "busy": false } }
                                     })
+                                } else if uri != "state://app/ui" {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": { "code": -32602, "message": format!("unknown state URI: {uri}") }
+                                    })
                                 } else {
                                     let controls = if defects.zero_area_ui_tree {
                                         json!([{ "id": "btn", "bounds": [0, 0, 0, 0] }])
@@ -3939,6 +4067,9 @@ mod tests {
             endpoint,
             token: Some("boot-token".into()),
             workspace: "default".into(),
+            resources: SessionResourceSpec::Negotiated {
+                workspace: "default".into(),
+            },
             org: "axp-foundation".into(),
             app: "demo".into(),
             version: "0.1.0".into(),
@@ -3996,7 +4127,9 @@ mod tests {
         let ev = crate::scenarios::run_scenario_suite(
             &srv.endpoint,
             Some("boot-token"),
-            "default",
+            &SessionResourceSpec::Negotiated {
+                workspace: "default".to_string(),
+            },
             5,
             &suite,
         )
@@ -4007,6 +4140,101 @@ mod tests {
         assert_eq!(ev.distinct_variants.len(), 2);
         let traces = crate::scenarios::to_execution_traces_json(&ev);
         assert!(traces.as_array().is_some_and(|a| !a.is_empty()));
+
+        // Defective pair (Item 2): empty predicates + missing observer control MUST fail postconditions.
+        let empty_suite: crate::scenarios::ScenarioSuite = serde_json::from_value(json!({
+            "schema_version": "1.0",
+            "suite_id": "empty-postcondition-suite",
+            "grants": ["tool:demo.*", "artifact.read(*)"],
+            "steps": [
+                {
+                    "id": "no-predicates",
+                    "capability": "demo.doc.edit",
+                    "variant": "mutate",
+                    "params": {},
+                    "expect_status": "exited"
+                },
+                {
+                    "id": "missing-unaffected-uri",
+                    "capability": "demo.ui.inspect",
+                    "variant": "read_only",
+                    "params": {},
+                    "expect_status": "exited",
+                    "unaffected_state_uris": ["state://nonexistent/missing"]
+                }
+            ]
+        }))
+        .unwrap();
+        let empty_ev = crate::scenarios::run_scenario_suite(
+            &srv.endpoint,
+            Some("boot-token"),
+            &SessionResourceSpec::ResourceFree,
+            5,
+            &empty_suite,
+        )
+        .unwrap();
+        assert_eq!(
+            empty_ev.passed_steps, 0,
+            "empty postconditions must fail: {empty_ev:?}"
+        );
+        assert!(!empty_ev.observations[0].postcondition_verified);
+        assert!(!empty_ev.observations[1].postcondition_verified);
+        assert!(!empty_ev.observations[1].unaffected_preserved);
+
+        // Defective pair (Item 1): missing or malformed --trust-policy MUST fail closed with Err.
+        let mut bad_pol_opts = base_test_opts(srv.endpoint.clone(), None);
+        bad_pol_opts.trust_policy_path =
+            Some(PathBuf::from("/nonexistent/axp-missing-trust-policy.json"));
+        let err = run_live_probes(&bad_pol_opts).unwrap_err();
+        assert!(
+            err.contains("read trust policy"),
+            "expected fail-closed trust policy error, got: {err}"
+        );
+
+        // Generic resource CLI parsing (Item 4): resource-free, typed multi-resource, and invalid rejection.
+        assert_eq!(
+            SessionResourceSpec::from_cli(&[], true, "default").unwrap(),
+            SessionResourceSpec::ResourceFree
+        );
+        let typed = SessionResourceSpec::from_cli(
+            &["desktop:primary".to_string(), "host:local".to_string()],
+            false,
+            "default",
+        )
+        .unwrap();
+        assert_eq!(typed.candidate_lists()[0].len(), 2);
+        assert!(
+            SessionResourceSpec::from_cli(&["badformat".to_string()], false, "default").is_err()
+        );
+        assert!(SessionResourceSpec::from_cli(&["a:b".to_string()], true, "default").is_err());
+
+        // Defective pair (Item 8): self-reported coherence_trace.recovery_verified MUST NOT upgrade
+        // GUI HI-7 to pass without independent scenario mutation evidence.
+        let mut no_sc_opts = base_test_opts(srv.endpoint.clone(), None);
+        let sa_only_coherence =
+            std::env::temp_dir().join(format!("axp-hi7-self-report-{}.json", std::process::id()));
+        fs::write(
+            &sa_only_coherence,
+            serde_json::to_string(&json!({
+                "coherence_trace": {
+                    "before_revision": 1,
+                    "after_revision": 2,
+                    "independent_session_revision": 2,
+                    "content_matched": true,
+                    "recovery_verified": true
+                },
+                "unified_state_verified": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        no_sc_opts.self_audit_path = Some(sa_only_coherence.clone());
+        let rep_no_sc = run_live_probes(&no_sc_opts).unwrap();
+        let _ = fs::remove_file(&sa_only_coherence);
+        assert_eq!(
+            rep_no_sc["platinum_invariants"]["unified_state_coherence"]["status"], "unverified",
+            "self-reported coherence_trace must not pass GUI HI-7 without independent scenario proof"
+        );
 
         // Defective pair 1: Invalid conformance_evidence overrides CLI --conformance-passed=true
         // across HI-1, conformance.passed, and tier resolution (single authoritative path).
@@ -4150,7 +4378,9 @@ mod tests {
         let sc_ev = crate::scenarios::run_scenario_suite(
             &clean.endpoint,
             Some("boot-token"),
-            "default",
+            &SessionResourceSpec::Negotiated {
+                workspace: "default".to_string(),
+            },
             5,
             &sc_suite,
         )
@@ -4342,7 +4572,9 @@ mod tests {
         let async_ev = crate::scenarios::run_scenario_suite(
             &async_ok.endpoint,
             Some("boot-token"),
-            "default",
+            &SessionResourceSpec::Negotiated {
+                workspace: "default".to_string(),
+            },
             5,
             &sc_suite,
         )

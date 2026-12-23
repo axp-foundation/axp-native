@@ -1,5 +1,8 @@
 //! Verifier-controlled cryptographic trust policy and canonical signing for AXP Native audit reports.
 
+use std::fs;
+use std::path::Path;
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,6 +47,23 @@ fn default_true() -> bool {
 pub fn rubric_digest_sha256() -> String {
     let digest = Sha256::digest(RUBRIC_JSON.as_bytes());
     format!("sha256:{}", hex_encode(&digest))
+}
+
+/// Fail-closed loader for verifier-controlled `trust-policy.json`.
+/// Any missing, unreadable, malformed, or unsupported policy MUST return an actionable error.
+pub fn load_trust_policy(path: &Path) -> Result<TrustPolicy, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("read trust policy '{}': {e}", path.display()))?;
+    let policy: TrustPolicy = serde_json::from_str(&raw)
+        .map_err(|e| format!("parse trust policy '{}': {e}", path.display()))?;
+    if policy.policy_version != "1.0" {
+        return Err(format!(
+            "trust policy '{}': unsupported policy_version '{}' (expected '1.0')",
+            path.display(),
+            policy.policy_version
+        ));
+    }
+    Ok(policy)
 }
 
 /// Cryptographic authentication envelope for portable evidence (`ConformanceEvidence`, `CiEvidence`, `ScenarioEvidence`).

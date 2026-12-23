@@ -43,9 +43,15 @@ enum Commands {
         /// Optional bootstrap bearer token for `session.open`.
         #[arg(long)]
         token: Option<String>,
-        /// Workspace ID passed to `session.open`.
+        /// Workspace ID passed to `session.open` when `--resource`/`--no-resources` are omitted.
         #[arg(long, default_value = "default")]
         workspace: String,
+        /// Explicit typed AXP resource(s) for `session.open` as `<kind>:<id>` (repeatable).
+        #[arg(long = "resource")]
+        resources: Vec<String>,
+        /// Open resource-free AXP sessions (`"resources": []`).
+        #[arg(long)]
+        no_resources: bool,
         /// Organization slug for the emitted audit report.
         #[arg(long, default_value = "axp-foundation")]
         org: String,
@@ -182,9 +188,15 @@ enum Commands {
         /// Optional bootstrap bearer token.
         #[arg(long)]
         token: Option<String>,
-        /// Workspace ID.
+        /// Workspace ID when `--resource`/`--no-resources` are omitted.
         #[arg(long, default_value = "default")]
         workspace: String,
+        /// Explicit typed AXP resource(s) for `session.open` as `<kind>:<id>` (repeatable).
+        #[arg(long = "resource")]
+        resources: Vec<String>,
+        /// Open resource-free AXP sessions (`"resources": []`).
+        #[arg(long)]
+        no_resources: bool,
         /// Timeout in seconds.
         #[arg(long, default_value_t = 15)]
         timeout: u64,
@@ -202,6 +214,9 @@ enum Commands {
     Calibrate {
         /// Input `audit-report.json` file paths.
         reports: Vec<PathBuf>,
+        /// Optional verifier-controlled `trust-policy.json` to authenticate `verified` reports.
+        #[arg(long)]
+        trust_policy: Option<PathBuf>,
         /// Optional output path for the calibration report JSON.
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -285,6 +300,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             endpoint,
             token,
             workspace,
+            resources,
+            no_resources,
             org,
             app,
             version,
@@ -304,32 +321,37 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             trust_policy,
             json,
             output,
-        } => run_test(
-            probes::TestOptions {
-                endpoint,
-                token,
-                workspace,
-                org,
-                app,
-                version,
-                commit_sha,
-                repository,
-                timeout_secs: timeout,
-                conformance_passed,
-                ci_wired,
-                grants,
-                manifest_path: manifest,
-                self_audit_path: self_audit,
-                repo_path: repo,
-                conformance_bin,
-                conformance_evidence_path: conformance_evidence,
-                ci_evidence_path: ci_evidence,
-                scenario_evidence_path: scenario_evidence,
-                trust_policy_path: trust_policy,
-            },
-            json,
-            output.as_deref(),
-        ),
+        } => {
+            let res_spec =
+                probes::SessionResourceSpec::from_cli(&resources, no_resources, &workspace)?;
+            run_test(
+                probes::TestOptions {
+                    endpoint,
+                    token,
+                    workspace,
+                    resources: res_spec,
+                    org,
+                    app,
+                    version,
+                    commit_sha,
+                    repository,
+                    timeout_secs: timeout,
+                    conformance_passed,
+                    ci_wired,
+                    grants,
+                    manifest_path: manifest,
+                    self_audit_path: self_audit,
+                    repo_path: repo,
+                    conformance_bin,
+                    conformance_evidence_path: conformance_evidence,
+                    ci_evidence_path: ci_evidence,
+                    scenario_evidence_path: scenario_evidence,
+                    trust_policy_path: trust_policy,
+                },
+                json,
+                output.as_deref(),
+            )
+        }
         Commands::Profile {
             audit_report,
             tagline,
@@ -414,11 +436,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             scenarios,
             token,
             workspace,
+            resources,
+            no_resources,
             timeout,
             sign_key_hex,
             key_id,
             output,
         } => {
+            let res_spec =
+                probes::SessionResourceSpec::from_cli(&resources, no_resources, &workspace)?;
             let raw = fs::read_to_string(&scenarios)
                 .map_err(|e| format!("read {}: {e}", scenarios.display()))?;
             let suite: scenarios::ScenarioSuite = serde_json::from_str(&raw)
@@ -426,7 +452,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let mut ev = scenarios::run_scenario_suite(
                 &endpoint,
                 token.as_deref(),
-                &workspace,
+                &res_spec,
                 timeout,
                 &suite,
             )?;
@@ -449,7 +475,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::FAILURE)
             }
         }
-        Commands::Calibrate { reports, output } => {
+        Commands::Calibrate {
+            reports,
+            trust_policy,
+            output,
+        } => {
+            let policy = match trust_policy.as_deref() {
+                Some(p) => Some(trust::load_trust_policy(p)?),
+                None => None,
+            };
             let mut loaded = Vec::with_capacity(reports.len());
             for p in &reports {
                 let raw =
@@ -458,7 +492,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     .map_err(|e| format!("parse {}: {e}", p.display()))?;
                 loaded.push(val);
             }
-            let cal = calibrate::run_calibration(&loaded);
+            let cal = calibrate::run_calibration(&loaded, policy.as_ref());
             let serialized = serde_json::to_string_pretty(&cal)
                 .map_err(|e| format!("serialize calibration report: {e}"))?;
             if let Some(out) = output {
@@ -631,13 +665,7 @@ fn run_profile(
         .map_err(|e| format!("parse {}: {e}", audit_report_path.display()))?;
     // End-to-end trust contract: refuse to export a profile from a tampered or untrusted verified report.
     let policy = match trust_policy_path {
-        Some(p) => {
-            let raw_pol = fs::read_to_string(p)
-                .map_err(|e| format!("read trust policy {}: {e}", p.display()))?;
-            let pol: trust::TrustPolicy = serde_json::from_str(&raw_pol)
-                .map_err(|e| format!("parse trust policy {}: {e}", p.display()))?;
-            Some(pol)
-        }
+        Some(p) => Some(trust::load_trust_policy(p)?),
         None => None,
     };
     let now_unix = std::time::SystemTime::now()
@@ -699,13 +727,7 @@ fn verify_file(
 
     if matches!(kind, SchemaKind::AuditReport) && errors.is_empty() {
         let policy = match trust_policy_path {
-            Some(p) => {
-                let raw_pol = fs::read_to_string(p)
-                    .map_err(|e| format!("read trust policy {}: {e}", p.display()))?;
-                let pol: trust::TrustPolicy = serde_json::from_str(&raw_pol)
-                    .map_err(|e| format!("parse trust policy {}: {e}", p.display()))?;
-                Some(pol)
-            }
+            Some(p) => Some(trust::load_trust_policy(p)?),
             None => None,
         };
         let now_unix = match now_override {
