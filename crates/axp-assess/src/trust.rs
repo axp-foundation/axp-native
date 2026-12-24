@@ -1,6 +1,7 @@
 //! Verifier-controlled cryptographic trust policy and canonical signing for AXP Native audit reports.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -157,6 +158,52 @@ pub fn verify_evidence_auth(
         .map_err(|e| format!("evidence Ed25519 signature verification failed: {e}"))
 }
 
+/// Default environment variable read for Ed25519 signing keys when `--key-file` / `--key-env` are omitted.
+pub const DEFAULT_SIGNING_KEY_ENV: &str = "AXP_SIGNING_KEY_HEX";
+
+/// Load a 64-char hex Ed25519 signing seed securely from a file (`-` for stdin) or environment variable.
+/// Never passes raw private key material through CLI arguments.
+pub fn load_signing_key(key_file: Option<&Path>, key_env: Option<&str>) -> Result<String, String> {
+    if key_file.is_some() && key_env.is_some() {
+        return Err("specify only one of --key-file or --key-env".to_string());
+    }
+    let raw = if let Some(path) = key_file {
+        if path == Path::new("-") {
+            let mut buf = String::new();
+            std::io::stdin()
+                .read_to_string(&mut buf)
+                .map_err(|e| format!("read signing key from stdin: {e}"))?;
+            buf
+        } else {
+            fs::read_to_string(path)
+                .map_err(|e| format!("read signing key file {}: {e}", path.display()))?
+        }
+    } else {
+        let var = key_env.unwrap_or(DEFAULT_SIGNING_KEY_ENV);
+        std::env::var(var).map_err(|_| {
+            format!(
+                "missing signing key: set env var `{var}` or pass --key-file <PATH|-> / --key-env <VAR>"
+            )
+        })?
+    };
+    let trimmed = raw.trim().to_string();
+    if hex_decode_exact::<32>(&trimmed).is_none() {
+        return Err("signing key must be 64 hex chars (32-byte Ed25519 seed)".to_string());
+    }
+    Ok(trimmed)
+}
+
+/// Load an optional Ed25519 signing seed when either `--sign-key-file` or `--sign-key-env` is specified.
+pub fn load_optional_signing_key(
+    key_file: Option<&Path>,
+    key_env: Option<&str>,
+) -> Result<Option<String>, String> {
+    if key_file.is_none() && key_env.is_none() {
+        return Ok(None);
+    }
+    load_signing_key(key_file, key_env).map(Some)
+}
+
 /// Canonical JSON signing payload binding candidate, protocol, rubric, timestamps, expiry, surfaces,
 /// conformance, dimensions, invariants, audits, tickets, capabilities, verdict, and friction budgets.
 pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
@@ -165,7 +212,7 @@ pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
         "protocol_version": report.get("protocol_version").cloned().unwrap_or(Value::Null),
         "rubric_digest": report.get("rubric_digest").cloned().unwrap_or(Value::Null),
         "assessed_at": report.get("assessed_at").cloned().unwrap_or(Value::Null),
-        "valid_until": report.pointer("/verification/valid_until").cloned().unwrap_or(Value::Null),
+        "valid_until": report.get("valid_until").cloned().unwrap_or(Value::Null),
         "app": report.get("app").cloned().unwrap_or(Value::Null),
         "app_surfaces": report.get("app_surfaces").cloned().unwrap_or(Value::Null),
         "conformance": report.get("conformance").cloned().unwrap_or(Value::Null),
@@ -214,14 +261,13 @@ pub fn sign_report(
         report["rubric_digest"] = json!(rubric_digest_sha256());
     }
     if let Some(vu) = valid_until {
-        if !report["verification"].is_object() {
-            report["verification"] = json!({});
-        }
-        report["verification"]["valid_until"] = json!(vu);
+        report["valid_until"] = json!(vu);
     }
     let payload = canonical_signing_payload(report);
     let digest = format!("sha256:{}", hex_encode(&Sha256::digest(&payload)));
     let sig = sk.sign(&payload);
+    let existing_ec = report.pointer("/verification/evidence_class").cloned();
+    let existing_ctx = report.pointer("/verification/assessment_context").cloned();
     let mut ver = json!({
         "status": "verified",
         "provenance": {
@@ -235,8 +281,11 @@ pub fn sign_report(
             "signature": hex_encode(&sig.to_bytes()),
         }
     });
-    if let Some(vu) = valid_until {
-        ver["valid_until"] = json!(vu);
+    if let Some(ec) = existing_ec {
+        ver["evidence_class"] = ec;
+    }
+    if let Some(ctx) = existing_ctx {
+        ver["assessment_context"] = ctx;
     }
     report["verification"] = ver;
     Ok(())
@@ -380,14 +429,13 @@ pub fn verify_report_trust(
     }
 
     if pol.require_non_expired {
-        let Some(vu) = report["verification"]["valid_until"].as_str() else {
+        let Some(vu) = report.get("valid_until").and_then(Value::as_str) else {
             return Err(
-                "verified report missing mandatory verification.valid_until expiration timestamp"
-                    .to_string(),
+                "verified report missing mandatory valid_until expiration timestamp".to_string(),
             );
         };
-        let vu_ts = parse_rfc3339_utc(vu)
-            .ok_or_else(|| format!("invalid verification.valid_until timestamp '{vu}'"))?;
+        let vu_ts =
+            parse_rfc3339_utc(vu).ok_or_else(|| format!("invalid valid_until timestamp '{vu}'"))?;
         if now_unix > vu_ts {
             return Err(format!("report credential expired at '{vu}'"));
         }
@@ -651,9 +699,14 @@ mod tests {
         .unwrap();
         assert!(verify_report_trust(&no_exp, Some(&policy), now).is_err());
 
-        // 10. Tampered valid_until after signing -> FAIL (bound in canonical payload!)
+        // 10. Tampered top-level valid_until after signing -> FAIL (bound in canonical payload!)
+        assert_eq!(rep["valid_until"], "2026-12-31T00:00:00Z");
+        assert!(
+            rep["verification"].get("valid_until").is_none(),
+            "sign_report must write top-level valid_until, never verification.valid_until"
+        );
         let mut extended = rep.clone();
-        extended["verification"]["valid_until"] = json!("2099-01-01T00:00:00Z");
+        extended["valid_until"] = json!("2099-01-01T00:00:00Z");
         assert!(verify_report_trust(&extended, Some(&policy), now).is_err());
     }
 }

@@ -4,39 +4,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-mod anas;
-mod calibrate;
-#[cfg(test)]
-mod closure_tests;
-mod config;
-mod conformance;
-mod evidence;
-mod external_evidence;
-mod fixture_plan;
-mod ledger;
-mod mutation_calibration;
-mod probes;
-mod protocol_schema;
-#[cfg(test)]
-mod rubric_regressions;
-mod scenarios;
-mod supervisor;
-#[cfg(test)]
-mod tamper_tests;
-mod trust;
-#[cfg(test)]
-mod work_order_tests;
-
+use axp_assess::{
+    AUDIT_REPORT_SCHEMA, COVERAGE_REPORT_SCHEMA, EXPOSURE_POLICY_SCHEMA, EvidenceBundleKind,
+    PROFILE_SCHEMA, RUBRIC_JSON, anas, calibrate, config, evidence, ledger, mutation_calibration,
+    probes, scenarios, supervisor, trust, verify_audit_report_semantics_with_policy,
+    verify_evidence_bundle,
+};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
-
-const RUBRIC_JSON: &str = include_str!("../../../spec/v1.0/rubric.json");
-const AUDIT_REPORT_SCHEMA: &str = include_str!("../../../spec/schemas/audit-report.schema.json");
-const PROFILE_SCHEMA: &str = include_str!("../../../spec/schemas/profile.schema.json");
-const COVERAGE_REPORT_SCHEMA: &str =
-    include_str!("../../../spec/coverage/coverage-report.schema.json");
-const EXPOSURE_POLICY_SCHEMA: &str =
-    include_str!("../../../spec/coverage/exposure-policy.schema.json");
 
 #[derive(Parser)]
 #[command(
@@ -152,6 +127,27 @@ enum Commands {
         /// Optional independently verified `ExternalAssessmentEvidence` JSON (blind-agent, GUI/perception, interaction traces).
         #[arg(long)]
         external_evidence: Option<PathBuf>,
+        /// Optional file containing a 64-char hex Ed25519 signing seed (`-` for stdin) to sign and promote an `E2` report to `verification.status = "verified"`.
+        #[arg(long)]
+        sign_key_file: Option<PathBuf>,
+        /// Optional environment variable name holding a 64-char hex Ed25519 signing seed for `E2` report promotion.
+        #[arg(long)]
+        sign_key_env: Option<String>,
+        /// Signer key ID matching `trust-policy.json` when `--sign-key-file` or `--sign-key-env` is set.
+        #[arg(long)]
+        sign_key_id: Option<String>,
+        /// OIDC issuer URL recorded in `verification.provenance` when signing an `E2` report.
+        #[arg(long)]
+        sign_issuer: Option<String>,
+        /// CI workflow identifier recorded in `verification.provenance` when signing an `E2` report.
+        #[arg(long)]
+        sign_workflow: Option<String>,
+        /// CI run identifier recorded in `verification.provenance` when signing an `E2` report.
+        #[arg(long)]
+        sign_run_id: Option<String>,
+        /// Credential expiry (`YYYY-MM-DDTHH:MM:SSZ`) recorded at top-level `valid_until` when signing an `E2` report.
+        #[arg(long)]
+        sign_valid_until: Option<String>,
         /// Emit schema-valid JSON audit report to stdout.
         #[arg(long)]
         json: bool,
@@ -202,13 +198,16 @@ enum Commands {
         #[arg(long)]
         now: Option<String>,
     },
-    /// Sign an `audit-report.json` with an Ed25519 key (32-byte hex seed) for isolated/CI provenance testing.
+    /// Sign an `audit-report.json` with an Ed25519 key loaded securely from a file, stdin (`-`), or env var.
     Sign {
         /// Path to the input `audit-report.json`.
         report: PathBuf,
-        /// 64-char hex Ed25519 signing seed.
+        /// File containing a 64-char hex Ed25519 signing seed (`-` for stdin).
         #[arg(long)]
-        key_hex: String,
+        key_file: Option<PathBuf>,
+        /// Environment variable name holding a 64-char hex Ed25519 signing seed (defaults to `AXP_SIGNING_KEY_HEX` if neither flag is set).
+        #[arg(long)]
+        key_env: Option<String>,
         /// Key ID matching an entry in `trust-policy.json`.
         #[arg(long)]
         key_id: String,
@@ -258,10 +257,13 @@ enum Commands {
         /// Optional fixture digest (`sha256:...`) to bind into `ScenarioEvidence`.
         #[arg(long)]
         fixture_digest: Option<String>,
-        /// Optional 64-char hex Ed25519 signing seed to cryptographically authenticate emitted `ScenarioEvidence`.
+        /// Optional file containing a 64-char hex Ed25519 signing seed (`-` for stdin) to authenticate emitted `ScenarioEvidence`.
         #[arg(long)]
-        sign_key_hex: Option<String>,
-        /// Key ID matching `trust-policy.json` when `--sign-key-hex` is set.
+        sign_key_file: Option<PathBuf>,
+        /// Optional environment variable name holding a 64-char hex Ed25519 signing seed to authenticate emitted `ScenarioEvidence`.
+        #[arg(long)]
+        sign_key_env: Option<String>,
+        /// Key ID matching `trust-policy.json` when signing emitted `ScenarioEvidence`.
         #[arg(long)]
         key_id: Option<String>,
         /// Optional output path for `ScenarioEvidence` JSON.
@@ -304,10 +306,13 @@ enum Commands {
         /// Optional fixture digest (`sha256:...`).
         #[arg(long)]
         fixture_digest: Option<String>,
-        /// Optional 64-char hex Ed25519 signing seed to cryptographically authenticate emitted `ScenarioEvidence`.
+        /// Optional file containing a 64-char hex Ed25519 signing seed (`-` for stdin) to authenticate emitted `ScenarioEvidence`.
         #[arg(long)]
-        sign_key_hex: Option<String>,
-        /// Key ID matching `trust-policy.json` when `--sign-key-hex` is set.
+        sign_key_file: Option<PathBuf>,
+        /// Optional environment variable name holding a 64-char hex Ed25519 signing seed to authenticate emitted `ScenarioEvidence`.
+        #[arg(long)]
+        sign_key_env: Option<String>,
+        /// Key ID matching `trust-policy.json` when signing emitted `ScenarioEvidence`.
         #[arg(long)]
         key_id: Option<String>,
         /// Optional output path for `ScenarioEvidence` JSON.
@@ -417,6 +422,11 @@ enum SchemaKind {
     Profile,
     CoverageReport,
     ExposurePolicy,
+    ScenarioEvidence,
+    ExternalEvidence,
+    ConformanceEvidence,
+    CiEvidence,
+    RecoveryEvidence,
 }
 
 fn main() -> ExitCode {
@@ -466,6 +476,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             fixture_plan,
             recovery_evidence,
             external_evidence,
+            sign_key_file,
+            sign_key_env,
+            sign_key_id,
+            sign_issuer,
+            sign_workflow,
+            sign_run_id,
+            sign_valid_until,
             json,
             output,
         } => {
@@ -549,6 +566,31 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             eff_conformance_args.extend(conformance_args);
 
+            let report_signing = if let Some(signing_key_hex) =
+                trust::load_optional_signing_key(sign_key_file.as_deref(), sign_key_env.as_deref())?
+            {
+                Some(probes::ReportSigningConfig {
+                    signing_key_hex,
+                    key_id: sign_key_id.ok_or_else(|| {
+                        "--sign-key-id is required when signing an E2 report".to_string()
+                    })?,
+                    issuer: sign_issuer.ok_or_else(|| {
+                        "--sign-issuer is required when signing an E2 report".to_string()
+                    })?,
+                    workflow: sign_workflow.ok_or_else(|| {
+                        "--sign-workflow is required when signing an E2 report".to_string()
+                    })?,
+                    run_id: sign_run_id
+                        .or_else(|| expected_run_id.clone())
+                        .ok_or_else(|| {
+                            "--sign-run-id (or --expected-run-id) is required when signing an E2 report"
+                                .to_string()
+                        })?,
+                    valid_until: sign_valid_until,
+                })
+            } else {
+                None
+            };
             let res_spec = probes::SessionResourceSpec::from_cli(
                 &eff_resources,
                 eff_no_resources,
@@ -585,6 +627,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     fixture_plan_path: eff_fixture_plan,
                     recovery_evidence_path: recovery_evidence,
                     external_evidence_path: external_evidence,
+                    report_signing,
                 },
                 json,
                 output.as_deref(),
@@ -640,7 +683,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => verify_file(kind, &file, trust_policy.as_deref(), now.as_deref()),
         Commands::Sign {
             report,
-            key_hex,
+            key_file,
+            key_env,
             key_id,
             issuer,
             workflow,
@@ -648,6 +692,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             valid_until,
             output,
         } => {
+            let key_hex = trust::load_signing_key(key_file.as_deref(), key_env.as_deref())?;
             let raw = fs::read_to_string(&report)
                 .map_err(|e| format!("read {}: {e}", report.display()))?;
             let mut val: Value = serde_json::from_str(&raw)
@@ -680,7 +725,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             commit_sha,
             executable_sha256,
             fixture_digest,
-            sign_key_hex,
+            sign_key_file,
+            sign_key_env,
             key_id,
             output,
         } => {
@@ -705,7 +751,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 &suite,
                 &ctx,
             )?;
-            if let Some(sk) = sign_key_hex {
+            if let Some(sk) =
+                trust::load_optional_signing_key(sign_key_file.as_deref(), sign_key_env.as_deref())?
+            {
                 let kid = key_id.as_deref().unwrap_or("scenario-runner");
                 let payload = serde_json::to_vec(&ev).unwrap_or_default();
                 ev.auth = Some(trust::sign_evidence_payload(&payload, &sk, kid)?);
@@ -737,7 +785,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             commit_sha,
             executable_sha256,
             fixture_digest,
-            sign_key_hex,
+            sign_key_file,
+            sign_key_env,
             key_id,
             output,
         } => {
@@ -787,7 +836,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     "ANAS-19.01: fresh challenge failed independent B/C/control verification"
                 );
             }
-            if let Some(seed) = sign_key_hex {
+            if let Some(seed) =
+                trust::load_optional_signing_key(sign_key_file.as_deref(), sign_key_env.as_deref())?
+            {
                 let kid = key_id.as_deref().unwrap_or("counterfactual-runner");
                 let payload = serde_json::to_vec(&ev).unwrap_or_default();
                 ev.auth = Some(trust::sign_evidence_payload(&payload, &seed, kid)?);
@@ -1194,6 +1245,39 @@ fn verify_file(
     now_override: Option<&str>,
 ) -> Result<ExitCode, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let policy = match trust_policy_path {
+        Some(p) => Some(trust::load_trust_policy(p)?),
+        None => None,
+    };
+    let now_unix = match now_override {
+        Some(ts) => trust::parse_rfc3339_utc(ts)
+            .ok_or_else(|| format!("invalid --now RFC 3339 UTC timestamp '{ts}'"))?,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+
+    let bundle_kind = match kind {
+        SchemaKind::ScenarioEvidence => Some(EvidenceBundleKind::ScenarioEvidence),
+        SchemaKind::ExternalEvidence => Some(EvidenceBundleKind::ExternalEvidence),
+        SchemaKind::ConformanceEvidence => Some(EvidenceBundleKind::ConformanceEvidence),
+        SchemaKind::CiEvidence => Some(EvidenceBundleKind::CiEvidence),
+        SchemaKind::RecoveryEvidence => Some(EvidenceBundleKind::RecoveryEvidence),
+        _ => None,
+    };
+    if let Some(bk) = bundle_kind {
+        let errors = verify_evidence_bundle(bk, &raw, policy.as_ref(), now_unix)?;
+        if errors.is_empty() {
+            println!("VALID: {}", path.display());
+            return Ok(ExitCode::SUCCESS);
+        }
+        for err in &errors {
+            eprintln!("INVALID: {err}");
+        }
+        return Ok(ExitCode::FAILURE);
+    }
+
     let instance: Value = match kind {
         SchemaKind::ExposurePolicy if path.extension().and_then(|s| s.to_str()) == Some("toml") => {
             let tval: toml::Value =
@@ -1210,6 +1294,7 @@ fn verify_file(
         SchemaKind::Profile => PROFILE_SCHEMA,
         SchemaKind::CoverageReport => COVERAGE_REPORT_SCHEMA,
         SchemaKind::ExposurePolicy => EXPOSURE_POLICY_SCHEMA,
+        _ => unreachable!(),
     };
     let schema_val: Value =
         serde_json::from_str(schema_str).map_err(|e| format!("parse embedded schema: {e}"))?;
@@ -1222,18 +1307,6 @@ fn verify_file(
         .collect();
 
     if matches!(kind, SchemaKind::AuditReport) && errors.is_empty() {
-        let policy = match trust_policy_path {
-            Some(p) => Some(trust::load_trust_policy(p)?),
-            None => None,
-        };
-        let now_unix = match now_override {
-            Some(ts) => trust::parse_rfc3339_utc(ts)
-                .ok_or_else(|| format!("invalid --now RFC 3339 UTC timestamp '{ts}'"))?,
-            None => std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-        };
         errors.extend(verify_audit_report_semantics_with_policy(
             &instance,
             policy.as_ref(),
@@ -1252,8 +1325,6 @@ fn verify_file(
     }
 }
 
-/// Independently recompute dimension scores, total score, invariants, and tier verdict
-/// from the underlying evidence in an `audit-report.json` so tampered verdicts fail `verify`.
 #[cfg(test)]
 fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
     let now = std::time::SystemTime::now()
@@ -1261,419 +1332,6 @@ fn verify_audit_report_semantics(instance: &Value) -> Vec<String> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     verify_audit_report_semantics_with_policy(instance, None, now)
-}
-
-pub(crate) fn verify_audit_report_semantics_with_policy(
-    instance: &Value,
-    policy: Option<&trust::TrustPolicy>,
-    now_unix: u64,
-) -> Vec<String> {
-    let mut errors = Vec::new();
-    let Ok(rubric) = serde_json::from_str::<Value>(RUBRIC_JSON) else {
-        errors.push("failed to parse embedded rubric.json".to_string());
-        return errors;
-    };
-
-    // Build authoritative check -> points map directly from embedded rubric.json.
-    let mut dim_scores = std::collections::BTreeMap::new();
-    let mut dim_applicability = Vec::new();
-    if let (Some(rubric_dims), Some(dims)) = (
-        rubric["dimensions"].as_array(),
-        instance["dimensions"].as_object(),
-    ) {
-        for rdim in rubric_dims {
-            let dim_id = rdim["id"].as_str().unwrap_or("");
-            let Some(d) = dims.get(dim_id) else {
-                errors.push(format!("/dimensions/{dim_id}: missing dimension"));
-                continue;
-            };
-            let claimed_score = d["score"].as_u64().unwrap_or(0);
-            let mut report_checks = std::collections::BTreeMap::new();
-            if let Some(checks) = d["checks"].as_array() {
-                for chk in checks {
-                    if let Some(cid) = chk["id"].as_str()
-                        && report_checks.insert(cid, chk).is_some()
-                    {
-                        errors.push(format!(
-                            "/dimensions/{dim_id}/checks: duplicate check id `{cid}`"
-                        ));
-                    }
-                }
-            }
-            let mut earned = 0u64;
-            let mut max_app = 0u64;
-            if let Some(rchecks) = rdim["checks"].as_array() {
-                for rchk in rchecks {
-                    let cid = rchk["id"].as_str().unwrap_or("");
-                    let auth_pts = rchk["points"].as_u64().unwrap_or(0);
-                    let Some(chk) = report_checks.get(cid) else {
-                        errors.push(format!(
-                            "/dimensions/{dim_id}/checks: missing authoritative rubric check `{cid}`"
-                        ));
-                        max_app += auth_pts;
-                        continue;
-                    };
-                    let st = chk["status"].as_str().unwrap_or("fail");
-                    // Reject forged N/A on unconditional checks or checks whose declared surface is active.
-                    if st == "not_applicable" {
-                        let applies_when = rchk.get("applies_when").and_then(Value::as_str);
-                        let forged_na = match applies_when {
-                            None => true,
-                            Some(cond) => {
-                                let surfaces = &instance["app_surfaces"];
-                                (cond.contains("app_surfaces.gui == true")
-                                    && surfaces["gui"].as_bool() == Some(true))
-                                    || (cond.contains("app_surfaces.media == true")
-                                        && surfaces["media"].as_bool() == Some(true))
-                                    || (cond.contains("app_surfaces.streams == true")
-                                        && surfaces["streams"].as_bool() == Some(true))
-                                    || (cond.contains("app_surfaces.mutations == true")
-                                        && surfaces["mutations"].as_bool() == Some(true))
-                                    || (cond.contains("app_surfaces.human_codriving == true")
-                                        && surfaces["human_codriving"].as_bool() == Some(true))
-                            }
-                        };
-                        if forged_na {
-                            errors.push(format!(
-                                "/dimensions/{dim_id}/checks/{cid}: forged not_applicable on applicable check"
-                            ));
-                        }
-                    }
-                    let claimed_possible = chk["points_possible"].as_u64().unwrap_or(0);
-                    let claimed_awarded = chk["points_awarded"].as_u64().unwrap_or(0);
-                    let expected_possible = if st == "not_applicable" { 0 } else { auth_pts };
-                    let expected_awarded = if st == "pass" { auth_pts } else { 0 };
-                    if claimed_possible != expected_possible {
-                        errors.push(format!(
-                            "/dimensions/{dim_id}/checks/{cid}/points_possible: claimed {claimed_possible}, authoritative rubric requires {expected_possible}"
-                        ));
-                    }
-                    if claimed_awarded != expected_awarded {
-                        errors.push(format!(
-                            "/dimensions/{dim_id}/checks/{cid}/points_awarded: claimed {claimed_awarded}, authoritative rubric requires {expected_awarded} for status `{st}`"
-                        ));
-                    }
-                    if st != "not_applicable" {
-                        max_app += auth_pts;
-                        if st == "pass" {
-                            earned += auth_pts;
-                        }
-                    }
-                }
-            }
-            // Reject unexpected check IDs not defined in the authoritative rubric dimension.
-            if let Some(rchecks) = rdim["checks"].as_array() {
-                let valid_ids: std::collections::BTreeSet<&str> =
-                    rchecks.iter().filter_map(|c| c["id"].as_str()).collect();
-                for cid in report_checks.keys() {
-                    if !valid_ids.contains(cid) {
-                        errors.push(format!(
-                            "/dimensions/{dim_id}/checks: unexpected non-rubric check id `{cid}`"
-                        ));
-                    }
-                }
-            }
-            let recomputed = (10 * earned + (max_app / 2))
-                .checked_div(max_app)
-                .unwrap_or(10);
-            if claimed_score != recomputed {
-                errors.push(format!(
-                    "/dimensions/{dim_id}/score: claimed {claimed_score} does not match authoritative rubric recomputation {recomputed} ({earned}/{max_app})"
-                ));
-            }
-            dim_scores.insert(dim_id.to_string(), recomputed);
-            dim_applicability.push((recomputed, max_app > 0));
-        }
-    }
-
-    let recomputed_total = probes::compute_total_score_over_applicable(&dim_applicability);
-    let claimed_total = instance["computed_verdict"]["total_score"]
-        .as_u64()
-        .unwrap_or(0);
-    if claimed_total != recomputed_total {
-        errors.push(format!(
-            "/computed_verdict/total_score: claimed {claimed_total} does not match recomputed {recomputed_total}"
-        ));
-    }
-
-    let inv = &instance["platinum_invariants"];
-    let inv_pass = |k: &str| inv[k]["status"].as_str() == Some("pass");
-    let has_gui = instance["app_surfaces"]["gui"].as_bool().unwrap_or(false);
-    let hi_4_ok = inv_pass("pure_axp_gui_ux_audit")
-        || (!has_gui && inv["pure_axp_gui_ux_audit"]["status"].as_str() == Some("not_applicable"));
-    let blocking_tickets = instance["tickets"].as_array().is_some_and(|ts| {
-        ts.iter()
-            .any(|t| t["severity"].as_str() == Some("blocking"))
-    });
-    let all_invariants_pass = inv_pass("axp_conformance_pass")
-        && inv_pass("ci_conformance_wired")
-        && inv_pass("zero_external_harness")
-        && hi_4_ok
-        && inv_pass("no_inline_base64_media")
-        && inv_pass("no_noop_stubs")
-        && inv_pass("unified_state_coherence")
-        && inv_pass("blind_agent_self_audit_pass")
-        && !blocking_tickets;
-
-    let conformance_passed = instance["conformance"]["passed"].as_bool().unwrap_or(false);
-    // Cross-field consistency: media_artifact_audit.digest_verified=false contradicts HI-5 pass.
-    if inv_pass("no_inline_base64_media")
-        && instance["media_artifact_audit"]["digest_verified"].as_bool() == Some(false)
-    {
-        errors.push(
-            "/media_artifact_audit/digest_verified: false contradicts /platinum_invariants/no_inline_base64_media/status (pass)"
-                .to_string(),
-        );
-    }
-    // Cross-field consistency: conformance.passed MUST agree with HI-1 axp_conformance_pass.
-    if conformance_passed != inv_pass("axp_conformance_pass") {
-        errors.push(format!(
-            "/conformance/passed: {} contradicts /platinum_invariants/axp_conformance_pass/status ({:?})",
-            conformance_passed,
-            inv["axp_conformance_pass"]["status"].as_str()
-        ));
-    }
-    let (raw_recomputed_tier, raw_recomputed_plat) = probes::resolve_tier_from_rubric(
-        &rubric,
-        conformance_passed,
-        recomputed_total,
-        &dim_scores,
-        all_invariants_pass,
-    );
-    // Section F: Legacy report downgrade safety — missing `tool_coverage` NEVER defaults to `with_application_tools`.
-    let conf_tool_cov = instance["conformance"]["tool_coverage"]
-        .as_str()
-        .unwrap_or("unknown_legacy");
-    let conf_elig = evidence::evaluate_conformance_eligibility(
-        conformance_passed,
-        conf_tool_cov,
-        conf_tool_cov == "cli_attestation_only",
-        policy.is_some(),
-    );
-    if let Some(claimed_max) = instance["computed_verdict"]["max_permitted_tier"].as_str()
-        && claimed_max != conf_elig.max_permitted_tier
-    {
-        errors.push(format!(
-            "/computed_verdict/max_permitted_tier: claimed `{claimed_max}` does not match recomputed `{}`",
-            conf_elig.max_permitted_tier
-        ));
-    }
-    let recomputed_tier =
-        evidence::apply_tier_cap(raw_recomputed_tier, conf_elig.max_permitted_tier);
-    let recomputed_plat = raw_recomputed_plat
-        && conf_elig.max_permitted_tier == "platinum"
-        && recomputed_tier == "platinum";
-    let claimed_tier = instance["computed_verdict"]["tier"].as_str().unwrap_or("");
-    let claimed_plat = instance["computed_verdict"]["platinum_eligible"]
-        .as_bool()
-        .unwrap_or(false);
-    if claimed_tier != recomputed_tier {
-        errors.push(format!(
-            "/computed_verdict/tier: claimed `{claimed_tier}` does not match recomputed `{recomputed_tier}` (max_permitted_tier=`{}`)",
-            conf_elig.max_permitted_tier
-        ));
-    }
-    if claimed_plat != recomputed_plat {
-        errors.push(format!(
-            "/computed_verdict/platinum_eligible: claimed `{claimed_plat}` does not match recomputed `{recomputed_plat}`"
-        ));
-    }
-    // Section F & Amendment 3: Missing or unit/mock `evidence_class` or `assessment_context`
-    // can NEVER upgrade verification status or earn Platinum certification.
-    let effective_ev_class = instance["verification"]["evidence_class"]
-        .as_str()
-        .unwrap_or("unit_test");
-    let effective_ctx = instance["verification"]["assessment_context"]
-        .as_str()
-        .unwrap_or("local_development");
-    if matches!(effective_ev_class, "unit_test" | "integration_mock") {
-        if instance["verification"]["status"].as_str() == Some("verified") {
-            errors.push(format!(
-                "/verification/evidence_class: '{effective_ev_class}' (or missing) cannot carry verification.status=verified"
-            ));
-        }
-        if claimed_plat {
-            errors.push(format!(
-                "/verification/evidence_class: '{effective_ev_class}' (or missing) cannot earn platinum_eligible=true"
-            ));
-        }
-    }
-    if effective_ctx == "local_development"
-        && instance["verification"]["status"].as_str() == Some("verified")
-    {
-        errors.push(
-            "/verification/assessment_context: 'local_development' (or missing) cannot carry verification.status=verified"
-                .to_string(),
-        );
-    }
-    // Section G: Full scoring_trace recomputation against authoritative rubric, dimensions, and verification metadata.
-    if let Some(trace) = instance.get("scoring_trace").and_then(Value::as_array) {
-        let mut seen_trace_ids = std::collections::BTreeSet::new();
-        let expected_assurance = if effective_ctx == "independently_verified"
-            || instance["verification"]["status"].as_str() == Some("verified")
-        {
-            "E2"
-        } else {
-            "E1"
-        };
-        let mut expected_rubric_ids = std::collections::BTreeSet::new();
-        if let Some(rdims) = rubric["dimensions"].as_array() {
-            for rdim in rdims {
-                if let Some(rchecks) = rdim["checks"].as_array() {
-                    for rchk in rchecks {
-                        if let Some(cid) = rchk["id"].as_str() {
-                            expected_rubric_ids.insert(cid.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        for entry in trace {
-            let rid = entry["requirement_id"].as_str().unwrap_or("");
-            let dim_id = entry["dimension"].as_str().unwrap_or("");
-            if !seen_trace_ids.insert(rid.to_string()) {
-                errors.push(format!(
-                    "/scoring_trace/{rid}: duplicate requirement_id in scoring_trace"
-                ));
-                continue;
-            }
-            let refs = entry["evidence_refs"].as_array();
-            let valid_refs = refs.is_some_and(|arr| {
-                !arr.is_empty()
-                    && arr.iter().all(|v| {
-                        v.as_str().is_some_and(|s| {
-                            s.starts_with("probe:")
-                                || s.starts_with("scenario:")
-                                || s.starts_with("external:")
-                                || s.starts_with("recovery:")
-                        })
-                    })
-            });
-            if !valid_refs {
-                errors.push(format!(
-                    "/scoring_trace/{rid}: missing or invalid evidence_refs"
-                ));
-            }
-            if let Some(tc) = entry["evidence_class"].as_str()
-                && tc != effective_ev_class
-            {
-                errors.push(format!(
-                    "/scoring_trace/{rid}: evidence_class `{tc}` contradicts report verification.evidence_class `{effective_ev_class}`"
-                ));
-            }
-            if let Some(al) = entry["assurance_level"].as_str()
-                && al != expected_assurance
-                && !(expected_assurance == "E2" && al == "E3")
-            {
-                errors.push(format!(
-                    "/scoring_trace/{rid}: assurance_level `{al}` contradicts report assessment_context `{effective_ctx}` (expected `{expected_assurance}`)"
-                ));
-            }
-            if let Some(d_checks) = instance["dimensions"][dim_id]["checks"].as_array()
-                && let Some(chk) = d_checks.iter().find(|c| c["id"].as_str() == Some(rid))
-            {
-                let st = chk["status"].as_str().unwrap_or("fail");
-                if entry["recomputed_verdict"].as_str() != Some(st) {
-                    errors.push(format!(
-                        "/scoring_trace/{rid}: recomputed_verdict {:?} != dimension check status `{st}`",
-                        entry["recomputed_verdict"].as_str()
-                    ));
-                }
-                let expected_app = if st == "not_applicable" {
-                    "not_applicable"
-                } else {
-                    "applicable"
-                };
-                if entry["applicability"].as_str() != Some(expected_app) {
-                    errors.push(format!(
-                        "/scoring_trace/{rid}: applicability {:?} contradicts check status `{st}` (expected `{expected_app}`)",
-                        entry["applicability"].as_str()
-                    ));
-                }
-                if chk["points_awarded"].as_u64() != entry["points_earned"].as_u64() {
-                    errors.push(format!(
-                        "/scoring_trace/{rid}: points_earned {:?} != dimension points_awarded {:?}",
-                        entry["points_earned"].as_u64(),
-                        chk["points_awarded"].as_u64()
-                    ));
-                }
-                if chk["points_possible"].as_u64() != entry["points_available"].as_u64() {
-                    errors.push(format!(
-                        "/scoring_trace/{rid}: points_available {:?} != dimension points_possible {:?}",
-                        entry["points_available"].as_u64(),
-                        chk["points_possible"].as_u64()
-                    ));
-                }
-                if entry["blocking"].as_bool() != Some(st == "fail") {
-                    errors.push(format!(
-                        "/scoring_trace/{rid}: blocking {:?} contradicts status `{st}`",
-                        entry["blocking"].as_bool()
-                    ));
-                }
-                let has_withheld = entry["withheld_reason"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty());
-                if st == "pass" && has_withheld {
-                    errors.push(format!(
-                        "/scoring_trace/{rid}: contradictory withheld_reason on passing check"
-                    ));
-                }
-                if entry["expected_predicate"]
-                    .as_str()
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    errors.push(format!(
-                        "/scoring_trace/{rid}: empty expected_predicate in scoring_trace"
-                    ));
-                }
-            } else {
-                errors.push(format!(
-                    "/scoring_trace/{rid}: unknown requirement_id or dimension `{dim_id}`"
-                ));
-            }
-        }
-        for req_id in &expected_rubric_ids {
-            if !seen_trace_ids.contains(req_id) {
-                errors.push(format!(
-                    "/scoring_trace: missing authoritative rubric requirement `{req_id}`"
-                ));
-            }
-        }
-    }
-
-    if let Err(err) = trust::verify_report_trust(instance, policy, now_unix) {
-        errors.push(format!("/verification: {err}"));
-    }
-
-    if claimed_plat {
-        let f = &instance["blind_agent_friction"];
-        let sr = f["scenarios_run"].as_u64().unwrap_or(0);
-        let sp = f["scenarios_passed"].as_u64().unwrap_or(0);
-        let tj = f["total_jobs"].as_u64().unwrap_or(0);
-        let fj = f["failed_jobs"].as_u64().unwrap_or(0);
-        let rc = f["retry_count"].as_u64().unwrap_or(0);
-        if sp != sr {
-            errors.push(format!(
-                "/blind_agent_friction: scenarios_passed ({sp}) must equal scenarios_run ({sr}) for Platinum"
-            ));
-        }
-        if tj == 0 {
-            errors.push("/blind_agent_friction: total_jobs must be > 0 for Platinum".to_string());
-        } else {
-            if (fj as f64 / tj as f64) > 0.02 {
-                errors.push(format!(
-                    "/blind_agent_friction: failed_jobs/total_jobs ({fj}/{tj}) exceeds 0.02 Platinum budget"
-                ));
-            }
-            if (rc as f64 / tj as f64) > 0.10 {
-                errors.push(format!(
-                    "/blind_agent_friction: retry_count/total_jobs ({rc}/{tj}) exceeds 0.10 Platinum budget"
-                ));
-            }
-        }
-    }
-
-    errors
 }
 
 #[cfg(feature = "coverage")]

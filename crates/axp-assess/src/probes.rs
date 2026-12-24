@@ -86,6 +86,18 @@ impl SessionResourceSpec {
     }
 }
 
+/// Optional Ed25519 report-signing configuration for promoting an `E2` (`independently_verified`)
+/// live assessment report to `verification.status = "verified"` with cryptographic provenance.
+#[derive(Debug, Clone)]
+pub struct ReportSigningConfig {
+    pub signing_key_hex: String,
+    pub key_id: String,
+    pub issuer: String,
+    pub workflow: String,
+    pub run_id: String,
+    pub valid_until: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TestOptions {
     pub endpoint: String,
@@ -117,6 +129,7 @@ pub struct TestOptions {
     pub fixture_plan_path: Option<PathBuf>,
     pub recovery_evidence_path: Option<PathBuf>,
     pub external_evidence_path: Option<PathBuf>,
+    pub report_signing: Option<ReportSigningConfig>,
 }
 
 /// Optional 2-session Blind Agent + Independent Checker evidence file (`--self-audit`).
@@ -184,7 +197,7 @@ enum EndpointTransport {
     },
 }
 
-pub(crate) struct AxpClient {
+pub struct AxpClient {
     transport: EndpointTransport,
     bootstrap_token: Option<String>,
     next_id: u64,
@@ -3323,6 +3336,35 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         report["valid_until"] = json!(vu);
     }
 
+    if let Some(sig_cfg) = opts.report_signing.as_ref() {
+        let Some(pol) = loaded_policy.as_ref() else {
+            return Err(
+                "report signing requires --trust-policy to verify the signer authority".to_string(),
+            );
+        };
+        if assessment_context != crate::evidence::AssessmentContext::IndependentlyVerified {
+            return Err(
+                "cannot promote verification.status to 'verified': assessment_context is local_development (E1); provide --trust-policy, required manifest bindings, and cryptographically verified evidence"
+                    .to_string(),
+            );
+        }
+        crate::trust::sign_report(
+            &mut report,
+            &sig_cfg.signing_key_hex,
+            &sig_cfg.key_id,
+            &sig_cfg.issuer,
+            &sig_cfg.workflow,
+            &sig_cfg.run_id,
+            sig_cfg.valid_until.as_deref(),
+        )?;
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        crate::trust::verify_report_trust(&report, Some(pol), now_unix)
+            .map_err(|e| format!("signed report failed verifier trust policy: {e}"))?;
+    }
+
     Ok(report)
 }
 
@@ -3488,7 +3530,7 @@ pub fn build_profile_from_audit_report(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProbeOutcome {
+pub enum ProbeOutcome {
     Pass,
     Fail,
     Unverified,
@@ -5051,6 +5093,7 @@ pub(crate) mod tests {
             fixture_plan_path: None,
             recovery_evidence_path: None,
             external_evidence_path: None,
+            report_signing: None,
         }
     }
 

@@ -833,6 +833,7 @@ fn base_probe_opts(endpoint: &str) -> TestOptions {
         fixture_plan_path: None,
         recovery_evidence_path: None,
         external_evidence_path: None,
+        report_signing: None,
     }
 }
 
