@@ -80,6 +80,62 @@ pub struct ScenarioStep {
     pub target_id: Option<String>,
     #[serde(default)]
     pub challenge_seed: Option<String>,
+    /// Optional map of variable name -> JSON Pointer extracted from a terminal exited job response
+    /// (e.g. `{"ref": "/elements/0/opaque_ref"}` or `{"undo": "/result/undo_token"}`) for `{{var}}`
+    /// interpolation in subsequent steps' `params`.
+    #[serde(default)]
+    pub capture_outputs: BTreeMap<String, String>,
+}
+
+/// Recursively interpolate `{{var}}` placeholders in a JSON `Value` using previously captured
+/// step outputs. An exact `"{{var}}"` string preserves the captured JSON value's native type;
+/// embedded `"prefix-{{var}}-suffix"` substrings substitute the scalar string representation.
+pub fn interpolate_captured_value(
+    value: &Value,
+    captured: &BTreeMap<String, Value>,
+) -> Value {
+    if captured.is_empty() {
+        return value.clone();
+    }
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Some(var_name) = trimmed
+                .strip_prefix("{{")
+                .and_then(|rest| rest.strip_suffix("}}"))
+                && !var_name.contains("{{")
+                && !var_name.contains("}}")
+                && let Some(val) = captured.get(var_name.trim())
+            {
+                return val.clone();
+            }
+            let mut out = s.clone();
+            for (k, v) in captured {
+                let needle = format!("{{{{{k}}}}}");
+                if out.contains(&needle) {
+                    let repl = match v {
+                        Value::String(vs) => vs.clone(),
+                        other => other.to_string(),
+                    };
+                    out = out.replace(&needle, &repl);
+                }
+            }
+            Value::String(out)
+        }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|item| interpolate_captured_value(item, captured))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut next = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                next.insert(k.clone(), interpolate_captured_value(v, captured));
+            }
+            Value::Object(next)
+        }
+        other => other.clone(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -741,6 +797,7 @@ pub fn build_counterfactual_suite(plan: &CounterfactualChallengePlan) -> Scenari
         expect_denied: false,
         target_id: None,
         challenge_seed: Some(plan.seed.clone()),
+        capture_outputs: BTreeMap::new(),
     };
 
     let mut steps = vec![
@@ -824,6 +881,7 @@ pub fn build_readonly_counterfactual_suite(
                 expect_denied: false,
                 target_id: None,
                 challenge_seed: Some(plan.seed.clone()),
+                capture_outputs: BTreeMap::new(),
             }
         })
         .collect();
@@ -1127,17 +1185,20 @@ pub fn run_scenario_suite_with_context(
         }
     }
 
+    let mut captured_vars: BTreeMap<String, Value> = BTreeMap::new();
+
     for step in &suite.steps {
         let op_name = step
             .operation
             .clone()
             .unwrap_or_else(|| step.capability.clone());
-        let params_bytes = serde_json::to_vec(&step.params).unwrap_or_default();
+        let resolved_params = interpolate_captured_value(&step.params, &captured_vars);
+        let params_bytes = serde_json::to_vec(&resolved_params).unwrap_or_default();
         let params_sha256 = format!("sha256:{}", hex_encode(&Sha256::digest(&params_bytes)));
         let canon_sha256 = step
             .canonical_params_sha256
             .clone()
-            .unwrap_or_else(|| canonical_params_sha256(&step.params));
+            .unwrap_or_else(|| canonical_params_sha256(&resolved_params));
 
         let mut all_uris: Vec<&str> = step.observe_state_uris.iter().map(String::as_str).collect();
         for u in &step.unaffected_state_uris {
@@ -1204,7 +1265,7 @@ pub fn run_scenario_suite_with_context(
             exec_sid,
             exec_tok,
             &step.capability,
-            step.params.clone(),
+            resolved_params,
             step.dry_run,
         );
 
@@ -1213,6 +1274,15 @@ pub fn run_scenario_suite_with_context(
 
         let (job_id, terminal_status, error_code, status_ok, mut detail) = match outcome {
             TerminalJobOutcome::Exited(res) => {
+                for (var_name, ptr) in &step.capture_outputs {
+                    let extracted = res
+                        .pointer(ptr)
+                        .or_else(|| res.get("result").and_then(|r| r.pointer(ptr)))
+                        .or_else(|| res.get("output").and_then(|o| o.pointer(ptr)));
+                    if let Some(val) = extracted {
+                        captured_vars.insert(var_name.clone(), val.clone());
+                    }
+                }
                 let jid = res
                     .get("job_id")
                     .or_else(|| res.get("result").and_then(|r| r.get("job_id")))
@@ -2397,6 +2467,30 @@ mod tests {
         let a = json!({ "b": 2, "a": { "y": 1, "x": 2 } });
         let b = json!({ "a": { "x": 2, "y": 1 }, "b": 2 });
         assert_eq!(canonical_params_sha256(&a), canonical_params_sha256(&b));
+    }
+
+    #[test]
+    fn interpolate_captured_value_preserves_types_and_substitutes_embedded_vars() {
+        let mut caps = BTreeMap::new();
+        caps.insert("opaque_ref".to_string(), json!("ref_abc123"));
+        caps.insert("count".to_string(), json!(42));
+        caps.insert("nested".to_string(), json!({"a": 1}));
+
+        let params = json!({
+            "ref": "{{opaque_ref}}",
+            "num": "{{count}}",
+            "obj": "{{nested}}",
+            "label": "token={{opaque_ref}}:{{count}}",
+            "items": ["{{opaque_ref}}", "unchanged"],
+            "missing": "{{not_captured}}"
+        });
+        let resolved = interpolate_captured_value(&params, &caps);
+        assert_eq!(resolved["ref"], json!("ref_abc123"));
+        assert_eq!(resolved["num"], json!(42));
+        assert_eq!(resolved["obj"], json!({"a": 1}));
+        assert_eq!(resolved["label"], json!("token=ref_abc123:42"));
+        assert_eq!(resolved["items"], json!(["ref_abc123", "unchanged"]));
+        assert_eq!(resolved["missing"], json!("{{not_captured}}"));
     }
 
     fn pred(op: &str, pointer: Option<&str>, expected: Value) -> StatePredicate {

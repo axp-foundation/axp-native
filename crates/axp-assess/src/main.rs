@@ -254,6 +254,9 @@ enum Commands {
         /// Optional candidate executable SHA-256 digest (`sha256:...`) to bind into `ScenarioEvidence`.
         #[arg(long)]
         executable_sha256: Option<String>,
+        /// Optional explicit assessment run ID to bind into emitted `ScenarioEvidence`.
+        #[arg(long)]
+        run_id: Option<String>,
         /// Optional fixture digest (`sha256:...`) to bind into `ScenarioEvidence`.
         #[arg(long)]
         fixture_digest: Option<String>,
@@ -724,6 +727,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             timeout,
             commit_sha,
             executable_sha256,
+            run_id,
             fixture_digest,
             sign_key_file,
             sign_key_env,
@@ -739,7 +743,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let ctx = scenarios::ScenarioRunContext {
                 candidate_commit_sha: commit_sha,
                 executable_sha256,
-                assessment_run_id: None,
+                assessment_run_id: run_id,
                 fixture_digest,
                 ..Default::default()
             };

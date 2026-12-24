@@ -777,6 +777,7 @@ fn mutate_title_suite(id: &str, expected_title: &str) -> ScenarioSuite {
             expect_denied: false,
             target_id: None,
             challenge_seed: None,
+            capture_outputs: BTreeMap::new(),
         }],
     }
 }
@@ -1221,6 +1222,7 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
                     expect_denied: false,
                     target_id: None,
                     challenge_seed: Some("seed-m05".to_string()),
+                    capture_outputs: BTreeMap::new(),
                 },
                 ScenarioStep {
                     id: "cf-b".to_string(),
@@ -1249,6 +1251,7 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
                     expect_denied: false,
                     target_id: None,
                     challenge_seed: Some("seed-m05".to_string()),
+                    capture_outputs: BTreeMap::new(),
                 },
             ],
         };
@@ -1631,6 +1634,7 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
                 expect_denied: false,
                 target_id: None,
                 challenge_seed: None,
+                capture_outputs: BTreeMap::new(),
             }],
         };
         let ev = run_live_suite(
@@ -1950,6 +1954,7 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
                     expect_denied: false,
                     target_id: None,
                     challenge_seed: None,
+                    capture_outputs: BTreeMap::new(),
                 },
                 ScenarioStep {
                     id: "q-beta".to_string(),
@@ -1978,6 +1983,7 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
                     expect_denied: false,
                     target_id: None,
                     challenge_seed: None,
+                    capture_outputs: BTreeMap::new(),
                 },
             ],
         };
