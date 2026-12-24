@@ -1443,25 +1443,66 @@ pub fn run_authorized_behavioural_probes(
                         == Some("failed")
                 });
 
-            results.opaque_handle = if first_use_ok && replaced_ok && stale_rejected {
-                ProbeOutcome::Pass
-            } else {
-                ProbeOutcome::Fail
-            };
+            let mut bogus_params = serde_json::Map::new();
+            bogus_params.insert(
+                oh.handle_param_name.clone(),
+                Value::String("opaque:unprefixed_bogus_probe_0000".to_string()),
+            );
+            let bogus_rejected = client
+                .rpc_call(
+                    "job.start",
+                    json!({
+                        "session_id": session_id,
+                        "cap_token": cap_token,
+                        "kind": "capability",
+                        "name": oh.act_capability,
+                        "params": Value::Object(bogus_params),
+                        "wait_ms": oh.deadline_ms
+                    }),
+                    Some(cap_token),
+                    Some(session_id),
+                    "2.0",
+                )
+                .ok()
+                .is_some_and(|(s, b)| {
+                    if s != 200 {
+                        return false;
+                    }
+                    if b.get("error").is_some() {
+                        return true;
+                    }
+                    b.get("result")
+                        .and_then(|r| r.get("status"))
+                        .and_then(|st| {
+                            st.as_str()
+                                .or_else(|| st.get("status").and_then(Value::as_str))
+                        })
+                        == Some("failed")
+                });
+
+            results.opaque_handle =
+                if first_use_ok && replaced_ok && stale_rejected && bogus_rejected {
+                    ProbeOutcome::Pass
+                } else {
+                    ProbeOutcome::Fail
+                };
             results.opaque_handle_detail = format!(
-                "handle={h}, first_use_ok={first_use_ok}, view_replaced={replaced_ok}, stale_rejected={stale_rejected}"
+                "handle={h}, first_use_ok={first_use_ok}, view_replaced={replaced_ok}, stale_rejected={stale_rejected}, bogus_rejected={bogus_rejected}"
             );
         } else {
             results.opaque_handle = ProbeOutcome::Fail;
             results.opaque_handle_detail = format!("no element handle found in {}", oh.inspect_uri);
         }
         let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
+        let oh_baseline = snap
+            .get(&oh.inspect_uri)
+            .map(|(_, v)| (oh.inspect_uri.as_str(), v));
         run_cleanup(
             client,
             session_id,
             cap_token,
             oh.cleanup.as_ref(),
-            None,
+            oh_baseline,
             obs,
             &mut results.request_trace,
             &mut results.cleanup_diagnostics,

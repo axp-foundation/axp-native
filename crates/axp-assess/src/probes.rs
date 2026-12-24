@@ -3357,6 +3357,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     .to_string(),
             );
         }
+        if let Some(repo) = opts.repo_path.as_deref()
+            && let Ok(out) = std::process::Command::new("git")
+                .args(["status", "--porcelain"])
+                .current_dir(repo)
+                .output()
+            && out.status.success()
+            && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+        {
+            return Err(
+                "cannot finalize/sign verified E2 report on a dirty working tree; commit or stash changes first (local E1 dry runs remain unrestricted)"
+                    .to_string(),
+            );
+        }
         crate::trust::sign_report(
             &mut report,
             &sig_cfg.signing_key_hex,

@@ -87,6 +87,57 @@ pub struct ScenarioStep {
     pub capture_outputs: BTreeMap<String, String>,
 }
 
+/// Returns `true` if a JSON Pointer targets a bookkeeping counter, sequence, revision, or timestamp
+/// leaf that must not by itself prove a semantic state mutation under `changed_from_before`.
+pub fn is_bookkeeping_pointer(pointer: &str) -> bool {
+    let leaf = pointer
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        leaf.as_str(),
+        "revision"
+            | "mutation_seq"
+            | "clear_count"
+            | "updated_at"
+            | "timestamp"
+            | "timestamp_utc"
+            | "timestamp_ms"
+    ) || leaf.ends_with("_seq")
+        || leaf.ends_with("_rev")
+}
+
+/// Recursively strip bookkeeping metadata keys (`*_seq`, `*_rev`, `revision`, `updated_at`,
+/// `timestamp*`) from composite JSON objects/arrays so `changed_from_before` compares semantic
+/// state rather than counter bumps.
+pub fn strip_bookkeeping_metadata(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                let is_meta = matches!(
+                    lower.as_str(),
+                    "revision"
+                        | "mutation_seq"
+                        | "updated_at"
+                        | "timestamp"
+                        | "timestamp_utc"
+                        | "timestamp_ms"
+                ) || lower.ends_with("_seq")
+                    || lower.ends_with("_rev");
+                if !is_meta {
+                    out.insert(k.clone(), strip_bookkeeping_metadata(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(strip_bookkeeping_metadata).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Recursively interpolate `{{var}}` placeholders in a JSON `Value` using previously captured
 /// step outputs. An exact `"{{var}}"` string preserves the captured JSON value's native type;
 /// embedded `"prefix-{{var}}-suffix"` substrings substitute the scalar string representation.
@@ -1771,6 +1822,14 @@ fn evaluate_predicate(
             }
         }
         "changed_from_before" | "changed" => {
+            if let Some(ptr) = pred.pointer.as_deref()
+                && is_bookkeeping_pointer(ptr)
+            {
+                return Err(format!(
+                    "{}{:?} targets a bookkeeping counter/sequence field and cannot prove a semantic state mutation",
+                    pred.uri, pred.pointer
+                ));
+            }
             if before_entry.is_none() || before_target.is_none() {
                 return Err(format!(
                     "uri '{}{:?}' missing from observer before-snapshot for {} mutation check",
@@ -1783,10 +1842,14 @@ fn evaluate_predicate(
                     pred.uri, pred.pointer, pred.op
                 ));
             };
-            if Some(a_val) != before_target {
+            let b_val = before_target.unwrap();
+            if strip_bookkeeping_metadata(a_val) != strip_bookkeeping_metadata(b_val) {
                 Ok(PredicateOutcome::Changed)
             } else {
-                Err(format!("{}{:?} did not change", pred.uri, pred.pointer))
+                Err(format!(
+                    "{}{:?} did not change semantically (bookkeeping-only metadata changes are ignored)",
+                    pred.uri, pred.pointer
+                ))
             }
         }
         "unchanged_from_before" | "unchanged" => {
@@ -2467,6 +2530,25 @@ mod tests {
         let a = json!({ "b": 2, "a": { "y": 1, "x": 2 } });
         let b = json!({ "a": { "x": 2, "y": 1 }, "b": 2 });
         assert_eq!(canonical_params_sha256(&a), canonical_params_sha256(&b));
+    }
+
+    #[test]
+    fn changed_from_before_ignores_bookkeeping_seq_and_rejects_counter_pointers() {
+        assert!(is_bookkeeping_pointer("/clear_count"));
+        assert!(is_bookkeeping_pointer("/tabs/0/mutation_seq"));
+        assert!(!is_bookkeeping_pointer("/tabs/0/url"));
+
+        let before = json!({ "tabs": [{ "url": "about:blank", "mutation_seq": 1 }] });
+        let after_seq_only = json!({ "tabs": [{ "url": "about:blank", "mutation_seq": 2 }] });
+        let after_real = json!({ "tabs": [{ "url": "https://example.test", "mutation_seq": 2 }] });
+        assert_eq!(
+            strip_bookkeeping_metadata(&before),
+            strip_bookkeeping_metadata(&after_seq_only)
+        );
+        assert_ne!(
+            strip_bookkeeping_metadata(&before),
+            strip_bookkeeping_metadata(&after_real)
+        );
     }
 
     #[test]
