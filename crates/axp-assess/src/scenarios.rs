@@ -1187,7 +1187,7 @@ pub fn run_scenario_suite_with_context(
                         .copied()
                         .unwrap_or(false),
                     dry_run: step.dry_run,
-                    expect_denied: step.expect_denied,
+                    expect_denied: step.expect_denied || step.expect_status != "exited",
                     target_id: step.target_id.clone(),
                     challenge_seed: step.challenge_seed.clone(),
                     predicate_observations: Vec::new(),
@@ -1305,10 +1305,12 @@ pub fn run_scenario_suite_with_context(
             .copied()
             .unwrap_or(false);
         let is_invariance_step = step.dry_run || contract_is_ro;
+        let effective_expect_denied = step.expect_denied || step.expect_status != "exited";
 
-        // If `expect_denied` is set, verify the job was rejected AND zero observed/unaffected URIs mutated.
+        // If `expect_denied` (or non-"exited" `expect_status`) is set, verify the job was rejected
+        // AND zero observed/unaffected URIs mutated so `recompute_step_verdict` agrees with `run-scenarios`.
         let mut denied_zero_mutation = true;
-        if step.expect_denied {
+        if effective_expect_denied {
             for u in &all_uris {
                 let b_val = before.get(*u).map(|(_, v)| v);
                 let a_val = after.get(*u).map(|(_, v)| v);
@@ -1360,7 +1362,7 @@ pub fn run_scenario_suite_with_context(
                     pred,
                     &before,
                     &after,
-                    !is_invariance_step && !step.expect_denied,
+                    !is_invariance_step && !effective_expect_denied,
                 ) {
                     Ok(PredicateOutcome::Changed) => {
                         let sem = is_semantic_op;
@@ -1412,7 +1414,7 @@ pub fn run_scenario_suite_with_context(
         // Meaningful independent postconditions are mandatory for verified execution:
         // empty predicates + empty/missing controls NEVER establish domain success.
         // For non-invariance mutations, unaffected_checked > 0 alone NEVER passes a mutation.
-        let has_meaningful_evidence = if step.expect_denied {
+        let has_meaningful_evidence = if effective_expect_denied {
             true
         } else if step.expect_status == "exited" {
             if is_invariance_step {
@@ -1433,7 +1435,7 @@ pub fn run_scenario_suite_with_context(
         }
 
         let denied_ok =
-            !step.expect_denied || (terminal_status != "exited" && denied_zero_mutation);
+            !effective_expect_denied || (terminal_status != "exited" && denied_zero_mutation);
 
         let candidate_obs = StepObservation {
             step_id: step.id.clone(),
@@ -1458,7 +1460,7 @@ pub fn run_scenario_suite_with_context(
             target_uri: step.target_uri.clone(),
             contract_read_only: contract_is_ro,
             dry_run: step.dry_run,
-            expect_denied: step.expect_denied,
+            expect_denied: effective_expect_denied,
             target_id: step.target_id.clone(),
             challenge_seed: step.challenge_seed.clone(),
             predicate_observations,
@@ -1479,12 +1481,12 @@ pub fn run_scenario_suite_with_context(
             && unaffected_preserved
             && job_not_reused
             && has_meaningful_evidence;
-        let independent_mutation_verified = !step.expect_denied
+        let independent_mutation_verified = !effective_expect_denied
             && postcondition_verified
             && predicates_evaluated > 0
             && !is_invariance_step
             && any_semantic_changed;
-        let mutation_outcome = if step.expect_denied {
+        let mutation_outcome = if effective_expect_denied {
             if denied_ok && unaffected_preserved && job_not_reused && predicates_ok {
                 "denied"
             } else {
