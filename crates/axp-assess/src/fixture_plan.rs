@@ -781,8 +781,6 @@ fn normalize_baseline_for_cleanup(value: &Value) -> Value {
                     "revision"
                         | "view_epoch"
                         | "frame_id"
-                        | "artifact_id"
-                        | "unmasked_artifact_id"
                         | "mutation_seq"
                         | "updated_at"
                         | "timestamp"

@@ -99,13 +99,14 @@ pub fn is_bookkeeping_pointer(pointer: &str) -> bool {
         leaf.as_str(),
         "revision"
             | "mutation_seq"
-            | "clear_count"
+            | "count"
             | "updated_at"
             | "timestamp"
             | "timestamp_utc"
             | "timestamp_ms"
     ) || leaf.ends_with("_seq")
         || leaf.ends_with("_rev")
+        || leaf.ends_with("_count")
 }
 
 /// Recursively strip bookkeeping metadata keys (`*_seq`, `*_rev`, `revision`, `updated_at`,
@@ -2535,6 +2536,7 @@ mod tests {
     #[test]
     fn changed_from_before_ignores_bookkeeping_seq_and_rejects_counter_pointers() {
         assert!(is_bookkeeping_pointer("/clear_count"));
+        assert!(is_bookkeeping_pointer("/pushed_segment_count"));
         assert!(is_bookkeeping_pointer("/tabs/0/mutation_seq"));
         assert!(!is_bookkeeping_pointer("/tabs/0/url"));
 
