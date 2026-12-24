@@ -733,11 +733,16 @@ fn run_cleanup(
             read_state_snapshots(client, &[uri], cap_token, session_id)
         };
         if let Some((_, observed_val)) = obs_snap.get(uri) {
-            if observed_val == expected_val {
+            let norm_obs = normalize_baseline_for_cleanup(observed_val);
+            let norm_exp = normalize_baseline_for_cleanup(expected_val);
+            if norm_obs == norm_exp {
                 diag.verified_restored = true;
             } else {
+                let diff_hint = first_json_diff_path(&norm_exp, &norm_obs)
+                    .map(|p| format!(" (first diff at `{p}`)"))
+                    .unwrap_or_default();
                 let msg = format!(
-                    "cleanup '{}' did not restore baseline at '{uri}'",
+                    "cleanup '{}' did not restore baseline at '{uri}'{diff_hint}",
                     c.capability
                 );
                 diag.error = Some(match diag.error.take() {
@@ -759,6 +764,94 @@ fn run_cleanup(
 
     diagnostics.push(diag.clone());
     diag
+}
+
+/// Normalize a state snapshot for post-cleanup baseline comparison by stripping monotonic
+/// bookkeeping fields (`revision`, `view_epoch`, `frame_id`, `updated_at`, `timestamp*`,
+/// `*_seq`, `*_rev`, `*_epoch`) and epoch prefixes (`v<digits>:`) on opaque handles, while
+/// preserving all semantic domain fields strictly.
+fn normalize_baseline_for_cleanup(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                let is_monotonic_meta = matches!(
+                    lower.as_str(),
+                    "revision"
+                        | "view_epoch"
+                        | "frame_id"
+                        | "artifact_id"
+                        | "unmasked_artifact_id"
+                        | "mutation_seq"
+                        | "updated_at"
+                        | "timestamp"
+                        | "timestamp_utc"
+                        | "timestamp_ms"
+                ) || lower.ends_with("_seq")
+                    || lower.ends_with("_rev")
+                    || lower.ends_with("_epoch");
+                if !is_monotonic_meta {
+                    out.insert(k.clone(), normalize_baseline_for_cleanup(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(normalize_baseline_for_cleanup).collect())
+        }
+        Value::String(s) => Value::String(strip_view_epoch_prefix(s).to_owned()),
+        other => other.clone(),
+    }
+}
+
+fn first_json_diff_path(expected: &Value, observed: &Value) -> Option<String> {
+    if expected == observed {
+        return None;
+    }
+    match (expected, observed) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, va) in a {
+                match b.get(k) {
+                    Some(vb) => {
+                        if let Some(sub) = first_json_diff_path(va, vb) {
+                            return Some(format!("/{k}{sub}"));
+                        }
+                    }
+                    None => return Some(format!("/{k} (missing)")),
+                }
+            }
+            for k in b.keys() {
+                if !a.contains_key(k) {
+                    return Some(format!("/{k} (extra)"));
+                }
+            }
+            None
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for (i, (va, vb)) in a.iter().zip(b.iter()).enumerate() {
+                if let Some(sub) = first_json_diff_path(va, vb) {
+                    return Some(format!("/{i}{sub}"));
+                }
+            }
+            if a.len() != b.len() {
+                return Some(format!(" (len {} vs {})", a.len(), b.len()));
+            }
+            None
+        }
+        _ => Some(String::new()),
+    }
+}
+
+fn strip_view_epoch_prefix(s: &str) -> &str {
+    if let Some(rest) = s.strip_prefix('v')
+        && let Some((digits, tail)) = rest.split_once(':')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return tail;
+    }
+    s
 }
 
 /// Execute ONLY the behavioural probes explicitly authorized in `plan` (Sections A, B, C, D).
