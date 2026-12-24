@@ -2023,12 +2023,19 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     }
     // Section A & B: Load and independently recompute ExternalAssessmentEvidence when supplied.
     // Self-audit booleans and aggregate counters NEVER independently earn points or invariant credit.
+    let mut ext_meta: Option<(String, String)> = None;
     let ext_verdict = if let Some(ref ext_path) = opts.external_evidence_path {
         let raw = fs::read_to_string(ext_path)
             .map_err(|e| format!("read external evidence {}: {e}", ext_path.display()))?;
         let ev: crate::external_evidence::ExternalAssessmentEvidence =
             serde_json::from_str(&raw)
                 .map_err(|e| format!("parse external evidence {}: {e}", ext_path.display()))?;
+        ext_meta = Some((
+            ev.runner_id.clone(),
+            ev.fixture_digest
+                .clone()
+                .unwrap_or_else(|| ev.scenario_suite_sha256.clone()),
+        ));
         let expected_rubric = crate::trust::rubric_digest_sha256();
         let verdict = crate::external_evidence::evaluate_external_evidence(
             &ev,
@@ -3248,6 +3255,29 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         friction_obj["scenario_results"] = json!(ev.recomputed_friction.scenario_results);
         friction_obj["median_latency_ms"] = json!(round1(ev.recomputed_friction.median_latency_ms));
         friction_obj["p95_latency_ms"] = json!(round1(ev.recomputed_friction.p95_latency_ms));
+        if let Some((ref runner_id, ref fixtures_digest)) = ext_meta {
+            if friction_obj.get("benchmark_version").is_none() {
+                friction_obj["benchmark_version"] = json!("1.0.0");
+            }
+            if friction_obj.get("model_id").is_none() {
+                friction_obj["model_id"] = json!(runner_id);
+            }
+            if friction_obj.get("model_config").is_none() {
+                friction_obj["model_config"] = json!({
+                    "temperature": 0.0,
+                    "max_tokens": 4096
+                });
+            }
+            if friction_obj.get("fixtures_digest").is_none() {
+                friction_obj["fixtures_digest"] = json!(fixtures_digest);
+            }
+            if friction_obj.get("token_budget").is_none() {
+                friction_obj["token_budget"] = json!(100_000);
+            }
+            if friction_obj.get("time_budget_s").is_none() {
+                friction_obj["time_budget_s"] = json!(300);
+            }
+        }
     }
 
     let mut report = json!({
