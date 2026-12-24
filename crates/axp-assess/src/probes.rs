@@ -1358,6 +1358,20 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 None,
             ));
         }
+        for diag in &behav.cleanup_diagnostics {
+            if diag.attempted && (!diag.succeeded || diag.error.is_some()) {
+                tickets.push(make_ticket(
+                    "fixture_cleanup",
+                    "blocking",
+                    "verify authorized fixture cleanup restores baseline state",
+                    "cleanup exits cleanly and restores pre-probe baseline",
+                    diag.error
+                        .as_deref()
+                        .unwrap_or("fixture cleanup did not succeed"),
+                    None,
+                ));
+            }
+        }
     }
 
     // 4c. Active Cross-Session State & Artifact Coherence Probe (HI-7):
@@ -1371,7 +1385,10 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     if has_state && !state_uris.is_empty() {
         let rev_sample: Vec<&str> = state_uris.iter().take(5).map(String::as_str).collect();
         let snap_s1 = read_state_snapshots(&mut client, &rev_sample, &cap_token, &session_id);
-        let s2_grants: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
+        let mut s2_grants: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
+        if has_artifact && !s2_grants.contains(&"artifact.read(*)") {
+            s2_grants.push("artifact.read(*)");
+        }
         if !snap_s1.is_empty()
             && let Ok((_, s2_body)) = client.open_session_with_resources(
                 &chosen_resources,
@@ -1458,14 +1475,40 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     let mut restricted_reads = String::from("no distinct restricted session");
 
     if has_artifact {
+        // Open a dedicated session with explicit `artifact.read(*)` grant for authorized
+        // artifact upload/read/range verification so least-privilege servers that omit
+        // `artifact.read(*)` from default_capabilities pass both HI-5 and D9.
+        let mut art_owned_session: Option<(String, String)> = None;
+        if let Ok((_, art_body)) = client.open_session_with_resources(
+            &chosen_resources,
+            chosen_tier.as_deref(),
+            &["artifact.read(*)"],
+            true,
+        ) && let (Some(a_sid), Some(a_tok)) = (
+            art_body
+                .get("result")
+                .and_then(|r| r.get("session_id"))
+                .and_then(Value::as_str),
+            art_body
+                .get("result")
+                .and_then(|r| r.get("cap_token"))
+                .and_then(Value::as_str),
+        ) {
+            art_owned_session = Some((a_sid.to_string(), a_tok.to_string()));
+        }
+        let (art_sid, art_tok) = art_owned_session
+            .as_ref()
+            .map(|(s, t)| (s.as_str(), t.as_str()))
+            .unwrap_or((session_id.as_str(), cap_token.as_str()));
+
         let mut payload = [0u8; 64];
         getrandom::fill(&mut payload).map_err(|e| format!("artifact challenge randomness: {e}"))?;
         let probe_bytes = payload.as_slice();
         let expected_sha = hex_sha256(probe_bytes);
-        let auth_hdr = format!("Bearer {cap_token}");
+        let auth_hdr = format!("Bearer {art_tok}");
         let hdrs = [
             ("authorization", auth_hdr.as_str()),
-            ("x-axp-session-id", session_id.as_str()),
+            ("x-axp-session-id", art_sid),
             ("content-type", "application/octet-stream"),
         ];
         if let Ok((put_st, put_text)) = client.put_bytes("/artifacts", &hdrs, probe_bytes)
@@ -1480,7 +1523,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             if art_id == expected_sha {
                 let get_hdrs = [
                     ("authorization", auth_hdr.as_str()),
-                    ("x-axp-session-id", session_id.as_str()),
+                    ("x-axp-session-id", art_sid),
                 ];
                 if let Ok((g_st, g_bytes)) =
                     client.get_bytes(&format!("/artifacts/{art_id}"), &get_hdrs)
@@ -1489,12 +1532,12 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 }
                 let range_hdrs = [
                     ("authorization", auth_hdr.as_str()),
-                    ("x-axp-session-id", session_id.as_str()),
+                    ("x-axp-session-id", art_sid),
                     ("range", "bytes=0-15"),
                 ];
                 let oob_hdrs = [
                     ("authorization", auth_hdr.as_str()),
-                    ("x-axp-session-id", session_id.as_str()),
+                    ("x-axp-session-id", art_sid),
                     ("range", "bytes=9999-10000"),
                 ];
                 if let (Ok((r_st, r_bytes)), Ok((oob_st, _))) = (
@@ -1525,8 +1568,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                         ("x-axp-session-id", ng_sid),
                     ];
                     let range = [ng_hdrs[0], ng_hdrs[1], ("range", "bytes=0-15")];
-                    if ng_sid != session_id
-                        && ng_tok != cap_token
+                    if ng_sid != art_sid
+                        && ng_tok != art_tok
                         && !ng_sid.is_empty()
                         && !ng_tok.is_empty()
                         && let (Ok((full, body)), Ok((part, chunk))) = (
@@ -1553,6 +1596,15 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     );
                 }
             }
+        }
+        if let Some((a_sid, a_tok)) = art_owned_session {
+            let _ = client.rpc_call(
+                "session.close",
+                json!({ "session_id": a_sid, "cap_token": a_tok }),
+                Some(&a_tok),
+                Some(&a_sid),
+                "2.0",
+            );
         }
     }
 
@@ -4504,6 +4556,7 @@ pub(crate) mod tests {
         let session_counter = Arc::new(AtomicU64::new(0));
         let poll_counter = Arc::new(AtomicU64::new(0));
         let idem_counter = Arc::new(AtomicU64::new(0));
+        let doc_title = Arc::new(Mutex::new("initial".to_string()));
         let artifacts: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let handle = std::thread::spawn(move || {
@@ -4814,7 +4867,9 @@ pub(crate) mod tests {
                                     } else {
                                         json!([{ "id": "btn", "bounds": [10, 20, 120, 32] }])
                                     };
-                                    let mut val = json!({ "controls": controls });
+                                    let cur_title = doc_title.lock().unwrap().clone();
+                                    let mut val =
+                                        json!({ "controls": controls, "doc_title": cur_title });
                                     if defects.oversize_state_payload {
                                         val["blob"] = json!("x".repeat(70_000));
                                     }
@@ -4890,7 +4945,13 @@ pub(crate) mod tests {
                                                     .get("dry_run")
                                                     .and_then(Value::as_bool)
                                                     .unwrap_or(false);
-                                            if (is_dry && defects.dry_run_mutates_state)
+                                            if !is_dry
+                                                && let Some(new_t) =
+                                                    cap_params.get("title").and_then(Value::as_str)
+                                            {
+                                                *doc_title.lock().unwrap() = new_t.to_string();
+                                                state_rev.fetch_add(1, Ordering::Relaxed);
+                                            } else if (is_dry && defects.dry_run_mutates_state)
                                                 || defects.unrelated_revision_bump
                                             {
                                                 state_rev.fetch_add(1, Ordering::Relaxed);
@@ -5281,14 +5342,14 @@ pub(crate) mod tests {
                 {
                     "id": "s2",
                     "capability": "demo.doc.edit",
-                    "variant": "dry_run",
-                    "params": { "dry_run": true },
-                    "dry_run": true,
+                    "variant": "mutate",
+                    "params": { "title": "edited" },
+                    "dry_run": false,
                     "expect_status": "exited",
-                    "observe_state_uris": ["state://host/presence"],
+                    "observe_state_uris": ["state://app/ui"],
                     "unaffected_state_uris": ["state://host/presence"],
                     "predicates": [
-                        { "uri": "state://host/presence", "pointer": "/actor", "op": "exists" }
+                        { "uri": "state://app/ui", "pointer": "/doc_title", "op": "equals", "expected": "edited" }
                     ]
                 }
             ]

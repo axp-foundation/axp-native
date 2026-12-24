@@ -506,7 +506,9 @@ pub fn recompute_step_verdict(input: &RawStepCheckInput<'_>) -> RecomputedStepVe
         if is_invariance {
             if all_predicates_ok {
                 recomputed_passed = true;
-                awards_functional_credit = true;
+                // `dry_run: true` only proves preview invariance — it skips executing the
+                // underlying mutation and MUST NEVER earn HI-6 functional execution credit.
+                awards_functional_credit = input.contract_read_only && !input.dry_run;
             } else {
                 reason = Some("one or more invariance predicates failed".to_string());
             }
@@ -858,6 +860,28 @@ mod tests {
         assert!(inv.is_invariance);
         assert!(inv.awards_functional_credit);
         assert!(!inv.awards_mutation_credit);
+
+        // dry_run: true on a mutating capability passes invariance but MUST NOT earn functional credit
+        let dry = recompute_step_verdict(&RawStepCheckInput {
+            terminal_status: "exited",
+            job_id: "job-dry",
+            contract_read_only: false,
+            dry_run: true,
+            expect_denied: false,
+            predicate_results: &preds,
+            unaffected_results: &[],
+            claimed_passed: true,
+            claimed_postcondition_verified: true,
+            claimed_independent_mutation_verified: false,
+            distinct_observer: true,
+        });
+        assert!(dry.recomputed_passed);
+        assert!(dry.is_invariance);
+        assert!(
+            !dry.awards_functional_credit,
+            "dry_run: true must never award HI-6 functional execution credit"
+        );
+        assert!(!dry.awards_mutation_credit);
 
         let denied = recompute_step_verdict(&RawStepCheckInput {
             terminal_status: "failed",

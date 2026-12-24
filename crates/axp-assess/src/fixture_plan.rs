@@ -634,10 +634,7 @@ fn poll_job_terminal_status(
             )
             .map_err(|e| format!("cleanup job.status transport error for {job_id}: {e}"))?;
         let res = validate_rpc_ok_result(st, &body, Some(job_id))?;
-        let status = res
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
+        let status = crate::probes::extract_job_status_str(res).unwrap_or("unknown");
         match status {
             "running" | "pending" if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -687,10 +684,7 @@ fn run_cleanup(
     match rpc_res {
         Ok((st, body)) => match validate_rpc_ok_result(st, &body, None) {
             Ok(res) => {
-                let status = res
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
+                let status = crate::probes::extract_job_status_str(res).unwrap_or("unknown");
                 let terminal = if matches!(status, "running" | "pending") {
                     match res.get("job_id").and_then(Value::as_str) {
                         Some(jid) => poll_job_terminal_status(
@@ -1067,6 +1061,12 @@ pub fn run_authorized_behavioural_probes(
     if let Some(idem) = plan.idempotency.as_ref()
         && discovered_caps.contains(&idem.capability)
     {
+        let before_idem = read_state_snapshots(
+            client,
+            &[idem.observe_state_uri.as_str()],
+            cap_token,
+            session_id,
+        );
         let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         let (outcome, detail) = run_idempotency_probe(
             client,
@@ -1079,13 +1079,16 @@ pub fn run_authorized_behavioural_probes(
         );
         results.idempotency = outcome;
         results.idempotency_detail = detail;
+        let idem_baseline = before_idem
+            .get(&idem.observe_state_uri)
+            .map(|(_, v)| (idem.observe_state_uri.as_str(), v));
         let obs = make_observer(&mut observer_client, observer_sid, observer_tok);
         run_cleanup(
             client,
             session_id,
             cap_token,
             idem.cleanup.as_ref(),
-            None,
+            idem_baseline,
             obs,
             &mut results.request_trace,
             &mut results.cleanup_diagnostics,
