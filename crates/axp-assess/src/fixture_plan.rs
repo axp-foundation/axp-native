@@ -1260,8 +1260,12 @@ pub fn run_authorized_behavioural_probes(
             }) == Some("awaiting_approval")
             && let (Some(jid), Some(aid), Some(summary)) = (
                 res.get("job_id").and_then(Value::as_str),
-                res.get("approval_id").and_then(Value::as_str),
-                res.get("summary").and_then(Value::as_str),
+                res.get("approval_id")
+                    .or_else(|| res.get("status").and_then(|s| s.get("approval_id")))
+                    .and_then(Value::as_str),
+                res.get("summary")
+                    .or_else(|| res.get("status").and_then(|s| s.get("summary")))
+                    .and_then(Value::as_str),
             )
             && !aid.is_empty()
             && !summary.is_empty()
@@ -1416,7 +1420,21 @@ pub fn run_authorized_behavioural_probes(
                     "2.0",
                 )
                 .ok()
-                .is_some_and(|(s, b)| s == 200 && b.get("error").is_some());
+                .is_some_and(|(s, b)| {
+                    if s != 200 {
+                        return false;
+                    }
+                    if b.get("error").is_some() {
+                        return true;
+                    }
+                    b.get("result")
+                        .and_then(|r| r.get("status"))
+                        .and_then(|st| {
+                            st.as_str()
+                                .or_else(|| st.get("status").and_then(Value::as_str))
+                        })
+                        == Some("failed")
+                });
 
             results.opaque_handle = if first_use_ok && replaced_ok && stale_rejected {
                 ProbeOutcome::Pass
