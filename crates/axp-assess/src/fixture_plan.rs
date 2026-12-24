@@ -815,7 +815,7 @@ pub fn run_authorized_behavioural_probes(
                     s.as_str()
                         .or_else(|| s.get("status").and_then(Value::as_str))
                 });
-                if matches!(status, Some("running") | Some("pending")) {
+                if matches!(status, None | Some("running") | Some("pending")) {
                     r.get("job_id").and_then(Value::as_str).map(String::from)
                 } else {
                     None
@@ -849,8 +849,15 @@ pub fn run_authorized_behavioural_probes(
                 }) == Some("awaiting_approval")
                 {
                     let jid = r.get("job_id").and_then(Value::as_str)?.to_string();
-                    let aid = r.get("approval_id").and_then(Value::as_str)?.to_string();
-                    let summary = r.get("summary").and_then(Value::as_str)?;
+                    let aid = r
+                        .get("approval_id")
+                        .or_else(|| r.get("status").and_then(|s| s.get("approval_id")))
+                        .and_then(Value::as_str)?
+                        .to_string();
+                    let summary = r
+                        .get("summary")
+                        .or_else(|| r.get("status").and_then(|s| s.get("summary")))
+                        .and_then(Value::as_str)?;
                     if !aid.is_empty() && !summary.is_empty() {
                         Some((jid, aid))
                     } else {
