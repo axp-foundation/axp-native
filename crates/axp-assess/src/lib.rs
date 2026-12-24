@@ -939,6 +939,7 @@ mod upstream_gap_tests {
             blind_agent_runs: vec![],
             gui_perception_runs: vec![],
             interaction_runs: vec![],
+            blind_agent_metadata: None,
             auth: None,
         };
         let ext_payload = external_evidence::canonical_external_evidence_payload(&ext);

@@ -1051,6 +1051,7 @@ fn base_external_evidence(run_id: &str) -> ExternalAssessmentEvidence {
         blind_agent_runs: Vec::new(),
         gui_perception_runs: Vec::new(),
         interaction_runs: Vec::new(),
+        blind_agent_metadata: None,
         auth: None,
     }
 }

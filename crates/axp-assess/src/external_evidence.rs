@@ -87,8 +87,23 @@ pub struct ExternalAssessmentEvidence {
     pub gui_perception_runs: Vec<GuiPerceptionRecord>,
     #[serde(default)]
     pub interaction_runs: Vec<InteractionRecord>,
+    /// Optional real benchmark & model execution metadata supplied by the external runner.
+    /// Never fabricated by `axp-assess`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blind_agent_metadata: Option<BlindAgentMetadata>,
     #[serde(default)]
     pub auth: Option<EvidenceAuth>,
+}
+
+/// Real benchmark and model configuration metadata recorded by an external blind-agent runner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlindAgentMetadata {
+    pub benchmark_version: String,
+    pub model_id: String,
+    pub model_config: Value,
+    pub fixtures_digest: String,
+    pub token_budget: u64,
+    pub time_budget_s: u64,
 }
 
 /// Raw record for one blind-agent scenario attempt.
@@ -904,6 +919,7 @@ mod tests {
                     claimed_passed: Some(true),
                 },
             ],
+            blind_agent_metadata: None,
             auth: None,
         }
     }
