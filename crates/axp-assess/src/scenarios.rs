@@ -122,12 +122,14 @@ pub fn strip_bookkeeping_metadata(value: &Value) -> Value {
                     lower.as_str(),
                     "revision"
                         | "mutation_seq"
+                        | "count"
                         | "updated_at"
                         | "timestamp"
                         | "timestamp_utc"
                         | "timestamp_ms"
                 ) || lower.ends_with("_seq")
-                    || lower.ends_with("_rev");
+                    || lower.ends_with("_rev")
+                    || lower.ends_with("_count");
                 if !is_meta {
                     out.insert(k.clone(), strip_bookkeeping_metadata(v));
                 }

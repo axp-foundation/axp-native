@@ -790,7 +790,17 @@ fn normalize_baseline_for_cleanup(value: &Value) -> Value {
                     || lower.ends_with("_rev")
                     || lower.ends_with("_epoch");
                 if !is_monotonic_meta {
-                    out.insert(k.clone(), normalize_baseline_for_cleanup(v));
+                    let is_handle_field = matches!(
+                        lower.as_str(),
+                        "handle" | "control_id" | "opaque_ref" | "element_handle" | "id"
+                    );
+                    let normalized = match v {
+                        Value::String(s) if is_handle_field => {
+                            Value::String(strip_view_epoch_prefix(s).to_owned())
+                        }
+                        other => normalize_baseline_for_cleanup(other),
+                    };
+                    out.insert(k.clone(), normalized);
                 }
             }
             Value::Object(out)
@@ -798,7 +808,6 @@ fn normalize_baseline_for_cleanup(value: &Value) -> Value {
         Value::Array(arr) => {
             Value::Array(arr.iter().map(normalize_baseline_for_cleanup).collect())
         }
-        Value::String(s) => Value::String(strip_view_epoch_prefix(s).to_owned()),
         other => other.clone(),
     }
 }
