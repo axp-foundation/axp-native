@@ -1659,53 +1659,79 @@ pub fn run_authorized_behavioural_probes(
     }
 }
 
+/// Extract the failure reason from an AXP 1.0 `job.start` / `job.status` terminal
+/// failed job payload (`result.status = { "status": "failed", "reason": "..." }`).
+fn failed_job_reason(body: &Value) -> Option<&str> {
+    let status = body.get("result")?.get("status")?;
+    if status.get("status").and_then(Value::as_str) != Some("failed") {
+        return None;
+    }
+    status.get("reason").and_then(Value::as_str)
+}
+
 /// Explicit idempotency conflict check (Section C2).
 /// Generic `-32602` (invalid params) is NOT accepted as an idempotency conflict.
 fn is_idempotency_conflict_error(http_status: u16, body: &Value) -> bool {
     if http_status != 200 {
         return false;
     }
-    let Some(err) = body.get("error") else {
-        return false;
-    };
-    let code = err.get("code").and_then(Value::as_i64);
-    if code == Some(-32602) {
-        return false;
+    if let Some(err) = body.get("error") {
+        let code = err.get("code").and_then(Value::as_i64);
+        if code == Some(-32602) {
+            return false;
+        }
+        let kind = err
+            .get("data")
+            .and_then(|d| d.get("kind"))
+            .and_then(Value::as_str);
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
+        let msg_l = msg.to_ascii_lowercase();
+        return matches!(kind, Some("conflict" | "idempotency_conflict"))
+            || code == Some(-32009)
+            || (msg_l.contains("idempot") && msg_l.contains("conflict"));
     }
-    let kind = err
-        .get("data")
-        .and_then(|d| d.get("kind"))
-        .and_then(Value::as_str);
-    let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
-    let msg_l = msg.to_ascii_lowercase();
-    matches!(kind, Some("conflict" | "idempotency_conflict"))
-        || code == Some(-32009)
-        || (msg_l.contains("idempot") && msg_l.contains("conflict"))
+    if let Some(reason) = failed_job_reason(body) {
+        let reason_l = reason.to_ascii_lowercase();
+        if reason_l.contains("invalid param") || reason_l.contains("invalid_param") {
+            return false;
+        }
+        return reason_l.contains("idempot") && reason_l.contains("conflict");
+    }
+    false
 }
 
 /// Explicit revision conflict check (Section D3).
 /// Generic `-32602` (invalid params) is NOT accepted as a revision conflict.
+/// Supports both JSON-RPC error envelopes and AXP 1.0 in-process provider
+/// terminal failed job results (`result.status = { "status": "failed", "reason": "..." }`).
 fn is_revision_conflict_error(http_status: u16, body: &Value) -> bool {
     if http_status != 200 {
         return false;
     }
-    let Some(err) = body.get("error") else {
-        return false;
-    };
-    let code = err.get("code").and_then(Value::as_i64);
-    if code == Some(-32602) {
-        return false;
+    if let Some(err) = body.get("error") {
+        let code = err.get("code").and_then(Value::as_i64);
+        if code == Some(-32602) {
+            return false;
+        }
+        let kind = err
+            .get("data")
+            .and_then(|d| d.get("kind"))
+            .and_then(Value::as_str);
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
+        let msg_l = msg.to_ascii_lowercase();
+        return kind == Some("conflict")
+            || code == Some(-32009)
+            || msg_l.contains("revision")
+            || msg_l.contains("conflict");
     }
-    let kind = err
-        .get("data")
-        .and_then(|d| d.get("kind"))
-        .and_then(Value::as_str);
-    let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
-    let msg_l = msg.to_ascii_lowercase();
-    kind == Some("conflict")
-        || code == Some(-32009)
-        || msg_l.contains("revision")
-        || msg_l.contains("conflict")
+    if let Some(reason) = failed_job_reason(body) {
+        let reason_l = reason.to_ascii_lowercase();
+        if reason_l.contains("invalid param") || reason_l.contains("invalid_param") {
+            return false;
+        }
+        return reason_l.contains("revision") || reason_l.contains("conflict");
+    }
+    false
 }
 
 fn read_effect_counter(
@@ -2488,6 +2514,73 @@ mod tests {
             "error": { "code": -32010, "data": { "kind": "idempotency_conflict" }, "message": "mismatch" }
         });
         assert!(is_idempotency_conflict_error(200, &idem_kind));
+
+        // AXP 1.0 in-process provider failed-job terminal status (e.g. axp-core capability error)
+        let failed_job_rev_conflict = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "job_id": "job-1",
+                "status": {
+                    "status": "failed",
+                    "reason": "revision conflict: expected 0, current Some(\"1\")"
+                }
+            }
+        });
+        assert!(is_revision_conflict_error(200, &failed_job_rev_conflict));
+        assert!(!is_idempotency_conflict_error(
+            200,
+            &failed_job_rev_conflict
+        ));
+
+        let failed_job_invalid_params = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "job_id": "job-2",
+                "status": {
+                    "status": "failed",
+                    "reason": "invalid params: expected_revision missing"
+                }
+            }
+        });
+        assert!(!is_revision_conflict_error(200, &failed_job_invalid_params));
+
+        let failed_job_unrelated = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "job_id": "job-3",
+                "status": { "status": "failed", "reason": "network timeout" }
+            }
+        });
+        assert!(!is_revision_conflict_error(200, &failed_job_unrelated));
+
+        let exited_job = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "job_id": "job-4",
+                "status": { "status": "exited", "code": 0 }
+            }
+        });
+        assert!(!is_revision_conflict_error(200, &exited_job));
+
+        let failed_job_idem_conflict = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "job_id": "job-5",
+                "status": {
+                    "status": "failed",
+                    "reason": "idempotency key conflict: payload mismatch"
+                }
+            }
+        });
+        assert!(is_idempotency_conflict_error(
+            200,
+            &failed_job_idem_conflict
+        ));
     }
 
     #[test]
