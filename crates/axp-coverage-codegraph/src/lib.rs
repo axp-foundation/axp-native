@@ -7,7 +7,7 @@
 //! - AXP capability registrations, handler bindings, parameter-subset (partial) coverage, and `state://` URIs
 //! - Unresolved dynamic dispatch (`dyn Fn` / `dynamic_dispatch` / handler-table lookups)
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
@@ -150,6 +150,7 @@ struct RawRegistration {
 
 #[derive(Default)]
 struct FileScanResult {
+    file_path: String,
     language: Option<&'static str>,
     raw_entries: Vec<RawEntryPoint>,
     annotated_ops: Vec<(String, SourceLocation)>,
@@ -164,6 +165,11 @@ struct FileScanResult {
     axp_bindings: Vec<AxpHandlerBinding>,
     ui_direct_calls: Vec<UiDirectCall>,
     dynamic_sites: Vec<DynamicDispatchSite>,
+    fn_callees: Vec<(String, BTreeSet<String>)>,
+    fn_cap_refs: Vec<(String, BTreeSet<String>)>,
+    enum_arm_callees: Vec<(String, String, String, BTreeSet<String>)>,
+    enum_arm_cap_refs: Vec<(String, String, BTreeSet<String>)>,
+    module_refs: BTreeSet<String>,
 }
 
 /// Analyze a repository on disk using `code2graph` in parallel and produce a schema-valid [`CoverageReport`].
@@ -198,9 +204,17 @@ pub fn analyze_repository(
     let mut ui_action_cap: Option<String> = None;
     let mut has_studio_action_tagged_schema = false;
     let mut domain_fns: BTreeMap<String, DomainFnInfo> = BTreeMap::new();
+    let mut domain_fns_by_file: BTreeMap<(String, String), DomainFnInfo> = BTreeMap::new();
+    let mut name_to_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut file_module_refs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut axp_bindings: Vec<AxpHandlerBinding> = Vec::new();
     let mut ui_direct_calls: Vec<UiDirectCall> = Vec::new();
     let mut dynamic_sites: Vec<DynamicDispatchSite> = Vec::new();
+    let mut fn_graph: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut fn_raw_cap_refs: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    type EnumArmEntry = (String, BTreeSet<String>);
+    let mut enum_arm_callees: BTreeMap<(String, String), Vec<EnumArmEntry>> = BTreeMap::new();
+    let mut enum_arm_raw_cap_refs: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
 
     let mut detectors: Vec<String> = Vec::new();
 
@@ -338,12 +352,50 @@ pub fn analyze_repository(
                 ui_action_cap = Some(cap);
             }
             has_studio_action_tagged_schema |= res.has_studio_action_tagged_schema;
+            let file_path = res.file_path;
+            if !res.module_refs.is_empty() {
+                file_module_refs
+                    .entry(file_path.clone())
+                    .or_default()
+                    .extend(res.module_refs);
+            }
             for dfn in res.domain_fns {
+                name_to_files
+                    .entry(dfn.name.clone())
+                    .or_default()
+                    .insert(file_path.clone());
+                domain_fns_by_file
+                    .entry((file_path.clone(), dfn.name.clone()))
+                    .or_insert_with(|| dfn.clone());
                 domain_fns.entry(dfn.name.clone()).or_insert(dfn);
             }
             axp_bindings.extend(res.axp_bindings);
             ui_direct_calls.extend(res.ui_direct_calls);
             dynamic_sites.extend(res.dynamic_sites);
+            for (fname, callees) in res.fn_callees {
+                fn_graph
+                    .entry((file_path.clone(), fname))
+                    .or_default()
+                    .extend(callees);
+            }
+            for (fname, tokens) in res.fn_cap_refs {
+                fn_raw_cap_refs
+                    .entry((file_path.clone(), fname))
+                    .or_default()
+                    .extend(tokens);
+            }
+            for (enum_name, variant_snake, arm_file, callees) in res.enum_arm_callees {
+                enum_arm_callees
+                    .entry((enum_name, variant_snake))
+                    .or_default()
+                    .push((arm_file, callees));
+            }
+            for (enum_name, variant_snake, tokens) in res.enum_arm_cap_refs {
+                enum_arm_raw_cap_refs
+                    .entry((enum_name, variant_snake))
+                    .or_default()
+                    .extend(tokens);
+            }
         }
     }
 
@@ -358,6 +410,25 @@ pub fn analyze_repository(
     if !resolved_registrations.is_empty() {
         detectors.push("axp_registrations".into());
     }
+
+    // Resolve raw capability tokens from function bodies against `workspace_consts`
+    // and keep only capabilities actually present in `registered_caps`.
+    let mut fn_direct_caps: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for (fn_key, tokens) in fn_raw_cap_refs {
+        let mut resolved = BTreeSet::new();
+        for tok in tokens {
+            if let Some(cap_id) = resolve_registration_arg(&tok, &workspace_consts)
+                && registered_caps.contains(&cap_id)
+            {
+                resolved.insert(cap_id);
+            }
+        }
+        if !resolved.is_empty() {
+            fn_direct_caps.insert(fn_key, resolved);
+        }
+    }
+
+    let mut callgraph_linked_any = false;
 
     let ui_cap_name = ui_action_cap.unwrap_or_else(|| format!("{app_name}.ui.action"));
 
@@ -440,13 +511,56 @@ pub fn analyze_repository(
                     Vec::new(),
                 )
             } else {
-                (
-                    Vec::new(),
-                    false,
-                    false,
-                    EvidenceConfidence::Candidate,
-                    Vec::new(),
-                )
+                let arm_key = (entry.enum_name.clone(), entry.snake_name.clone());
+                let start_arms = enum_arm_callees.get(&arm_key);
+                let mut inline_caps = BTreeSet::new();
+                if let Some(raw_tokens) = enum_arm_raw_cap_refs.get(&arm_key) {
+                    for tok in raw_tokens {
+                        if let Some(cap_id) = resolve_registration_arg(tok, &workspace_consts)
+                            && registered_caps.contains(&cap_id)
+                        {
+                            inline_caps.insert(cap_id);
+                        }
+                    }
+                }
+                if start_arms.is_some() || !inline_caps.is_empty() {
+                    let empty: [(String, BTreeSet<String>); 0] = [];
+                    let (caps, handlers) = trace_reachable_caps(
+                        start_arms.map_or(&empty[..], Vec::as_slice),
+                        &inline_caps,
+                        &fn_graph,
+                        &fn_direct_caps,
+                        &domain_fns_by_file,
+                        &name_to_files,
+                        &file_module_refs,
+                    );
+                    if !caps.is_empty() {
+                        callgraph_linked_any = true;
+                        (
+                            caps,
+                            true,
+                            false,
+                            EvidenceConfidence::StructurallyConfirmed,
+                            handlers,
+                        )
+                    } else {
+                        (
+                            Vec::new(),
+                            false,
+                            false,
+                            EvidenceConfidence::Candidate,
+                            Vec::new(),
+                        )
+                    }
+                } else {
+                    (
+                        Vec::new(),
+                        false,
+                        false,
+                        EvidenceConfidence::Candidate,
+                        Vec::new(),
+                    )
+                }
             };
 
         upsert_op(
@@ -461,6 +575,10 @@ pub fn analyze_repository(
             is_partial,
             confidence,
         );
+    }
+
+    if callgraph_linked_any {
+        detectors.push("callgraph_capability_links".into());
     }
 
     // 2. Independent UI direct calls (deduplicated by domain handler in O(1)!).
@@ -900,7 +1018,13 @@ fn scan_single_file(
     let facts = extract_path(rel, &src).ok()?;
 
     let mut res = FileScanResult {
+        file_path: rel.to_string(),
         language: Some(lang_name(lang)),
+        module_refs: if lang == Language::Rust {
+            extract_module_refs(&src)
+        } else {
+            BTreeSet::new()
+        },
         ..Default::default()
     };
 
@@ -971,6 +1095,18 @@ fn scan_single_file(
             });
 
             let body = src.get(sym.span.start..sym.span.end).unwrap_or("");
+
+            let called: BTreeSet<String> = extract_called_identifiers(body)
+                .into_iter()
+                .filter(|c| c != &sym.name && !IGNORED_STATE_METHODS.contains(&c.as_str()))
+                .collect();
+            if !called.is_empty() {
+                res.fn_callees.push((sym.name.clone(), called.clone()));
+            }
+            let cap_tokens = extract_capability_tokens(body);
+            if !cap_tokens.is_empty() {
+                res.fn_cap_refs.push((sym.name.clone(), cap_tokens));
+            }
 
             // Detect AXP handler wrapper functions via explicit `#[axp_capability("...")]` attribute.
             if let Some(cap_id) = detect_axp_wrapper_cap(&lines, sym.line) {
@@ -1053,6 +1189,16 @@ fn scan_single_file(
     // which domain methods are already covered by `StudioAction`!
     if src.contains("StudioAction::") {
         scan_studio_action_dispatch_bindings(&src, &mut res.axp_bindings);
+    }
+
+    // Scan non-`StudioAction` action enum match arms for callgraph-backed capability tracing.
+    if lang == Language::Rust && src.contains("::") {
+        scan_action_enum_arms(
+            rel,
+            &src,
+            &mut res.enum_arm_callees,
+            &mut res.enum_arm_cap_refs,
+        );
     }
 
     // Scan UI files for direct `state.write().<method>(...)` calls or TS/JS UI hooks bypassing AXP.
@@ -1215,6 +1361,628 @@ fn count_non_self_params(signature: &str) -> usize {
         .map(str::trim)
         .filter(|p| !p.is_empty() && !matches!(*p, "self" | "&self" | "&mut self" | "mut self"))
         .count()
+}
+
+const CALLGRAPH_MAX_DEPTH: usize = 6;
+
+fn file_module_stem(rel_path: &str) -> String {
+    let p = Path::new(rel_path);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    if matches!(stem, "mod" | "lib" | "main" | "index")
+        && let Some(parent) = p
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|s| s.to_str())
+        && !matches!(parent, "src" | "")
+    {
+        return parent.to_string();
+    }
+    stem.to_string()
+}
+
+fn extract_module_refs(src: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let clean = strip_line_comments(src);
+    let is_skip = |s: &str| matches!(s, "crate" | "self" | "super" | "std" | "core" | "alloc");
+
+    // 1. Capture lowercase module/path segments before `::` across imports and qualified calls.
+    let mut rest = clean.as_str();
+    while let Some(pos) = rest.find("::") {
+        let before = &rest[..pos];
+        let start = before
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |i| i + 1);
+        let seg = &before[start..];
+        if !seg.is_empty() && seg.starts_with(|c: char| c.is_ascii_lowercase()) && !is_skip(seg) {
+            out.insert(seg.to_string());
+        }
+        rest = &rest[pos + 2..];
+    }
+
+    // 2. Also capture direct `use ...;` items that may be module names (e.g. `use crate::foo;`).
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if let Some(after_use) = trimmed.strip_prefix("use ") {
+            let stmt = after_use.split(';').next().unwrap_or(after_use);
+            for part in stmt.split([',', '{', '}']) {
+                let path = part.trim();
+                if let Some(last) = path.rsplit("::").next() {
+                    let seg = last.split(" as ").next().unwrap_or(last).trim();
+                    if !seg.is_empty()
+                        && seg.starts_with(|c: char| c.is_ascii_lowercase())
+                        && seg
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                        && !is_skip(seg)
+                    {
+                        out.insert(seg.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn resolve_callee_nodes(
+    caller_file: &str,
+    callee_name: &str,
+    domain_fns_by_file: &BTreeMap<(String, String), DomainFnInfo>,
+    name_to_files: &BTreeMap<String, BTreeSet<String>>,
+    file_module_refs: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<(String, String)> {
+    let same_file = (caller_file.to_string(), callee_name.to_string());
+    if domain_fns_by_file.contains_key(&same_file) {
+        return vec![same_file];
+    }
+
+    let Some(candidates) = name_to_files.get(callee_name) else {
+        return Vec::new();
+    };
+    if candidates.len() == 1 {
+        let only_file = candidates.iter().next().expect("non-empty candidates");
+        return vec![(only_file.clone(), callee_name.to_string())];
+    }
+
+    let Some(refs) = file_module_refs.get(caller_file) else {
+        return Vec::new();
+    };
+    candidates
+        .iter()
+        .filter(|cand_file| refs.contains(&file_module_stem(cand_file)))
+        .map(|cand_file| (cand_file.clone(), callee_name.to_string()))
+        .collect()
+}
+
+fn trace_reachable_caps(
+    start_arms: &[(String, BTreeSet<String>)],
+    inline_caps: &BTreeSet<String>,
+    fn_graph: &BTreeMap<(String, String), BTreeSet<String>>,
+    fn_direct_caps: &BTreeMap<(String, String), BTreeSet<String>>,
+    domain_fns_by_file: &BTreeMap<(String, String), DomainFnInfo>,
+    name_to_files: &BTreeMap<String, BTreeSet<String>>,
+    file_module_refs: &BTreeMap<String, BTreeSet<String>>,
+) -> (Vec<String>, Vec<SourceLocation>) {
+    let mut found_caps: BTreeSet<String> = inline_caps.clone();
+    let mut handler_locs: Vec<SourceLocation> = Vec::new();
+    let mut seen_loc_keys: BTreeSet<(String, u32, String)> = BTreeSet::new();
+    let mut visited: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut queue: VecDeque<((String, String), usize)> = VecDeque::new();
+
+    for (arm_file, callees) in start_arms {
+        for callee in callees {
+            for node in resolve_callee_nodes(
+                arm_file,
+                callee,
+                domain_fns_by_file,
+                name_to_files,
+                file_module_refs,
+            ) {
+                if visited.insert(node.clone()) {
+                    queue.push_back((node, 1));
+                }
+            }
+        }
+    }
+
+    while let Some((node, depth)) = queue.pop_front() {
+        if let Some(caps) = fn_direct_caps.get(&node)
+            && !caps.is_empty()
+        {
+            found_caps.extend(caps.iter().cloned());
+            if let Some(dfn) = domain_fns_by_file.get(&node) {
+                let key = (
+                    dfn.location.file.clone(),
+                    dfn.location.line,
+                    dfn.location.symbol.clone(),
+                );
+                if seen_loc_keys.insert(key) {
+                    handler_locs.push(dfn.location.clone());
+                }
+            }
+        }
+        if depth >= CALLGRAPH_MAX_DEPTH {
+            continue;
+        }
+        if let Some(next_callees) = fn_graph.get(&node) {
+            for next in next_callees {
+                for next_node in resolve_callee_nodes(
+                    &node.0,
+                    next,
+                    domain_fns_by_file,
+                    name_to_files,
+                    file_module_refs,
+                ) {
+                    if visited.insert(next_node.clone()) {
+                        queue.push_back((next_node, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    if !found_caps.is_empty() && handler_locs.is_empty() {
+        for (arm_file, callees) in start_arms {
+            for callee in callees {
+                for node in resolve_callee_nodes(
+                    arm_file,
+                    callee,
+                    domain_fns_by_file,
+                    name_to_files,
+                    file_module_refs,
+                ) {
+                    if let Some(dfn) = domain_fns_by_file.get(&node) {
+                        let key = (
+                            dfn.location.file.clone(),
+                            dfn.location.line,
+                            dfn.location.symbol.clone(),
+                        );
+                        if seen_loc_keys.insert(key) {
+                            handler_locs.push(dfn.location.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (found_caps.into_iter().collect(), handler_locs)
+}
+
+fn strip_line_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        let mut in_str = false;
+        let mut cut = bytes.len();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                cut = i;
+                break;
+            }
+            if b == b'"' {
+                in_str = true;
+            }
+            i += 1;
+        }
+        out.push_str(&line[..cut]);
+        out.push('\n');
+    }
+    out
+}
+
+fn is_upper_snake_const(ident: &str) -> bool {
+    if ident.len() < 3 {
+        return false;
+    }
+    let bytes = ident.as_bytes();
+    if !bytes[0].is_ascii_uppercase() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+fn parse_cap_token(s: &str) -> Option<String> {
+    let trimmed = s.trim_start().trim_start_matches('&').trim_start();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let inner = &rest[..end];
+        return is_valid_cap_id(inner).then(|| format!("\"{inner}\""));
+    }
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .unwrap_or(trimmed.len());
+    if end == 0 {
+        return None;
+    }
+    let raw = &trimmed[..end];
+    let ident = raw.rsplit("::").next()?;
+    is_upper_snake_const(ident).then(|| ident.to_string())
+}
+
+fn is_capability_dispatch_fn(ident: &str) -> bool {
+    matches!(
+        ident,
+        "dispatch_capability" | "invoke_capability" | "call_capability"
+    ) || (ident.starts_with("dispatch_") && ident.ends_with("_capability"))
+}
+
+fn extract_capability_tokens(body: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let clean = strip_line_comments(body);
+    let bytes = clean.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        // JSON `"capability": TOKEN`
+        if b == b'"' {
+            if let Some(after_key) = clean[i..].strip_prefix("\"capability\"") {
+                let after_ws = after_key.trim_start();
+                if let Some(after_colon) = after_ws.strip_prefix(':')
+                    && let Some(tok) = parse_cap_token(after_colon)
+                {
+                    out.insert(tok);
+                }
+            }
+            in_str = true;
+            i += 1;
+            continue;
+        }
+
+        // `.call(TOKEN, ...)`
+        if b == b'.'
+            && let Some(after_call) = clean[i..].strip_prefix(".call")
+        {
+            let after_ws = after_call.trim_start();
+            if let Some(after_paren) = after_ws.strip_prefix('(')
+                && let Some(tok) = parse_cap_token(after_paren)
+            {
+                out.insert(tok);
+            }
+            i += ".call".len();
+            continue;
+        }
+
+        // `dispatch_capability(...)`, `dispatch_*_capability(...)`, `invoke_capability(...)`, `call_capability(...)`
+        if b.is_ascii_lowercase()
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            let mut end = i;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            let ident = &clean[i..end];
+            if is_capability_dispatch_fn(ident) {
+                let after_ident = &clean[end..];
+                let ws_len = after_ident.len() - after_ident.trim_start().len();
+                let open_pos = end + ws_len;
+                if bytes.get(open_pos) == Some(&b'(') {
+                    let mut j = open_pos + 1;
+                    let mut depth = 1i32;
+                    let mut arg_in_str = false;
+                    let mut at_arg_start = true;
+                    while j < bytes.len() && depth > 0 {
+                        let cb = bytes[j];
+                        if arg_in_str {
+                            if cb == b'\\' {
+                                j += 2;
+                                continue;
+                            }
+                            if cb == b'"' {
+                                arg_in_str = false;
+                            }
+                            j += 1;
+                            continue;
+                        }
+                        if depth == 1 && at_arg_start && !cb.is_ascii_whitespace() {
+                            if let Some(tok) = parse_cap_token(&clean[j..]) {
+                                out.insert(tok);
+                            }
+                            at_arg_start = false;
+                        }
+                        if cb == b'"' {
+                            arg_in_str = true;
+                        } else if cb == b'(' {
+                            depth += 1;
+                        } else if cb == b')' {
+                            depth -= 1;
+                        } else if cb == b',' && depth == 1 {
+                            at_arg_start = true;
+                        }
+                        j += 1;
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+            i = end;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    out
+}
+
+fn contains_single_pipe(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'|' {
+            if bytes.get(i + 1) == Some(&b'|') {
+                i += 2;
+                continue;
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn find_action_enum_variant(line: &str) -> Option<(String, String)> {
+    for &ename in ACTION_ENUM_NAMES {
+        if ename == "StudioAction" {
+            continue;
+        }
+        let needle = format!("{ename}::");
+        if let Some(pos) = line.find(&needle) {
+            // Require identifier boundary before `ename`.
+            if pos > 0 {
+                let prev = line.as_bytes()[pos - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    continue;
+                }
+            }
+            let after = &line[pos + needle.len()..];
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let variant = &after[..end];
+            if !variant.is_empty() && variant.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Some((ename.to_string(), pascal_to_snake(variant)));
+            }
+        }
+    }
+    None
+}
+
+fn count_paren_delta(line: &str) -> i32 {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut delta = 0i32;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'(' {
+            delta += 1;
+        } else if b == b')' {
+            delta -= 1;
+        }
+        i += 1;
+    }
+    delta
+}
+
+fn scan_action_enum_arms(
+    rel: &str,
+    src: &str,
+    out_callees: &mut Vec<(String, String, String, BTreeSet<String>)>,
+    out_cap_refs: &mut Vec<(String, String, BTreeSet<String>)>,
+) {
+    let has_any_action_enum = ACTION_ENUM_NAMES
+        .iter()
+        .filter(|&&e| e != "StudioAction")
+        .any(|e| src.contains(&format!("{e}::")));
+    if !has_any_action_enum {
+        return;
+    }
+
+    let mut current_arm: Option<(String, String, bool)> = None;
+    let mut pending_pattern: Option<(String, String, bool)> = None;
+    let mut arm_brace_depth: i32 = 0;
+    let mut arm_paren_depth: i32 = 0;
+    let mut arm_opened_brace = false;
+    let mut arm_callees: BTreeSet<String> = BTreeSet::new();
+    let mut arm_cap_refs: BTreeSet<String> = BTreeSet::new();
+
+    let flush_arm = |arm: &mut Option<(String, String, bool)>,
+                     callees: &mut BTreeSet<String>,
+                     cap_refs: &mut BTreeSet<String>,
+                     out_c: &mut Vec<(String, String, String, BTreeSet<String>)>,
+                     out_r: &mut Vec<(String, String, BTreeSet<String>)>| {
+        if let Some((ename, variant, has_or)) = arm.take() {
+            let filtered_callees: BTreeSet<String> = std::mem::take(callees)
+                .into_iter()
+                .filter(|c| {
+                    !IGNORED_STATE_METHODS.contains(&c.as_str())
+                        && !(has_or && c.starts_with("dispatch"))
+                })
+                .collect();
+            if !filtered_callees.is_empty() {
+                out_c.push((
+                    ename.clone(),
+                    variant.clone(),
+                    rel.to_string(),
+                    filtered_callees,
+                ));
+            }
+            let refs = std::mem::take(cap_refs);
+            if !refs.is_empty() {
+                out_r.push((ename, variant, refs));
+            }
+        } else {
+            callees.clear();
+            cap_refs.clear();
+        }
+    };
+
+    for (_, line) in rust_non_test_lines(src) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        let code = strip_line_comments(line);
+        let code = code.trim();
+        if code.is_empty() {
+            continue;
+        }
+
+        if current_arm.is_none() {
+            if let Some((lhs, rhs)) = code.split_once("=>") {
+                let lhs_before_guard = lhs.split(" if ").next().unwrap_or(lhs);
+                let or_on_lhs = contains_single_pipe(lhs_before_guard);
+                let found = find_action_enum_variant(lhs_before_guard);
+
+                if let Some((ename, variant, pend_or)) = pending_pattern.take() {
+                    let has_or = pend_or || or_on_lhs || found.is_some();
+                    current_arm = Some((ename, variant, has_or));
+                } else if let Some((ename, variant)) = found {
+                    current_arm = Some((ename, variant, or_on_lhs));
+                }
+
+                if current_arm.is_some() {
+                    arm_brace_depth = 0;
+                    arm_paren_depth = 0;
+                    arm_opened_brace = false;
+                    let rhs_trimmed = rhs.trim();
+                    arm_callees.extend(extract_called_identifiers(rhs_trimmed));
+                    arm_cap_refs.extend(extract_capability_tokens(rhs_trimmed));
+                    let bd = count_brace_delta(rhs_trimmed);
+                    if bd > 0 || rhs_trimmed.contains('{') {
+                        arm_opened_brace = true;
+                    }
+                    arm_brace_depth += bd;
+                    arm_paren_depth += count_paren_delta(rhs_trimmed);
+                    if (arm_opened_brace && arm_brace_depth <= 0)
+                        || (!arm_opened_brace && arm_paren_depth <= 0 && rhs_trimmed.ends_with(','))
+                    {
+                        flush_arm(
+                            &mut current_arm,
+                            &mut arm_callees,
+                            &mut arm_cap_refs,
+                            out_callees,
+                            out_cap_refs,
+                        );
+                    }
+                }
+            } else {
+                // Multi-line pattern tracking (avoid `let`, `if`, `while`, `assert`, `return`).
+                if let Some((_, _, pend_or)) = &mut pending_pattern {
+                    if code.ends_with(';') {
+                        pending_pattern = None;
+                    } else if contains_single_pipe(code) {
+                        *pend_or = true;
+                    }
+                } else if !code.starts_with("if ")
+                    && !code.starts_with("while ")
+                    && !code.starts_with("let ")
+                    && !code.starts_with("return ")
+                    && !code.starts_with("assert")
+                    && !code.ends_with(';')
+                    && let Some((ename, variant)) = find_action_enum_variant(code)
+                {
+                    let has_or = contains_single_pipe(code);
+                    pending_pattern = Some((ename, variant, has_or));
+                }
+            }
+            continue;
+        }
+
+        // Inside an active match arm body.
+        arm_callees.extend(extract_called_identifiers(code));
+        arm_cap_refs.extend(extract_capability_tokens(code));
+        let bd = count_brace_delta(code);
+        if bd > 0 {
+            arm_opened_brace = true;
+        }
+        arm_brace_depth += bd;
+        arm_paren_depth += count_paren_delta(code);
+        if (arm_opened_brace && arm_brace_depth <= 0)
+            || (!arm_opened_brace && arm_paren_depth <= 0 && code.ends_with(','))
+        {
+            flush_arm(
+                &mut current_arm,
+                &mut arm_callees,
+                &mut arm_cap_refs,
+                out_callees,
+                out_cap_refs,
+            );
+        }
+    }
+
+    flush_arm(
+        &mut current_arm,
+        &mut arm_callees,
+        &mut arm_cap_refs,
+        out_callees,
+        out_cap_refs,
+    );
 }
 
 fn extract_called_identifiers(body: &str) -> BTreeSet<String> {
@@ -2259,5 +3027,314 @@ pub fn register(builder: &mut Builder) {
                 .iter()
                 .any(|l| l.file == "src/server.rs")
         );
+    }
+
+    #[test]
+    fn links_cli_enum_variant_via_multihop_callgraph() {
+        let tmp = TempDirGuard::new("callgraph-multihop");
+        let src_dir = tmp.0.join("src");
+        fs::create_dir_all(&src_dir).expect("create src dir");
+
+        fs::write(
+            src_dir.join("proto.rs"),
+            r#"
+pub const APP_OBSERVE: &str = "demo.observe";
+pub const APP_CAPTURE: &str = "demo.capture";
+pub const APP_UNREGISTERED: &str = "demo.unregistered";
+"#,
+        )
+        .expect("write proto.rs");
+
+        fs::write(
+            src_dir.join("server.rs"),
+            r#"
+use crate::proto::{APP_CAPTURE, APP_OBSERVE};
+
+pub fn register_all(srv: &mut Server) {
+    srv.register_capability(APP_OBSERVE);
+    srv.register_capability(APP_CAPTURE);
+}
+"#,
+        )
+        .expect("write server.rs");
+
+        fs::write(
+            src_dir.join("extract.rs"),
+            r#"
+use crate::proto::APP_OBSERVE;
+
+pub fn run_extract(url: &str) {
+    extract_async(url);
+}
+
+fn extract_async(url: &str) {
+    let host = Host::new();
+    host.call(APP_OBSERVE, url);
+}
+"#,
+        )
+        .expect("write extract.rs");
+
+        fs::write(
+            src_dir.join("render.rs"),
+            r#"
+use crate::proto::APP_CAPTURE;
+
+pub fn dispatch_render(cmd: Command) {
+    match cmd {
+        Command::Snap { .. } => run_snap(),
+        Command::Bench { .. } => run_bench(),
+        _ => {}
+    }
+}
+
+fn run_snap() {
+    dispatch_host_capability(ctx, APP_CAPTURE, "{}");
+}
+
+fn run_bench() {
+    let _elapsed = 42;
+}
+"#,
+        )
+        .expect("write render.rs");
+
+        fs::write(
+            src_dir.join("misc.rs"),
+            r#"
+use crate::proto::{APP_OBSERVE, APP_UNREGISTERED};
+
+pub fn run_unregistered() {
+    let host = Host::new();
+    host.call(APP_UNREGISTERED, "{}");
+}
+
+pub fn run_import_only() {
+    let _note = "not a call";
+}
+"#,
+        )
+        .expect("write misc.rs");
+
+        fs::write(
+            src_dir.join("main.rs"),
+            r#"
+pub enum Command {
+    Extract { url: String },
+    Snap { out: String },
+    Bench { n: usize },
+    Unreg,
+    ImportOnly,
+}
+
+pub fn main_dispatch(cmd: Command) {
+    match cmd {
+        Command::Extract {
+            url,
+        } => {
+            crate::extract::run_extract(&url);
+        }
+        Command::Snap { .. } | Command::Bench { .. } => dispatch_render(cmd),
+        Command::Unreg => crate::misc::run_unregistered(),
+        Command::ImportOnly => crate::misc::run_import_only(),
+    }
+}
+"#,
+        )
+        .expect("write main.rs");
+
+        let policy = ExposurePolicy::default();
+        let options = AnalyzeOptions {
+            app: Some("demo".into()),
+            ..Default::default()
+        };
+        let report = analyze_repository(&tmp.0, &policy, &options).expect("analyze");
+
+        assert!(
+            report
+                .analyzer
+                .detectors
+                .iter()
+                .any(|d| d == "callgraph_capability_links")
+        );
+
+        let extract = report
+            .operations
+            .iter()
+            .find(|o| o.id == "cli.extract")
+            .expect("cli.extract");
+        assert_eq!(extract.axp_capabilities, vec!["demo.observe"]);
+        assert_eq!(
+            extract.confidence,
+            EvidenceConfidence::StructurallyConfirmed
+        );
+        assert!(
+            extract
+                .domain_handlers
+                .iter()
+                .any(|h| h.symbol == "extract_async")
+        );
+
+        let snap = report
+            .operations
+            .iter()
+            .find(|o| o.id == "cli.snap")
+            .expect("cli.snap");
+        assert_eq!(snap.axp_capabilities, vec!["demo.capture"]);
+        assert_eq!(snap.confidence, EvidenceConfidence::StructurallyConfirmed);
+
+        let bench = report
+            .operations
+            .iter()
+            .find(|o| o.id == "cli.bench")
+            .expect("cli.bench");
+        assert!(
+            bench.axp_capabilities.is_empty(),
+            "OR-pattern forwarding must not pollute cli.bench: {:?}",
+            bench.axp_capabilities
+        );
+        assert_eq!(bench.confidence, EvidenceConfidence::Candidate);
+
+        let unreg = report
+            .operations
+            .iter()
+            .find(|o| o.id == "cli.unreg")
+            .expect("cli.unreg");
+        assert!(
+            unreg.axp_capabilities.is_empty(),
+            "unregistered capability must not link: {:?}",
+            unreg.axp_capabilities
+        );
+        assert_eq!(unreg.confidence, EvidenceConfidence::Candidate);
+
+        let import_only = report
+            .operations
+            .iter()
+            .find(|o| o.id == "cli.import_only")
+            .expect("cli.import_only");
+        assert!(
+            import_only.axp_capabilities.is_empty(),
+            "import-only reference must not link: {:?}",
+            import_only.axp_capabilities
+        );
+        assert_eq!(import_only.confidence, EvidenceConfidence::Candidate);
+    }
+
+    #[test]
+    fn avoids_same_name_collision_across_unrelated_files() {
+        let tmp = TempDirGuard::new("callgraph-file-aware");
+        let src_dir = tmp.0.join("src");
+        fs::create_dir_all(&src_dir).expect("create src dir");
+
+        fs::write(
+            src_dir.join("proto.rs"),
+            r#"
+pub const APP_OPEN: &str = "demo.open";
+"#,
+        )
+        .expect("write proto.rs");
+
+        fs::write(
+            src_dir.join("server.rs"),
+            r#"
+use crate::proto::APP_OPEN;
+
+pub fn register_all(srv: &mut Server) {
+    srv.register_capability(APP_OPEN);
+}
+"#,
+        )
+        .expect("write server.rs");
+
+        fs::write(
+            src_dir.join("host_cli.rs"),
+            r#"
+use crate::proto::APP_OPEN;
+
+pub struct EphemeralHost;
+
+impl EphemeralHost {
+    pub fn open_tab(&self) {
+        self.call(APP_OPEN, "{}");
+    }
+}
+"#,
+        )
+        .expect("write host_cli.rs");
+
+        fs::write(
+            src_dir.join("extract.rs"),
+            r#"
+use crate::host_cli::EphemeralHost;
+
+pub fn run_extract() {
+    let host = EphemeralHost;
+    host.open_tab();
+}
+"#,
+        )
+        .expect("write extract.rs");
+
+        fs::write(
+            src_dir.join("bench.rs"),
+            r#"
+pub fn run_bench() {
+    open_tab();
+}
+
+pub fn open_tab() {
+    let _local = 123;
+}
+"#,
+        )
+        .expect("write bench.rs");
+
+        fs::write(
+            src_dir.join("main.rs"),
+            r#"
+pub enum Command {
+    Extract,
+    Bench,
+}
+
+pub fn main_dispatch(cmd: Command) {
+    match cmd {
+        Command::Extract => crate::extract::run_extract(),
+        Command::Bench => crate::bench::run_bench(),
+    }
+}
+"#,
+        )
+        .expect("write main.rs");
+
+        let policy = ExposurePolicy::default();
+        let options = AnalyzeOptions {
+            app: Some("demo".into()),
+            ..Default::default()
+        };
+        let report = analyze_repository(&tmp.0, &policy, &options).expect("analyze");
+
+        let extract = report
+            .operations
+            .iter()
+            .find(|o| o.id == "cli.extract")
+            .expect("cli.extract");
+        assert_eq!(extract.axp_capabilities, vec!["demo.open"]);
+        assert_eq!(
+            extract.confidence,
+            EvidenceConfidence::StructurallyConfirmed
+        );
+
+        let bench = report
+            .operations
+            .iter()
+            .find(|o| o.id == "cli.bench")
+            .expect("cli.bench");
+        assert!(
+            bench.axp_capabilities.is_empty(),
+            "same-named local open_tab must not collide with host_cli::open_tab: {:?}",
+            bench.axp_capabilities
+        );
+        assert_eq!(bench.confidence, EvidenceConfidence::Candidate);
     }
 }

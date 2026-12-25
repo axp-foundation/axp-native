@@ -144,10 +144,7 @@ pub fn strip_bookkeeping_metadata(value: &Value) -> Value {
 /// Recursively interpolate `{{var}}` placeholders in a JSON `Value` using previously captured
 /// step outputs. An exact `"{{var}}"` string preserves the captured JSON value's native type;
 /// embedded `"prefix-{{var}}-suffix"` substrings substitute the scalar string representation.
-pub fn interpolate_captured_value(
-    value: &Value,
-    captured: &BTreeMap<String, Value>,
-) -> Value {
+pub fn interpolate_captured_value(value: &Value, captured: &BTreeMap<String, Value>) -> Value {
     if captured.is_empty() {
         return value.clone();
     }

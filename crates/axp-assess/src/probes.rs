@@ -2101,15 +2101,17 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     } else {
         None
     };
-    let effective_stub_count = stub_count_opt.or(if trace_supplied
-        && total_caps > 0
-        && verified_exec_caps.len() == total_caps
-        && unknown_exercised == 0
-    {
-        Some(0)
-    } else {
-        None
-    });
+    let effective_stub_count = stub_count_opt.or(
+        if trace_supplied
+            && total_caps > 0
+            && verified_exec_caps.len() == total_caps
+            && unknown_exercised == 0
+        {
+            Some(0)
+        } else {
+            None
+        },
+    );
     let mut no_stubs_verified = evaluate_no_stubs_verified(
         effective_stub_count,
         scenarios_run,

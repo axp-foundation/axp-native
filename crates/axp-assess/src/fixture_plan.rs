@@ -805,9 +805,7 @@ fn normalize_baseline_for_cleanup(value: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(normalize_baseline_for_cleanup).collect())
-        }
+        Value::Array(arr) => Value::Array(arr.iter().map(normalize_baseline_for_cleanup).collect()),
         other => other.clone(),
     }
 }
