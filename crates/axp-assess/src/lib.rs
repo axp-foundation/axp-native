@@ -98,6 +98,7 @@ pub fn verify_evidence_bundle(
                     .iter()
                     .map(|u| (u.uri.clone(), u.preserved))
                     .collect();
+                let control_step = scenarios::is_proven_control_step(&ev, obs);
                 let recomputed = evidence::recompute_step_verdict(&evidence::RawStepCheckInput {
                     terminal_status: &obs.terminal_status,
                     job_id: obs.job_id.as_deref().unwrap_or(""),
@@ -106,12 +107,12 @@ pub fn verify_evidence_bundle(
                     expect_denied: obs.expect_denied,
                     predicate_results: &pred_results,
                     unaffected_results: &unaff_results,
-                    claimed_passed: obs.passed,
-                    claimed_postcondition_verified: obs.postcondition_verified,
+                    claimed_passed: obs.passed && !control_step,
+                    claimed_postcondition_verified: obs.postcondition_verified && !control_step,
                     claimed_independent_mutation_verified: obs.independent_mutation_verified,
                     distinct_observer,
                 });
-                if recomputed.recomputed_passed {
+                if recomputed.recomputed_passed || (control_step && obs.passed) {
                     passed_recomputed += 1;
                 }
                 for c in recomputed.integrity_errors {

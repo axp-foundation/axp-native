@@ -317,7 +317,7 @@ pub fn run_supervised_restart_probe(
         &SessionResourceSpec::ResourceFree,
         None,
         &actor_grants,
-        false,
+        true,
     )?;
     let sid1 = open1["result"]["session_id"]
         .as_str()
@@ -334,7 +334,7 @@ pub fn run_supervised_restart_probe(
         &SessionResourceSpec::ResourceFree,
         None,
         &["artifact.read(*)".to_string()],
-        false,
+        true,
     )?;
     let sid_obs1 = open_obs1["result"]["session_id"]
         .as_str()
@@ -458,7 +458,7 @@ pub fn run_supervised_restart_probe(
         &SessionResourceSpec::ResourceFree,
         None,
         &["artifact.read(*)".to_string()],
-        false,
+        true,
     )?;
     let sid2 = open2["result"]["session_id"]
         .as_str()
