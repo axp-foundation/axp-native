@@ -160,6 +160,7 @@ pub fn verify_evidence_bundle(
                 None,
                 None,
                 policy,
+                now_unix,
             );
             for e in verified.binding_errors {
                 errors.push(format!("/external_evidence: {e}"));

@@ -742,20 +742,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
         .map(ToString::to_string)
         .or_else(|| chosen_tier.clone());
 
-    let enforced_by = self_audit
-        .as_ref()
-        .and_then(|sa| sa.enforced_by.clone())
-        .or_else(|| {
-            open_result
-                .get("enforced_by")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| match granted_tier.as_deref() {
-            Some("kernel-lsm") | Some("os") => "os".to_string(),
-            Some("dev-none") | None => "none".to_string(),
-            Some(_) => "process".to_string(),
-        });
+    let enforced_by = server_enforced_by(&open_result, granted_tier.as_deref());
 
     let lifecycle_durable = open_result
         .get("lifecycle")
@@ -1857,7 +1844,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             match sc_ev.auth.as_ref() {
                 Some(a) => {
                     let ok = crate::trust::verify_evidence_auth(&payload, a, pol, now_unix).is_ok();
-                    scenario_crypto_verified = ok;
+                    // Signed evidence about another commit or run says nothing about this one.
+                    scenario_crypto_verified = ok && binding_ok;
                     ok
                 }
                 None => false,
@@ -2042,6 +2030,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             opts.expected_run_id.as_deref(),
             opts.expected_executable_sha256.as_deref(),
             loaded_policy.as_ref(),
+            now_unix,
         );
         for err in &verdict.binding_errors {
             tickets.push(make_ticket(
@@ -3423,6 +3412,31 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     Ok(report)
 }
 
+/// Who enforces the sandbox, from the answer of the server alone.
+///
+/// The self-audit is written by the applicant, so its claim does not count.
+fn server_enforced_by(open_result: &Value, granted_tier: Option<&str>) -> String {
+    if let Some(reported) = open_result
+        .get("enforced_by")
+        .or_else(|| open_result.pointer("/sandbox/enforced_by"))
+        .and_then(Value::as_str)
+    {
+        return reported.to_string();
+    }
+    let unenforced_grant = open_result
+        .get("grants")
+        .and_then(Value::as_array)
+        .is_some_and(|grants| grants.iter().any(|g| g["enforced_by"] == "none"));
+    match granted_tier {
+        _ if unenforced_grant => "none",
+        // Landlock and seccomp, Seatbelt, or AppContainer.
+        Some("kernel-lsm" | "process-token" | "os") => "os",
+        Some("dev-none" | "unknown") | None => "none",
+        Some(_) => "process",
+    }
+    .to_string()
+}
+
 /// Resolve highest satisfied tier directly from `spec/v1.0/rubric.json`.
 pub fn resolve_tier_from_rubric(
     rubric: &Value,
@@ -4413,6 +4427,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sandbox_enforcement_comes_from_the_server() {
+        let who = |open: Value, tier| server_enforced_by(&open, tier);
+        assert_eq!(who(json!({}), Some("kernel-lsm")), "os");
+        assert_eq!(who(json!({}), Some("process-token")), "os");
+        assert_eq!(who(json!({}), Some("container")), "process");
+        assert_eq!(who(json!({}), Some("dev-none")), "none");
+        assert_eq!(who(json!({}), None), "none");
+        assert_eq!(
+            who(json!({ "enforced_by": "process" }), Some("kernel-lsm")),
+            "process"
+        );
+        let grants = json!({ "grants": [
+            { "grant": "proc.spawn", "enforced_by": "runtime" },
+            { "grant": "fs.read($workspace)", "enforced_by": "none" }
+        ] });
+        assert_eq!(who(grants, Some("kernel-lsm")), "none");
+    }
+
+    #[test]
     fn provenance_validator_requires_all_signed_ci_fields() {
         assert!(!has_valid_provenance(&json!({})));
         assert!(!has_valid_provenance(&json!({
@@ -4621,6 +4654,7 @@ pub(crate) mod tests {
         pub(crate) human_active_ignores_handoff: bool,
         pub(crate) destructive_skips_approval: bool,
         pub(crate) unrelated_revision_bump: bool,
+        pub(crate) weak_sandbox: bool,
     }
 
     pub(crate) struct MockServer {
@@ -4827,7 +4861,9 @@ pub(crate) mod tests {
                                             "session_id": format!("sess-{sid_num}"),
                                             "cap_token": tok,
                                             "profiles": profs,
-                                            "sandbox": { "enforced_by": "process" }
+                                            "sandbox": {
+                                                "enforced_by": if defects.weak_sandbox { "process" } else { "os" }
+                                            }
                                         }
                                     })
                                 }

@@ -2711,6 +2711,7 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
             Some("ext-m49"),
             Some(VALID_EXE_SHA_A),
             None,
+            NOW_UNIX,
         );
         let detected = !verdict.contradictions.is_empty();
         records.push(defect_record(
@@ -2804,6 +2805,7 @@ pub fn run_mutation_calibration_suite() -> MutationCalibrationReport {
             Some("ext-m51"),
             Some(VALID_EXE_SHA_A),
             None,
+            NOW_UNIX,
         );
         let detected = !verdict.contradictions.is_empty();
         records.push(defect_record(

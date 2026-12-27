@@ -745,13 +745,21 @@ fn regress_d9_d10_all_checks_paired_positive_and_negative() {
     );
 
     // Negative: d9.honest_enforced_by_and_sandbox (process != os), d9.mask_before_crop, d10.friction_budgets_met
+    // The self-audit still claims "os", but only the answer of the server counts.
+    let weak = spawn_mock_axp_server(MockDefects {
+        weak_sandbox: true,
+        ..Default::default()
+    });
+    let r_weak =
+        run_live_probes(&base_test_opts(weak.endpoint.clone(), Some(sa_ok.clone()))).unwrap();
+    drop(weak);
     let r_no_sa = run_live_probes(&base_test_opts(clean.endpoint.clone(), None)).unwrap();
     assert_eq!(
-        find_check_status(&r_no_sa, "D9", "d9.honest_enforced_by_and_sandbox"),
+        find_check_status(&r_weak, "D9", "d9.honest_enforced_by_and_sandbox"),
         "fail"
     );
     assert!(
-        find_check_evidence(&r_no_sa, "D9", "d9.honest_enforced_by_and_sandbox")
+        find_check_evidence(&r_weak, "D9", "d9.honest_enforced_by_and_sandbox")
             .contains("enforced_by=process")
     );
     assert_eq!(
