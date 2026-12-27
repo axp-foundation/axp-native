@@ -603,6 +603,38 @@ fn seeded_values(seed: &str) -> (Value, Value) {
     )
 }
 
+/// Whether `obs` is the control step that `run-counterfactual` adds after two real changes.
+///
+/// It sends the last value again, so it finds the state already as requested. It passes, but
+/// earns no credit. Alone, or without both changes before it, such a step proves nothing.
+pub(crate) fn is_proven_control_step(ev: &ScenarioEvidence, obs: &StepObservation) -> bool {
+    let changed = |variant: &str| {
+        ev.observations.iter().any(|o| {
+            o.variant == variant
+                && o.capability == obs.capability
+                && o.target_uri == obs.target_uri
+                && o.terminal_status == "exited"
+                && o.predicate_observations
+                    .iter()
+                    .any(|p| p.recomputed_ok && p.semantic_changed)
+        })
+    };
+    obs.variant == "counterfactual_already_satisfied"
+        && obs.terminal_status == "exited"
+        && obs
+            .job_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+        && !obs.predicate_observations.is_empty()
+        && obs
+            .predicate_observations
+            .iter()
+            .all(|p| p.already_satisfied && p.expected.is_some() && p.after_value == p.expected)
+        && obs.unaffected_observations.iter().all(|u| u.preserved)
+        && changed("counterfactual_a_to_b")
+        && changed("counterfactual_b_to_c")
+}
+
 /// Check the observed B, C and stability sequence against a verifier-pinned
 /// run ID. This is only one part of eligibility. The caller verifies signature,
 /// fixture, executable and suite bindings separately.

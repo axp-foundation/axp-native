@@ -950,6 +950,28 @@ fn section_c_cli_01_correct_mutable_passes() {
     let total = ev["total_steps"].as_u64().unwrap_or(0);
     let passed = ev["passed_steps"].as_u64().unwrap_or(0);
     assert!(total > 0 && passed == total, "expected passed==total: {ev}");
+
+    // The tool accepts its own evidence, but not a control step without the changes before it.
+    let errors = |ev: &Value| {
+        crate::verify_evidence_bundle(
+            crate::EvidenceBundleKind::ScenarioEvidence,
+            &ev.to_string(),
+            None,
+            TEST_NOW_UNIX,
+        )
+        .expect("parses")
+    };
+    assert_eq!(errors(&ev), Vec::<String>::new());
+    let mut lone = ev.clone();
+    lone["observations"]
+        .as_array_mut()
+        .expect("observations")
+        .retain(|o| o["variant"] == "counterfactual_already_satisfied");
+    assert!(
+        errors(&lone)
+            .iter()
+            .any(|e| e.contains("claim_contradiction"))
+    );
 }
 
 #[test]

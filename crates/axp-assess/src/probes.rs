@@ -677,9 +677,11 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let (st, body) = client.open_session_with_resources(first_res, first_tier, &[], false)?;
-        st == 401 || st == 403 || body.get("error").is_some()
+        Some(st == 401 || st == 403 || body.get("error").is_some())
     } else {
-        true
+        // Without a token, every session of this run is opened without one. That shows nothing
+        // about a server that has one.
+        None
     };
 
     let mut primary_grants: Vec<&str> = opts.grants.iter().map(String::as_str).collect();
@@ -1265,7 +1267,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                 &chosen_resources,
                 chosen_tier.as_deref(),
                 &grant_refs,
-                false,
+                true,
             )
             .ok()
             .and_then(|(_, b)| {
@@ -1958,6 +1960,7 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     .iter()
                     .map(|u| (u.uri.clone(), u.preserved))
                     .collect();
+                let control_step = crate::scenarios::is_proven_control_step(&sc_ev, obs);
                 let raw_in = crate::evidence::RawStepCheckInput {
                     terminal_status: &obs.terminal_status,
                     job_id: obs.job_id.as_deref().unwrap_or(""),
@@ -1966,8 +1969,8 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
                     expect_denied: obs.expect_denied,
                     predicate_results: &pred_tuples,
                     unaffected_results: &unaf_tuples,
-                    claimed_passed: obs.passed,
-                    claimed_postcondition_verified: obs.postcondition_verified,
+                    claimed_passed: obs.passed && !control_step,
+                    claimed_postcondition_verified: obs.postcondition_verified && !control_step,
                     claimed_independent_mutation_verified: obs.independent_mutation_verified,
                     distinct_observer: independent_observer,
                 };
@@ -2776,12 +2779,18 @@ pub fn run_live_probes(opts: &TestOptions) -> Result<Value, String> {
     check_outcomes.insert(
         "d9.transport_and_origin_auth",
         (
-            if unauth_rejected && bad_token_rejected {
-                "pass"
-            } else {
-                "fail"
+            match (unauth_rejected, bad_token_rejected) {
+                (Some(true), true) => "pass",
+                (None, true) => "unverified",
+                _ => "fail",
             },
-            format!("unauth_rejected={unauth_rejected}, bad_token_rejected={bad_token_rejected}"),
+            format!(
+                "unauth_rejected={}, bad_token_rejected={bad_token_rejected}",
+                unauth_rejected.map_or_else(
+                    || "not probed (run with --token)".to_string(),
+                    |rejected| rejected.to_string()
+                )
+            ),
         ),
     );
     check_outcomes.insert(

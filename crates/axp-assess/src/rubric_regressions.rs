@@ -764,6 +764,20 @@ fn regress_d9_d10_all_checks_paired_positive_and_negative() {
     );
     drop(clean);
 
+    // Without a token, the rejection of unauthenticated clients was not probed.
+    let open = spawn_mock_axp_server(MockDefects {
+        accept_unauth_session: true,
+        ..Default::default()
+    });
+    let mut tokenless = base_test_opts(open.endpoint.clone(), None);
+    tokenless.token = None;
+    let r = run_live_probes(&tokenless).unwrap();
+    assert_eq!(
+        find_check_status(&r, "D9", "d9.transport_and_origin_auth"),
+        "unverified"
+    );
+    drop(open);
+
     // Negative: d9.transport_and_origin_auth
     let d_auth = spawn_mock_axp_server(MockDefects {
         accept_unauth_session: true,
