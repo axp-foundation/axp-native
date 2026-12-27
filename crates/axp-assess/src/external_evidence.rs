@@ -367,6 +367,9 @@ fn evaluate_interaction_record(rec: &InteractionRecord) -> bool {
 ///
 /// Any manifest binding mismatch or trust-policy signature failure populates `binding_errors`
 /// and ensures NONE of the 11 checks can return [`ExternalCheckOutcome::Pass`].
+///
+/// `now_unix` is the time of the verifier. The time in the bundle is chosen by its signer,
+/// so it must not decide whether the key of that signer has expired.
 pub fn evaluate_external_evidence(
     ev: &ExternalAssessmentEvidence,
     expected_commit: &str,
@@ -374,6 +377,7 @@ pub fn evaluate_external_evidence(
     expected_run_id: Option<&str>,
     expected_exe: Option<&str>,
     policy: Option<&TrustPolicy>,
+    now_unix: u64,
 ) -> ExternalEvidenceVerdict {
     let mut binding_errors = Vec::new();
     let mut contradictions = Vec::new();
@@ -437,7 +441,6 @@ pub fn evaluate_external_evidence(
             }
             Some(auth) => {
                 let payload = canonical_external_evidence_payload(ev);
-                let now_unix = parsed_ts.unwrap_or(0);
                 match verify_evidence_auth(&payload, auth, pol, now_unix) {
                     Ok(()) => crypto_verified = true,
                     Err(e) => binding_errors.push(format!("trust policy verification failed: {e}")),
@@ -570,6 +573,8 @@ pub fn evaluate_external_evidence(
     let friction_budgets_ok = unique_scenarios_passed >= 3
         && !any_scenario_failed
         && failed_jobs == 0
+        // PLATINUM.md: retry_count / total_jobs is at most 0.10.
+        && retry_count.saturating_mul(10) <= total_jobs
         && schema_errors == 0
         && !any_blind_contradiction;
 
@@ -766,6 +771,7 @@ mod tests {
     const RUBRIC: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     const EXE_DIGEST: &str =
         "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    const NOW_UNIX: u64 = 1_798_027_200; // 2026-12-23T12:00:00Z
     const SIGNING_KEY_HEX: &str =
         "0101010101010101010101010101010101010101010101010101010101010101";
 
@@ -954,6 +960,7 @@ mod tests {
             Some("run-001"),
             Some(EXE_DIGEST),
             None,
+            NOW_UNIX,
         );
 
         assert!(verdict.binding_errors.is_empty());
@@ -980,7 +987,7 @@ mod tests {
         ev.gui_perception_runs.clear();
         ev.interaction_runs.clear();
 
-        let verdict = evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, None);
+        let verdict = evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, None, NOW_UNIX);
         assert!(verdict.binding_errors.is_empty());
         for id in EXTERNAL_CHECK_IDS {
             assert_eq!(
@@ -997,7 +1004,7 @@ mod tests {
         ev.blind_agent_runs[0].independent_checker_observed = json!({"state": 999});
         ev.blind_agent_runs[0].claimed_passed = Some(true);
 
-        let verdict = evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, None);
+        let verdict = evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, None, NOW_UNIX);
         assert!(!verdict.contradictions.is_empty());
         assert_eq!(
             verdict.outcome("d6.independent_checker_audit"),
@@ -1017,7 +1024,7 @@ mod tests {
 
         // Missing signature under TrustPolicy
         let missing_sig =
-            evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, Some(&policy));
+            evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, Some(&policy), NOW_UNIX);
         assert!(!missing_sig.binding_errors.is_empty());
         for id in EXTERNAL_CHECK_IDS {
             assert_ne!(missing_sig.outcome(id), ExternalCheckOutcome::Pass);
@@ -1025,16 +1032,30 @@ mod tests {
 
         // Valid signature, wrong commit
         ev.auth = Some(auth);
-        let wrong_commit =
-            evaluate_external_evidence(&ev, "deadbeef", RUBRIC, None, None, Some(&policy));
+        let wrong_commit = evaluate_external_evidence(
+            &ev,
+            "deadbeef",
+            RUBRIC,
+            None,
+            None,
+            Some(&policy),
+            NOW_UNIX,
+        );
         assert!(!wrong_commit.binding_errors.is_empty());
         for id in EXTERNAL_CHECK_IDS {
             assert_ne!(wrong_commit.outcome(id), ExternalCheckOutcome::Pass);
         }
 
         // Valid signature, wrong rubric
-        let wrong_rubric =
-            evaluate_external_evidence(&ev, COMMIT, "sha256:0000", None, None, Some(&policy));
+        let wrong_rubric = evaluate_external_evidence(
+            &ev,
+            COMMIT,
+            "sha256:0000",
+            None,
+            None,
+            Some(&policy),
+            NOW_UNIX,
+        );
         assert!(!wrong_rubric.binding_errors.is_empty());
         for id in EXTERNAL_CHECK_IDS {
             assert_ne!(wrong_rubric.outcome(id), ExternalCheckOutcome::Pass);
@@ -1048,9 +1069,38 @@ mod tests {
             Some("run-001"),
             Some(EXE_DIGEST),
             Some(&policy),
+            NOW_UNIX,
         );
         assert!(ok.binding_errors.is_empty());
         assert_eq!(ok.outcome("HI-8"), ExternalCheckOutcome::Pass);
+
+        // The key was valid at the time written in the bundle, but has expired since.
+        let mut expired = policy;
+        expired.trusted_signers[0].not_after = Some("2026-12-24T00:00:00Z".to_string());
+        let late = evaluate_external_evidence(
+            &ev,
+            COMMIT,
+            RUBRIC,
+            None,
+            None,
+            Some(&expired),
+            NOW_UNIX + 7 * 86_400,
+        );
+        assert!(late.binding_errors.iter().any(|e| e.contains("expired")));
+        assert_ne!(late.outcome("HI-8"), ExternalCheckOutcome::Pass);
+    }
+
+    #[test]
+    fn too_many_retries_break_the_friction_budget() {
+        let mut ev = valid_bundle();
+        for run in &mut ev.blind_agent_runs {
+            run.is_retry = true;
+        }
+        // 3 retries of 23 jobs is more than 10 %.
+        let verdict = evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, None, NOW_UNIX);
+        assert_eq!(verdict.recomputed_friction.retry_count, 3);
+        assert!(!verdict.recomputed_friction.friction_budgets_ok);
+        assert_ne!(verdict.outcome("HI-8"), ExternalCheckOutcome::Pass);
     }
 
     #[test]
@@ -1065,7 +1115,7 @@ mod tests {
         // Non-monotonic seq in job_lifecycle (seq 2 -> 2)
         ev.interaction_runs[0].ordered_events[1].seq = 1;
 
-        let verdict = evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, None);
+        let verdict = evaluate_external_evidence(&ev, COMMIT, RUBRIC, None, None, None, NOW_UNIX);
         assert_eq!(
             verdict.outcome("d6.frame_locked_masked_capture"),
             ExternalCheckOutcome::Fail
