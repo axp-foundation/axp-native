@@ -700,6 +700,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .map_err(|e| format!("read {}: {e}", report.display()))?;
             let mut val: Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("parse {}: {e}", report.display()))?;
+            trust::ensure_signable(&val)?;
             trust::sign_report(
                 &mut val,
                 &key_hex,

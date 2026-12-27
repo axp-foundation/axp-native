@@ -204,8 +204,34 @@ pub fn load_optional_signing_key(
     load_signing_key(key_file, key_env).map(Some)
 }
 
+/// Version of the signed report payload. Format 1 did not cover `verification` or
+/// `scoring_trace`, so its signatures are refused and such reports must be signed again.
+pub const SIGNATURE_FORMAT: u64 = 2;
+
+/// Refuse to sign a report that `verify` would reject because of how it was produced.
+pub fn ensure_signable(report: &Value) -> Result<(), String> {
+    let class = report["verification"]["evidence_class"]
+        .as_str()
+        .unwrap_or("unit_test");
+    if !matches!(class, "live_production" | "independent_challenge") {
+        return Err(format!(
+            "cannot sign a report with evidence class '{class}': only live or independent evidence can be verified"
+        ));
+    }
+    let context = report["verification"]["assessment_context"]
+        .as_str()
+        .unwrap_or("local_development");
+    if context != "independently_verified" {
+        return Err(format!(
+            "cannot sign a report from context '{context}': only independently verified reports can be signed"
+        ));
+    }
+    Ok(())
+}
+
 /// Canonical JSON signing payload binding candidate, protocol, rubric, timestamps, expiry, surfaces,
-/// conformance, dimensions, invariants, audits, tickets, capabilities, verdict, and friction budgets.
+/// conformance, dimensions, invariants, audits, tickets, capabilities, verdict, friction budgets,
+/// scoring trace, evidence class and context, and who made the report.
 pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
     let mut canonical = json!({
         "standard_version": report.get("standard_version").cloned().unwrap_or(Value::Null),
@@ -225,7 +251,21 @@ pub fn canonical_signing_payload(report: &Value) -> Vec<u8> {
         "capabilities": report.get("capabilities").cloned().unwrap_or(Value::Null),
         "computed_verdict": report.get("computed_verdict").cloned().unwrap_or(Value::Null),
     });
-    // Preserve the exact signing payload for reports predating this field.
+    // Everything a verifier decides on must be signed, also the parts of `verification`.
+    // The signature itself and its digest cannot sign themselves; the key is pinned by policy.
+    let ver = &report["verification"];
+    canonical["attestation"] = json!({
+        "format": SIGNATURE_FORMAT,
+        "status": ver["status"],
+        "evidence_class": ver["evidence_class"],
+        "assessment_context": ver["assessment_context"],
+        "key_id": ver["provenance"]["key_id"],
+        "issuer": ver["provenance"]["issuer"],
+        "workflow": ver["provenance"]["workflow"],
+        "run_id": ver["provenance"]["run_id"],
+        "commit_sha": ver["provenance"]["commit_sha"],
+    });
+    canonical["scoring_trace"] = report["scoring_trace"].clone();
     if let Some(anas) = report.get("anas") {
         canonical["anas"] = anas.clone();
     }
@@ -263,9 +303,6 @@ pub fn sign_report(
     if let Some(vu) = valid_until {
         report["valid_until"] = json!(vu);
     }
-    let payload = canonical_signing_payload(report);
-    let digest = format!("sha256:{}", hex_encode(&Sha256::digest(&payload)));
-    let sig = sk.sign(&payload);
     let existing_ec = report.pointer("/verification/evidence_class").cloned();
     let existing_ctx = report.pointer("/verification/assessment_context").cloned();
     let mut ver = json!({
@@ -276,9 +313,7 @@ pub fn sign_report(
             "workflow": workflow,
             "run_id": run_id,
             "commit_sha": commit_sha,
-            "signature_digest": digest,
             "public_key": hex_encode(vk.as_bytes()),
-            "signature": hex_encode(&sig.to_bytes()),
         }
     });
     if let Some(ec) = existing_ec {
@@ -288,6 +323,11 @@ pub fn sign_report(
         ver["assessment_context"] = ctx;
     }
     report["verification"] = ver;
+    let payload = canonical_signing_payload(report);
+    let sig = sk.sign(&payload);
+    let prov = &mut report["verification"]["provenance"];
+    prov["signature_digest"] = json!(format!("sha256:{}", hex_encode(&Sha256::digest(&payload))));
+    prov["signature"] = json!(hex_encode(&sig.to_bytes()));
     Ok(())
 }
 
@@ -465,7 +505,7 @@ pub fn verify_report_trust(
     let expected_digest = format!("sha256:{}", hex_encode(&Sha256::digest(&payload)));
     if sig_digest != expected_digest {
         return Err(format!(
-            "signature_digest '{sig_digest}' does not match canonical report digest '{expected_digest}'"
+            "signature_digest '{sig_digest}' does not match canonical report digest '{expected_digest}' (the report was changed, or signed in an older format and must be signed again)"
         ));
     }
 
@@ -684,6 +724,46 @@ mod tests {
         let mut tampered = rep.clone();
         tampered["computed_verdict"]["total_score"] = json!(99);
         assert!(verify_report_trust(&tampered, Some(&policy), now).is_err());
+
+        // 8b. Everything `verify` decides on is signed too -> FAIL when edited
+        for (pointer, value) in [
+            ("/verification/evidence_class", json!("live_production")),
+            (
+                "/verification/assessment_context",
+                json!("independently_verified"),
+            ),
+            ("/verification/provenance/run_id", json!("run-999")),
+            ("/scoring_trace", json!([])),
+        ] {
+            let mut rep = sample_report();
+            rep["scoring_trace"] = json!([{ "check_id": "x" }]);
+            rep["verification"] = json!({
+                "evidence_class": "integration_mock",
+                "assessment_context": "local_development"
+            });
+            assert!(ensure_signable(&rep).is_err());
+            sign_report(
+                &mut rep,
+                &sk_hex,
+                "ci-signer-2026",
+                "https://token.actions.githubusercontent.com",
+                "axp-assess.yml",
+                "run-100",
+                Some("2026-12-31T00:00:00Z"),
+            )
+            .unwrap();
+            assert!(verify_report_trust(&rep, Some(&policy), now).is_ok());
+            *rep.pointer_mut(pointer).expect(pointer) = value;
+            let err = verify_report_trust(&rep, Some(&policy), now).expect_err(pointer);
+            assert!(err.contains("signature_digest"), "{pointer}: {err}");
+        }
+        assert!(
+            ensure_signable(&json!({ "verification": {
+                "evidence_class": "live_production",
+                "assessment_context": "independently_verified"
+            } }))
+            .is_ok()
+        );
 
         // 9. Missing valid_until when require_non_expired=true -> FAIL
         let mut no_exp = sample_report();

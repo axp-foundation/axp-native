@@ -613,6 +613,26 @@ fn tamper_12_rubric_digest() {
         probe_rep["tickets"]
     );
 
+    // Validly signed evidence that does not match this assessment is not independent proof.
+    let (sk_hex, policy) = test_key_and_policy();
+    sign_scenario_evidence(&mut ev, &sk_hex);
+    assert!(verify_scenario_auth(&ev, &policy).is_ok());
+    let signed_guard = write_temp_json("rubric-tamper-signed", &serde_json::to_value(&ev).unwrap());
+    let policy_guard = write_temp_json(
+        "rubric-tamper-policy",
+        &serde_json::to_value(&policy).unwrap(),
+    );
+    opts.scenario_evidence_path = Some(signed_guard.0.clone());
+    opts.trust_policy_path = Some(policy_guard.0.clone());
+    opts.expected_run_id = Some(ev.assessment_run_id.clone());
+    opts.expected_scenario_suite_sha256 = Some(ev.scenario_suite_sha256.clone());
+    opts.expected_executable_sha256 = ev.executable_sha256.clone();
+    let signed_rep = run_live_probes(&opts).expect("probes with signed evidence");
+    assert_eq!(
+        signed_rep["verification"]["assessment_context"],
+        "local_development"
+    );
+
     // 2. Calibrate: tampered rubric_digest on audit report must be rejected.
     let mut cal_rep = generate_live_report("rubric-cal");
     cal_rep["app"]["commit_sha"] = json!("0123456789abcdef0123456789abcdef01234567");
