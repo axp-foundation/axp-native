@@ -376,9 +376,24 @@ enum Commands {
     },
     /// Run dev-loop UX integrity and optional user-defined UX rule checks (NOT Platinum certification).
     CheckUx {
-        /// Base URL of a running AXP 1.0.0 server (mutually exclusive with `--ui-tree`/`--ux-audit`/`--state`).
+        /// Base URL of a running AXP 1.0.0 server (mutually exclusive with `--profile` and `--ui-tree`/`--ux-audit`/`--state`).
         endpoint: Option<String>,
-        /// Offline UI tree JSON file path (mutually exclusive with `<ENDPOINT>`).
+        /// Attach to an existing saved `axp` CLI profile (`<state-dir>/profiles/<NAME>.json`); never calls `session.close`.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Attach to an existing live session ID on `<ENDPOINT>` (requires `--cap-token-file` or `--cap-token-env`); never calls `session.close`.
+        #[arg(long)]
+        session_id: Option<String>,
+        /// Path to a file containing the session capability token (`-` for stdin) for `--session-id`.
+        #[arg(long)]
+        cap_token_file: Option<PathBuf>,
+        /// Environment variable name holding the session capability token for `--session-id`.
+        #[arg(long)]
+        cap_token_env: Option<String>,
+        /// Allow an empty `ui-tree` (0 visible boxes with zero violations/contradictions) to pass.
+        #[arg(long)]
+        allow_empty_ui_tree: bool,
+        /// Offline UI tree JSON file path (mutually exclusive with `<ENDPOINT>` and `--profile`).
         #[arg(long)]
         ui_tree: Option<PathBuf>,
         /// Optional offline UX audit JSON file path (mutually exclusive with `<ENDPOINT>`).
@@ -1119,6 +1134,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Commands::CheckUx {
             endpoint,
+            profile,
+            session_id,
+            cap_token_file,
+            cap_token_env,
+            allow_empty_ui_tree,
             ui_tree,
             ux_audit,
             state,
@@ -1137,6 +1157,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 probes::SessionResourceSpec::from_cli(&resources, no_resources, &workspace)?;
             let opts = ux_check::UxCheckOptions {
                 endpoint,
+                profile,
+                session_id,
+                cap_token_file,
+                cap_token_env,
+                allow_empty_ui_tree,
                 ui_tree_path: ui_tree,
                 ux_audit_path: ux_audit,
                 state_path: state,
