@@ -86,13 +86,19 @@ impl UxRules {
                     inv.name
                 ));
             }
-            if let Some(cond) = &inv.when_state
-                && cond.uri.trim().is_empty()
-            {
-                return Err(format!(
-                    "state invariant '{}' has empty when_state.uri",
-                    inv.name
-                ));
+            if let Some(cond) = &inv.when_state {
+                if cond.uri.trim().is_empty() {
+                    return Err(format!(
+                        "state invariant '{}' has empty when_state.uri",
+                        inv.name
+                    ));
+                }
+                if !cond.pointer.is_empty() && !cond.pointer.starts_with('/') {
+                    return Err(format!(
+                        "state invariant '{}' has invalid when_state.pointer {:?}: non-empty JSON Pointer must start with '/'",
+                        inv.name, cond.pointer
+                    ));
+                }
             }
             if let Some(m) = &inv.require_visible {
                 m.validate(&inv.name, "require_visible")?;
@@ -409,11 +415,33 @@ fn load_live_inputs(
         .ok_or_else(|| "session.open response missing result.cap_token".to_string())?
         .to_string();
 
-    let (_, list_body) = client.rpc_call(
-        "state.list",
+    let result =
+        load_live_session_inputs(&mut client, endpoint, &session_id, &cap_token, opts, rules);
+
+    let _ = client.rpc_call(
+        "session.close",
         json!({ "session_id": session_id, "cap_token": cap_token }),
         Some(&cap_token),
         Some(&session_id),
+        "2.0",
+    );
+
+    result
+}
+
+fn load_live_session_inputs(
+    client: &mut AxpClient,
+    endpoint: &str,
+    session_id: &str,
+    cap_token: &str,
+    opts: &UxCheckOptions,
+    rules: Option<&UxRules>,
+) -> Result<LoadedUxInputs, String> {
+    let (_, list_body) = client.rpc_call(
+        "state.list",
+        json!({ "session_id": session_id, "cap_token": cap_token }),
+        Some(cap_token),
+        Some(session_id),
         "2.0",
     )?;
     if let Some(err) = rpc_error_message(&list_body) {
@@ -421,61 +449,156 @@ fn load_live_inputs(
     }
     let discovered = extract_state_uris(&list_body);
 
-    let ui_tree_uri = match &opts.ui_tree_uri {
-        Some(uri) => uri.clone(),
-        None => discovered
-            .iter()
-            .find(|u| u.ends_with("/ui-tree") || u.as_str() == "state://ui-tree")
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "no state://*/ui-tree URI found in state.list ({:?}); pass --ui-tree-uri <URI>",
-                    discovered
-                )
-            })?,
-    };
+    let ui_tree_uri = resolve_single_discovered_uri(
+        opts.ui_tree_uri.as_deref(),
+        &discovered,
+        "/ui-tree",
+        "state://ui-tree",
+        "--ui-tree-uri",
+        true,
+    )?
+    .ok_or_else(|| {
+        format!(
+            "no state://*/ui-tree URI found in state.list ({discovered:?}); pass --ui-tree-uri <URI>"
+        )
+    })?;
 
-    let ux_audit_uri = match &opts.ux_audit_uri {
-        Some(uri) => Some(uri.clone()),
-        None => discovered
-            .iter()
-            .find(|u| u.ends_with("/ux-audit") || u.as_str() == "state://ux-audit")
-            .cloned(),
-    };
+    let ux_audit_uri = resolve_single_discovered_uri(
+        opts.ux_audit_uri.as_deref(),
+        &discovered,
+        "/ux-audit",
+        "state://ux-audit",
+        "--ux-audit-uri",
+        false,
+    )?;
 
-    let ui_tree = read_state_uri(&mut client, &session_id, &cap_token, &ui_tree_uri)?;
-    let mut state_map = BTreeMap::new();
-    state_map.insert(ui_tree_uri.clone(), ui_tree.clone());
-
-    let ux_audit = match ux_audit_uri {
-        Some(ref uri) => {
-            let val = read_state_uri(&mut client, &session_id, &cap_token, uri)?;
-            state_map.insert(uri.clone(), val.clone());
-            Some(val)
+    let mut uris_to_read: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut push_uri = |u: &str| {
+        if seen.insert(u.to_string()) {
+            uris_to_read.push(u.to_string());
         }
-        None => None,
     };
-
+    push_uri(&ui_tree_uri);
+    if let Some(ref uri) = ux_audit_uri {
+        push_uri(uri);
+    }
     if let Some(r) = rules {
-        let mut required_uris = BTreeSet::new();
         for inv in &r.state_invariants {
-            if let Some(cond) = &inv.when_state
-                && !state_map.contains_key(&cond.uri)
-            {
-                required_uris.insert(cond.uri.clone());
+            if let Some(cond) = &inv.when_state {
+                push_uri(&cond.uri);
             }
         }
-        for uri in required_uris {
-            let val = read_state_uri(&mut client, &session_id, &cap_token, &uri)?;
-            state_map.insert(uri, val);
-        }
     }
+
+    let state_map = read_state_uris(client, session_id, cap_token, &uris_to_read)?;
+    let ui_tree = state_map
+        .get(&ui_tree_uri)
+        .cloned()
+        .ok_or_else(|| format!("state read missing required ui-tree URI '{ui_tree_uri}'"))?;
+    let ux_audit = match ux_audit_uri {
+        Some(ref uri) => Some(
+            state_map
+                .get(uri)
+                .cloned()
+                .ok_or_else(|| format!("state read missing ux-audit URI '{uri}'"))?,
+        ),
+        None => None,
+    };
 
     Ok(LoadedUxInputs {
         ui_tree,
         ux_audit,
         state_map,
     })
+}
+
+fn resolve_single_discovered_uri(
+    explicit: Option<&str>,
+    discovered: &[String],
+    suffix: &str,
+    bare: &str,
+    flag: &str,
+    required: bool,
+) -> Result<Option<String>, String> {
+    if let Some(uri) = explicit {
+        return Ok(Some(uri.to_string()));
+    }
+    let matches: Vec<&str> = discovered
+        .iter()
+        .map(String::as_str)
+        .filter(|u| u.ends_with(suffix) || *u == bare)
+        .collect();
+    match matches.as_slice() {
+        [] if required => Err(format!(
+            "no state://*{suffix} URI found in state.list ({discovered:?}); pass {flag} <URI>"
+        )),
+        [] => Ok(None),
+        [only] => Ok(Some((*only).to_string())),
+        many => Err(format!(
+            "multiple state://*{suffix} URIs found in state.list ({many:?}); pass {flag} <URI> to disambiguate"
+        )),
+    }
+}
+
+const MAX_STATE_READ_BATCH_URIS: usize = 50;
+
+fn read_state_uris(
+    client: &mut AxpClient,
+    session_id: &str,
+    cap_token: &str,
+    uris: &[String],
+) -> Result<BTreeMap<String, Value>, String> {
+    let mut state_map = BTreeMap::new();
+    let mut batch_unsupported = false;
+
+    for chunk in uris.chunks(MAX_STATE_READ_BATCH_URIS) {
+        if !batch_unsupported {
+            let (_, batch_body) = client.rpc_call(
+                "state.read_batch",
+                json!({ "session_id": session_id, "cap_token": cap_token, "uris": chunk }),
+                Some(cap_token),
+                Some(session_id),
+                "2.0",
+            )?;
+            if rpc_is_method_not_found(&batch_body) {
+                batch_unsupported = true;
+            } else {
+                if let Some(err) = rpc_error_message(&batch_body) {
+                    return Err(format!("state.read_batch failed: {err}"));
+                }
+                let result = batch_body
+                    .get("result")
+                    .ok_or_else(|| "state.read_batch response missing result".to_string())?;
+                let chunk_map = parse_state_file(result)?;
+                for uri in chunk {
+                    let val = chunk_map.get(uri).ok_or_else(|| {
+                        format!("state.read_batch response missing requested URI '{uri}'")
+                    })?;
+                    state_map.insert(uri.clone(), val.clone());
+                }
+                continue;
+            }
+        }
+        for uri in chunk {
+            let val = read_state_uri(client, session_id, cap_token, uri)?;
+            state_map.insert(uri.clone(), val);
+        }
+    }
+    Ok(state_map)
+}
+
+fn rpc_is_method_not_found(body: &Value) -> bool {
+    let Some(err) = body.get("error") else {
+        return false;
+    };
+    err.get("code").and_then(Value::as_i64) == Some(-32601)
+        || err.get("code").and_then(Value::as_str) == Some("METHOD_NOT_FOUND")
+        || err
+            .get("data")
+            .and_then(|d| d.get("code"))
+            .and_then(Value::as_str)
+            == Some("METHOD_NOT_FOUND")
 }
 
 fn read_state_uri(
@@ -605,9 +728,11 @@ pub fn parse_state_file(raw: &Value) -> Result<BTreeMap<String, Value>, String> 
     )
 }
 
+const MAX_UI_TREE_DEPTH: usize = 128;
+
 /// Extract normalized UI nodes (with effective visibility propagated from ancestors).
 /// Each node object produces at most one box, preferring direct `width`/`height` over
-/// `bounds`/`rect`/`bbox`.
+/// `bounds`/`rect`/`bbox`. Recursion stops past `MAX_UI_TREE_DEPTH`.
 pub fn extract_ui_nodes(v: &Value) -> Vec<UiNode> {
     fn extract_box(map: &Map<String, Value>) -> Option<UiBox> {
         if let (Some(wv), Some(hv)) = (
@@ -669,7 +794,10 @@ pub fn extract_ui_nodes(v: &Value) -> Vec<UiNode> {
         None
     }
 
-    fn walk(v: &Value, parent_visible: bool, nodes: &mut Vec<UiNode>) {
+    fn walk(v: &Value, parent_visible: bool, depth: usize, nodes: &mut Vec<UiNode>) {
+        if depth > MAX_UI_TREE_DEPTH {
+            return;
+        }
         match v {
             Value::Object(map) => {
                 let effective_visible =
@@ -706,12 +834,12 @@ pub fn extract_ui_nodes(v: &Value) -> Vec<UiNode> {
                     {
                         continue;
                     }
-                    walk(val, effective_visible, nodes);
+                    walk(val, effective_visible, depth + 1, nodes);
                 }
             }
             Value::Array(arr) => {
                 for item in arr {
-                    walk(item, parent_visible, nodes);
+                    walk(item, parent_visible, depth + 1, nodes);
                 }
             }
             _ => {}
@@ -719,7 +847,7 @@ pub fn extract_ui_nodes(v: &Value) -> Vec<UiNode> {
     }
 
     let mut nodes = Vec::new();
-    walk(v, true, &mut nodes);
+    walk(v, true, 0, &mut nodes);
     nodes
 }
 
@@ -839,24 +967,33 @@ pub fn evaluate_ux_check(
             }
         }
 
-        // ANAS-20.05 #3: rules specify min_tap_target_px + tiny_tap_targets: [] while raw ui-tree has undersized interactive nodes.
-        if let Some(r) = rules
-            && let Some(min_px) = r.min_tap_target_px
+        // ANAS-20.05 #3: ux-audit declares its own tap-target threshold and claims
+        // tiny_tap_targets: [] while raw ui-tree has undersized visible interactive nodes.
+        if let Some(audit_min_px) = extract_audit_min_tap_target_px(audit)
             && audit
                 .get("tiny_tap_targets")
                 .and_then(Value::as_array)
                 .is_some_and(Vec::is_empty)
         {
-            let offending = find_undersized_tap_targets(&nodes, r, min_px);
-            for (node, b) in offending {
-                contradictions.push(UxViolation {
-                    code: "ANAS-20.05".to_string(),
-                    message: format!(
-                        "ux-audit claims tiny_tap_targets=[] while interactive node '{}' ({}x{}) is below min_tap_target_px ({min_px})",
+            let default_rules = UxRules::default();
+            let effective_rules = rules.unwrap_or(&default_rules);
+            let offending = find_undersized_tap_targets(&nodes, effective_rules, audit_min_px);
+            for (node, bounds) in offending {
+                let message = match bounds {
+                    Some(b) => format!(
+                        "ux-audit claims tiny_tap_targets=[] while interactive node '{}' ({}x{}) is below ux-audit min_tap_target_px ({audit_min_px})",
                         node.display_name(),
                         b.width,
                         b.height
                     ),
+                    None => format!(
+                        "ux-audit claims tiny_tap_targets=[] while interactive visible node '{}' missing bounds (cannot check ux-audit min_tap_target_px {audit_min_px})",
+                        node.display_name()
+                    ),
+                };
+                contradictions.push(UxViolation {
+                    code: "ANAS-20.05".to_string(),
+                    message,
                     node_id: node.id.clone(),
                     rule: Some("min_tap_target_px".to_string()),
                 });
@@ -921,11 +1058,23 @@ fn extract_viewport(audit: &Value) -> Option<(f64, f64)> {
     }
 }
 
+fn extract_audit_min_tap_target_px(audit: &Value) -> Option<f64> {
+    let val = audit
+        .get("min_tap_target_px")
+        .or_else(|| audit.get("tap_target_min_px"))
+        .and_then(Value::as_f64)?;
+    if val.is_finite() && val > 0.0 {
+        Some(val)
+    } else {
+        None
+    }
+}
+
 fn find_undersized_tap_targets<'a>(
     nodes: &'a [UiNode],
     rules: &UxRules,
     min_px: f64,
-) -> Vec<(&'a UiNode, UiBox)> {
+) -> Vec<(&'a UiNode, Option<UiBox>)> {
     let roles = rules.effective_interactive_roles();
     let ignored: BTreeSet<&str> = rules
         .ignore_tap_target_ids
@@ -949,10 +1098,14 @@ fn find_undersized_tap_targets<'a>(
         if !is_interactive {
             continue;
         }
-        if let Some(b) = node.bounds
-            && (b.width < min_px || b.height < min_px)
-        {
-            offending.push((node, b));
+        match node.bounds {
+            Some(b) if b.width < min_px || b.height < min_px => {
+                offending.push((node, Some(b)));
+            }
+            None => {
+                offending.push((node, None));
+            }
+            Some(_) => {}
         }
     }
     offending
@@ -982,7 +1135,7 @@ fn overlap_entry_is_allowed(item: &Value, allowed: &BTreeSet<&str>) -> bool {
         return allowed.contains(id);
     }
     if let Some(obj) = item.as_object() {
-        for key in ["id", "a", "b", "first", "second"] {
+        for key in ["id", "a", "b", "a_id", "b_id", "first", "second"] {
             if let Some(id) = obj.get(key).and_then(Value::as_str)
                 && allowed.contains(id)
             {
@@ -1182,15 +1335,22 @@ fn evaluate_user_rules(
             passed += 1;
         } else {
             failed += 1;
-            for (node, b) in offending {
-                violations.push(UxViolation {
-                    code: "USER_RULE".to_string(),
-                    message: format!(
+            for (node, bounds) in offending {
+                let message = match bounds {
+                    Some(b) => format!(
                         "interactive node '{}' ({}x{}) is smaller than min_tap_target_px ({min_px})",
                         node.display_name(),
                         b.width,
                         b.height
                     ),
+                    None => format!(
+                        "interactive visible node '{}' missing bounds (cannot check min_tap_target_px {min_px})",
+                        node.display_name()
+                    ),
+                };
+                violations.push(UxViolation {
+                    code: "USER_RULE".to_string(),
+                    message,
                     node_id: node.id.clone(),
                     rule: Some("min_tap_target_px".to_string()),
                 });
@@ -1508,6 +1668,7 @@ mod tests {
             "horizontal_overflow_px": 0.0,
             "clipped_elements": ["corner-badge"],
             "overlapping_elements": [{ "a": "toast-banner", "b": "save-btn" }],
+            "min_tap_target_px": 44,
             "tiny_tap_targets": [],
             "contrast_warnings": 1
         });
@@ -1692,10 +1853,14 @@ mod tests {
 
     #[test]
     fn live_loopback_axp_check_ux_end_to_end() {
+        use std::sync::Mutex;
+
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
         let addr = listener.local_addr().expect("addr");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let calls_bg = Arc::clone(&calls);
 
         let handle = std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -1735,6 +1900,7 @@ mod tests {
                 let id = req.get("id").cloned().unwrap_or(json!(1));
                 let method = req.get("method").and_then(Value::as_str).unwrap_or("");
                 let params = req.get("params").cloned().unwrap_or(json!({}));
+                calls_bg.lock().unwrap().push(method.to_string());
 
                 let resp = match method {
                     "session.open" => json!({
@@ -1745,6 +1911,11 @@ mod tests {
                             "cap_token": "tok-ux-1",
                             "protocol_version": "1.0.0"
                         }
+                    }),
+                    "session.close" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "closed": true }
                     }),
                     "state.list" => json!({
                         "jsonrpc": "2.0",
@@ -1757,13 +1928,19 @@ mod tests {
                             ]
                         }
                     }),
-                    "state.read" => {
-                        let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-                        match uri {
-                            "state://studio/ui-tree" => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
+                    "state.read_batch" => {
+                        let uris = params
+                            .get("uris")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut entries = serde_json::Map::new();
+                        for u in uris {
+                            let Some(uri) = u.as_str() else {
+                                continue;
+                            };
+                            let val = match uri {
+                                "state://studio/ui-tree" => json!({
                                     "revision": 4,
                                     "value": {
                                         "viewport": { "width": 1280, "height": 800 },
@@ -1772,12 +1949,8 @@ mod tests {
                                             { "id": "dirty-badge", "role": "status", "label": "Unsaved", "bounds": [150, 16, 80, 28] }
                                         ]
                                     }
-                                }
-                            }),
-                            "state://studio/ux-audit" => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
+                                }),
+                                "state://studio/ux-audit" => json!({
                                     "revision": 4,
                                     "value": {
                                         "blank_screen": false,
@@ -1789,22 +1962,20 @@ mod tests {
                                         "tiny_tap_targets": [],
                                         "contrast_warnings": 0
                                     }
-                                }
-                            }),
-                            "state://studio/state" => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
+                                }),
+                                "state://studio/state" => json!({
                                     "revision": 4,
                                     "value": { "dirty": true }
-                                }
-                            }),
-                            _ => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "error": { "code": -32602, "message": format!("unknown uri {uri}") }
-                            }),
+                                }),
+                                _ => continue,
+                            };
+                            entries.insert(uri.to_string(), val);
                         }
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "entries": entries }
+                        })
                     }
                     _ => json!({
                         "jsonrpc": "2.0",
@@ -1869,6 +2040,21 @@ mod tests {
         let _ = handle.join();
         let _ = fs::remove_file(&rules_path);
 
+        let recorded = calls.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|m| m == "state.read_batch"),
+            "expected state.read_batch call, got {recorded:?}"
+        );
+        assert!(
+            !recorded.iter().any(|m| m == "state.read"),
+            "expected no individual state.read calls when batch succeeds, got {recorded:?}"
+        );
+        assert_eq!(
+            recorded.last().map(String::as_str),
+            Some("session.close"),
+            "expected session.close on exit, got {recorded:?}"
+        );
+
         assert_eq!(rep.scope, "dev_loop_ux_check");
         assert_eq!(rep.status, "pass");
         assert_eq!(rep.telemetry_integrity.status, "pass");
@@ -1876,6 +2062,404 @@ mod tests {
         assert!(rep.user_rules.applied);
         assert_eq!(rep.user_rules.passed, 8);
         assert_eq!(rep.user_rules.failed, 0);
+    }
+
+    #[test]
+    fn live_loopback_falls_back_to_state_read_and_closes_on_error() {
+        use std::sync::Mutex;
+
+        let spawn = |list_uris: Vec<&'static str>, batch_not_found: bool| {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
+            let addr = listener.local_addr().expect("addr");
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+            let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+            let calls_bg = Arc::clone(&calls);
+
+            let handle = std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop_bg.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(mut stream) = stream else {
+                        continue;
+                    };
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut hline = String::new();
+                        if reader.read_line(&mut hline).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let t = hline.trim();
+                        if t.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = t.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body);
+                    }
+                    let req: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    calls_bg.lock().unwrap().push(method.to_string());
+
+                    let resp = match method {
+                        "session.open" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "session_id": "s1", "cap_token": "t1", "protocol_version": "1.0.0" }
+                        }),
+                        "session.close" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "closed": true }
+                        }),
+                        "state.list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "uris": list_uris }
+                        }),
+                        "state.read_batch" if batch_not_found => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "METHOD_NOT_FOUND" }
+                        }),
+                        "state.read" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "revision": 1,
+                                "value": {
+                                    "controls": [
+                                        { "id": "ok", "role": "button", "x": 0, "y": 0, "width": 80, "height": 48 }
+                                    ]
+                                }
+                            }
+                        }),
+                        _ => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": format!("unknown {method}") }
+                        }),
+                    };
+                    let resp_bytes = serde_json::to_vec(&resp).unwrap();
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp_bytes.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&resp_bytes);
+                    let _ = stream.flush();
+                }
+            });
+            (addr, stop, calls, handle)
+        };
+
+        // Fallback to state.read on -32601 and still close session.
+        let (addr, stop, calls, handle) = spawn(vec!["state://app/ui-tree"], true);
+        let rep = run_ux_check(&UxCheckOptions {
+            endpoint: Some(format!("http://{addr}")),
+            ui_tree_path: None,
+            ux_audit_path: None,
+            state_path: None,
+            ui_tree_uri: None,
+            ux_audit_uri: None,
+            rules_path: None,
+            token: None,
+            resources: SessionResourceSpec::ResourceFree,
+            timeout_secs: 5,
+        })
+        .expect("fallback should succeed");
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = handle.join();
+        assert_eq!(rep.status, "pass");
+        let rec = calls.lock().unwrap().clone();
+        assert!(rec.iter().any(|m| m == "state.read_batch"));
+        assert!(rec.iter().any(|m| m == "state.read"));
+        assert_eq!(rec.last().map(String::as_str), Some("session.close"));
+
+        // Early error (ambiguous ui-tree URIs) must still close session.
+        let (addr2, stop2, calls2, handle2) =
+            spawn(vec!["state://win1/ui-tree", "state://win2/ui-tree"], false);
+        let err = run_ux_check(&UxCheckOptions {
+            endpoint: Some(format!("http://{addr2}")),
+            ui_tree_path: None,
+            ux_audit_path: None,
+            state_path: None,
+            ui_tree_uri: None,
+            ux_audit_uri: None,
+            rules_path: None,
+            token: None,
+            resources: SessionResourceSpec::ResourceFree,
+            timeout_secs: 5,
+        })
+        .unwrap_err();
+        stop2.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(addr2);
+        let _ = handle2.join();
+        assert!(err.contains("state://win1/ui-tree"), "{err}");
+        assert!(err.contains("state://win2/ui-tree"), "{err}");
+        assert!(err.contains("--ui-tree-uri"), "{err}");
+        let rec2 = calls2.lock().unwrap().clone();
+        assert_eq!(rec2.last().map(String::as_str), Some("session.close"));
+    }
+
+    #[test]
+    fn allowed_overlap_ids_match_a_id_and_b_id_schema_fields() {
+        let tree = sample_clean_ui_tree();
+        let audit = json!({
+            "overlapping_elements": [
+                { "a_id": "badge-1", "b_id": "card-1", "overlap_px": 4 }
+            ]
+        });
+        let rules: UxRules = serde_json::from_value(json!({
+            "max_overlapping_elements": 0,
+            "allowed_overlap_ids": ["badge-1"]
+        }))
+        .unwrap();
+        let rep =
+            evaluate_ux_check(&tree, Some(&audit), &BTreeMap::new(), Some(&rules), None).unwrap();
+        assert_eq!(rep.status, "pass");
+        assert_eq!(rep.user_rules.passed, 1);
+        assert_eq!(rep.user_rules.failed, 0);
+
+        let rules_b: UxRules = serde_json::from_value(json!({
+            "max_overlapping_elements": 0,
+            "allowed_overlap_ids": ["card-1"]
+        }))
+        .unwrap();
+        let rep_b =
+            evaluate_ux_check(&tree, Some(&audit), &BTreeMap::new(), Some(&rules_b), None).unwrap();
+        assert_eq!(rep_b.status, "pass");
+        assert_eq!(rep_b.user_rules.failed, 0);
+    }
+
+    #[test]
+    fn rules_reject_invalid_when_state_pointer_without_leading_slash() {
+        let bad: UxRules = serde_json::from_value(json!({
+            "state_invariants": [
+                {
+                    "name": "paused_shows_banner",
+                    "when_state": { "uri": "state://app/state", "pointer": "paused", "equals": true },
+                    "require_visible": { "id": "paused-banner" }
+                }
+            ]
+        }))
+        .unwrap();
+        let err = bad.validate().unwrap_err();
+        assert!(err.contains("paused_shows_banner"), "{err}");
+        assert!(err.contains("paused"), "{err}");
+
+        let eval_err = evaluate_ux_check(
+            &sample_clean_ui_tree(),
+            None,
+            &BTreeMap::new(),
+            Some(&bad),
+            None,
+        )
+        .unwrap_err();
+        assert!(eval_err.contains("paused_shows_banner"), "{eval_err}");
+        assert!(eval_err.contains("paused"), "{eval_err}");
+
+        // Empty pointer refers to the root JSON document (valid RFC 6901).
+        let root_ptr: UxRules = serde_json::from_value(json!({
+            "state_invariants": [
+                {
+                    "name": "root_flag",
+                    "when_state": { "uri": "state://app/flag", "pointer": "", "equals": true },
+                    "require_visible": { "id": "save-btn" }
+                }
+            ]
+        }))
+        .unwrap();
+        root_ptr.validate().unwrap();
+    }
+
+    #[test]
+    fn tap_target_contradiction_requires_audit_declared_threshold() {
+        let tree = json!({
+            "controls": [
+                { "id": "small-btn", "role": "button", "label": "X", "x": 10, "y": 10, "width": 20, "height": 20 }
+            ]
+        });
+        let rules: UxRules = serde_json::from_value(json!({
+            "min_tap_target_px": 44
+        }))
+        .unwrap();
+
+        // (a) App without declared threshold + stricter caller --rules:
+        // USER_RULE fails, ZERO ANAS-20.05 contradictions.
+        let audit_no_threshold = json!({
+            "blank_screen": false,
+            "tiny_tap_targets": []
+        });
+        let rep_a = evaluate_ux_check(
+            &tree,
+            Some(&audit_no_threshold),
+            &BTreeMap::new(),
+            Some(&rules),
+            None,
+        )
+        .unwrap();
+        assert_eq!(rep_a.status, "fail");
+        assert_eq!(rep_a.user_rules.failed, 1);
+        assert_eq!(rep_a.user_rules.violations[0].code, "USER_RULE");
+        assert!(
+            rep_a.telemetry_integrity.contradictions.is_empty(),
+            "unexpected contradiction: {:?}",
+            rep_a.telemetry_integrity.contradictions
+        );
+
+        // (b) App declaring min_tap_target_px: 44 + tiny_tap_targets: [] with 20x20 button:
+        // ANAS-20.05 contradiction MUST fire.
+        let audit_with_threshold = json!({
+            "blank_screen": false,
+            "min_tap_target_px": 44,
+            "tiny_tap_targets": []
+        });
+        let rep_b = evaluate_ux_check(
+            &tree,
+            Some(&audit_with_threshold),
+            &BTreeMap::new(),
+            Some(&rules),
+            None,
+        )
+        .unwrap();
+        assert_eq!(rep_b.status, "fail");
+        assert_eq!(rep_b.telemetry_integrity.contradictions.len(), 1);
+        assert_eq!(
+            rep_b.telemetry_integrity.contradictions[0].code,
+            "ANAS-20.05"
+        );
+        assert_eq!(
+            rep_b.telemetry_integrity.contradictions[0]
+                .node_id
+                .as_deref(),
+            Some("small-btn")
+        );
+
+        // Alternate key tap_target_min_px also triggers ANAS-20.05 even without caller rules.
+        let audit_alt = json!({
+            "blank_screen": false,
+            "tap_target_min_px": 40,
+            "tiny_tap_targets": []
+        });
+        let rep_alt =
+            evaluate_ux_check(&tree, Some(&audit_alt), &BTreeMap::new(), None, None).unwrap();
+        assert_eq!(rep_alt.telemetry_integrity.contradictions.len(), 1);
+        assert_eq!(
+            rep_alt.telemetry_integrity.contradictions[0].code,
+            "ANAS-20.05"
+        );
+    }
+
+    #[test]
+    fn resolve_single_discovered_uri_rejects_ambiguity() {
+        let discovered = vec![
+            "state://win1/ui-tree".to_string(),
+            "state://win2/ui-tree".to_string(),
+            "state://win1/ux-audit".to_string(),
+            "state://win2/ux-audit".to_string(),
+        ];
+        let err_ui = resolve_single_discovered_uri(
+            None,
+            &discovered,
+            "/ui-tree",
+            "state://ui-tree",
+            "--ui-tree-uri",
+            true,
+        )
+        .unwrap_err();
+        assert!(err_ui.contains("state://win1/ui-tree"), "{err_ui}");
+        assert!(err_ui.contains("state://win2/ui-tree"), "{err_ui}");
+        assert!(err_ui.contains("--ui-tree-uri"), "{err_ui}");
+
+        let err_audit = resolve_single_discovered_uri(
+            None,
+            &discovered,
+            "/ux-audit",
+            "state://ux-audit",
+            "--ux-audit-uri",
+            false,
+        )
+        .unwrap_err();
+        assert!(err_audit.contains("state://win1/ux-audit"), "{err_audit}");
+        assert!(err_audit.contains("state://win2/ux-audit"), "{err_audit}");
+        assert!(err_audit.contains("--ux-audit-uri"), "{err_audit}");
+
+        // Explicit flag resolves ambiguity.
+        let resolved = resolve_single_discovered_uri(
+            Some("state://win2/ux-audit"),
+            &discovered,
+            "/ux-audit",
+            "state://ux-audit",
+            "--ux-audit-uri",
+            false,
+        )
+        .unwrap();
+        assert_eq!(resolved.as_deref(), Some("state://win2/ux-audit"));
+    }
+
+    #[test]
+    fn extract_ui_nodes_caps_recursion_depth_at_max() {
+        let mut node = json!({ "id": "node-139" });
+        for i in (0..139).rev() {
+            node = json!({
+                "id": format!("node-{i}"),
+                "child": node
+            });
+        }
+        let nodes = extract_ui_nodes(&node);
+        assert_eq!(nodes.len(), MAX_UI_TREE_DEPTH + 1);
+        assert_eq!(nodes.first().and_then(|n| n.id.as_deref()), Some("node-0"));
+        assert_eq!(nodes.last().and_then(|n| n.id.as_deref()), Some("node-128"));
+        assert!(!nodes.iter().any(|n| n.id.as_deref() == Some("node-139")));
+    }
+
+    #[test]
+    fn min_tap_target_px_flags_visible_interactive_node_missing_bounds() {
+        let tree = json!({
+            "controls": [
+                { "id": "boundless-btn", "role": "button", "label": "Go" },
+                { "id": "ignored-boundless", "role": "button", "label": "Skip" },
+                { "id": "hidden-boundless", "role": "button", "visible": false },
+                { "id": "static-label", "role": "text", "label": "Hello" },
+                { "id": "ok-btn", "role": "button", "x": 0, "y": 0, "width": 64, "height": 48 }
+            ]
+        });
+        let rules: UxRules = serde_json::from_value(json!({
+            "min_tap_target_px": 44,
+            "ignore_tap_target_ids": ["ignored-boundless"]
+        }))
+        .unwrap();
+        let rep = evaluate_ux_check(&tree, None, &BTreeMap::new(), Some(&rules), None).unwrap();
+        assert_eq!(rep.status, "fail");
+        assert_eq!(rep.user_rules.failed, 1);
+        assert_eq!(rep.user_rules.violations.len(), 1);
+        assert_eq!(
+            rep.user_rules.violations[0].node_id.as_deref(),
+            Some("boundless-btn")
+        );
+        assert!(
+            rep.user_rules.violations[0]
+                .message
+                .contains("missing bounds"),
+            "{}",
+            rep.user_rules.violations[0].message
+        );
     }
 
     #[test]
@@ -1915,5 +2499,97 @@ mod tests {
     fn rules_reject_unknown_fields() {
         let bad = serde_json::from_value::<UxRules>(json!({ "unknown_rule": true }));
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn read_state_uris_chunks_batches_at_50_and_merges() {
+        use std::sync::Mutex;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
+        let addr = listener.local_addr().expect("addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let batch_sizes = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let sizes_bg = Arc::clone(&batch_sizes);
+
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut stream) = stream else {
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut content_len = 0usize;
+                loop {
+                    let mut hline = String::new();
+                    if reader.read_line(&mut hline).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let t = hline.trim();
+                    if t.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = t.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let req: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                let uris = req["params"]["uris"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                sizes_bg.lock().unwrap().push(uris.len());
+                let mut entries = serde_json::Map::new();
+                for u in uris {
+                    if let Some(uri) = u.as_str() {
+                        entries.insert(
+                            uri.to_string(),
+                            json!({ "revision": 1, "value": { "uri": uri } }),
+                        );
+                    }
+                }
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "entries": entries }
+                });
+                let resp_bytes = serde_json::to_vec(&resp).unwrap();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp_bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&resp_bytes);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut client = AxpClient::new(&format!("http://{addr}"), None, 5).expect("client");
+        let uris: Vec<String> = (0..52).map(|i| format!("state://app/item-{i}")).collect();
+        let merged = read_state_uris(&mut client, "s1", "t1", &uris).expect("chunked read");
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = handle.join();
+
+        assert_eq!(*batch_sizes.lock().unwrap(), vec![50, 2]);
+        assert_eq!(merged.len(), 52);
+        assert_eq!(
+            merged["state://app/item-51"],
+            json!({ "uri": "state://app/item-51" })
+        );
     }
 }
