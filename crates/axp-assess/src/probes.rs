@@ -4015,17 +4015,49 @@ pub fn compute_total_score_over_applicable(dim_results: &[(u64, bool)]) -> u64 {
 /// Inspect a live `state://*/ui*` JSON payload and return
 /// `(total_boxes, nonzero_boxes, all_identical_fixed)` so both all-zero boxes and
 /// fabricated identical fixed fallback boxes (e.g. every control at `[0,0,1280,800]`) fail `HI-4`.
-fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize, bool) {
+pub(crate) fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize, bool) {
     let mut boxes: Vec<(i64, i64, i64, i64)> = Vec::new();
     let mut nonzero = 0usize;
+    fn extract_box(map: &Map<String, Value>) -> Option<(f64, f64, f64, f64)> {
+        if let (Some(wv), Some(hv)) = (
+            map.get("width").and_then(Value::as_f64),
+            map.get("height").and_then(Value::as_f64),
+        ) {
+            let xv = map.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let yv = map.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            return Some((xv, yv, wv, hv));
+        }
+        for key in ["bounds", "rect", "bbox"] {
+            if let Some(val) = map.get(key) {
+                if let Some(arr) = val.as_array()
+                    && arr.len() == 4
+                    && let (Some(xv), Some(yv), Some(wv), Some(hv)) = (
+                        arr[0].as_f64(),
+                        arr[1].as_f64(),
+                        arr[2].as_f64(),
+                        arr[3].as_f64(),
+                    )
+                {
+                    return Some((xv, yv, wv, hv));
+                }
+                if let Some(sub) = val.as_object()
+                    && let (Some(wv), Some(hv)) = (
+                        sub.get("width").and_then(Value::as_f64),
+                        sub.get("height").and_then(Value::as_f64),
+                    )
+                {
+                    let xv = sub.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                    let yv = sub.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                    return Some((xv, yv, wv, hv));
+                }
+            }
+        }
+        None
+    }
     fn walk(v: &Value, boxes: &mut Vec<(i64, i64, i64, i64)>, nonzero: &mut usize) {
         match v {
             Value::Object(map) => {
-                let w = map.get("width").and_then(Value::as_f64);
-                let h = map.get("height").and_then(Value::as_f64);
-                if let (Some(wv), Some(hv)) = (w, h) {
-                    let xv = map.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-                    let yv = map.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                let has_box = if let Some((xv, yv, wv, hv)) = extract_box(map) {
                     boxes.push((
                         (xv * 100.0) as i64,
                         (yv * 100.0) as i64,
@@ -4035,29 +4067,14 @@ fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize, bool) {
                     if wv > 0.0 && hv > 0.0 {
                         *nonzero += 1;
                     }
-                }
-                for key in ["bounds", "rect", "bbox"] {
-                    if let Some(arr) = map.get(key).and_then(Value::as_array)
-                        && arr.len() == 4
-                        && let (Some(xv), Some(yv), Some(wv), Some(hv)) = (
-                            arr[0].as_f64(),
-                            arr[1].as_f64(),
-                            arr[2].as_f64(),
-                            arr[3].as_f64(),
-                        )
-                    {
-                        boxes.push((
-                            (xv * 100.0) as i64,
-                            (yv * 100.0) as i64,
-                            (wv * 100.0) as i64,
-                            (hv * 100.0) as i64,
-                        ));
-                        if wv > 0.0 && hv > 0.0 {
-                            *nonzero += 1;
-                        }
+                    true
+                } else {
+                    false
+                };
+                for (key, val) in map {
+                    if has_box && matches!(key.as_str(), "bounds" | "rect" | "bbox") {
+                        continue;
                     }
-                }
-                for val in map.values() {
                     walk(val, boxes, nonzero);
                 }
             }
@@ -4587,6 +4604,16 @@ pub(crate) mod tests {
             ]
         });
         assert_eq!(inspect_ui_tree_bounds(&real_tree), (2, 2, false));
+
+        // Node carrying both width/height and bounds/rect must be counted once.
+        let dual_tree = json!({
+            "controls": [
+                { "id": "a", "x": 10, "y": 20, "width": 120, "height": 32, "bounds": [10, 20, 120, 32] },
+                { "id": "b", "bounds": [10, 20, 80, 24], "rect": [10, 20, 80, 24] },
+                { "id": "c", "width": 60, "height": 20, "bbox": { "x": 0, "y": 0, "width": 60, "height": 20 } }
+            ]
+        });
+        assert_eq!(inspect_ui_tree_bounds(&dual_tree), (3, 3, false));
     }
 
     #[test]
