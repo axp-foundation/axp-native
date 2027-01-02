@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use axp_assess::{
     AUDIT_REPORT_SCHEMA, COVERAGE_REPORT_SCHEMA, EXPOSURE_POLICY_SCHEMA, EvidenceBundleKind,
     PROFILE_SCHEMA, RUBRIC_JSON, anas, calibrate, config, evidence, ledger, mutation_calibration,
-    probes, scenarios, supervisor, trust, verify_audit_report_semantics_with_policy,
+    probes, scenarios, supervisor, trust, ux_check, verify_audit_report_semantics_with_policy,
     verify_evidence_bundle,
 };
 use clap::{Parser, Subcommand, ValueEnum};
@@ -373,6 +373,50 @@ enum Commands {
         /// Optional output path for the 51-check behavioural verification summary Markdown table (Section I).
         #[arg(long)]
         summary_markdown: Option<PathBuf>,
+    },
+    /// Run dev-loop UX integrity and optional user-defined UX rule checks (NOT Platinum certification).
+    CheckUx {
+        /// Base URL of a running AXP 1.0.0 server (mutually exclusive with `--ui-tree`/`--ux-audit`/`--state`).
+        endpoint: Option<String>,
+        /// Offline UI tree JSON file path (mutually exclusive with `<ENDPOINT>`).
+        #[arg(long)]
+        ui_tree: Option<PathBuf>,
+        /// Optional offline UX audit JSON file path (mutually exclusive with `<ENDPOINT>`).
+        #[arg(long)]
+        ux_audit: Option<PathBuf>,
+        /// Optional offline state JSON file path (`axp state snapshot`, `state.read_batch`, or single `state.read`).
+        #[arg(long)]
+        state: Option<PathBuf>,
+        /// Explicit AXP `state://` URI for the UI tree (overrides `state://*/ui-tree` discovery).
+        #[arg(long)]
+        ui_tree_uri: Option<String>,
+        /// Explicit AXP `state://` URI for the UX audit (overrides `state://*/ux-audit` discovery).
+        #[arg(long)]
+        ux_audit_uri: Option<String>,
+        /// Optional JSON file containing user-defined UX rules (Layer 2).
+        #[arg(long)]
+        rules: Option<PathBuf>,
+        /// Optional bootstrap bearer token for live `session.open`.
+        #[arg(long)]
+        token: Option<String>,
+        /// Workspace ID passed to `session.open` when `--resource`/`--no-resources` are omitted.
+        #[arg(long, default_value = "default")]
+        workspace: String,
+        /// Explicit typed AXP resource(s) for `session.open` as `<kind>:<id>` (repeatable).
+        #[arg(long = "resource")]
+        resources: Vec<String>,
+        /// Open resource-free AXP sessions (`"resources": []`).
+        #[arg(long)]
+        no_resources: bool,
+        /// HTTP request timeout in seconds for live mode.
+        #[arg(long, default_value_t = 15)]
+        timeout: u64,
+        /// Emit JSON report to stdout.
+        #[arg(long)]
+        json: bool,
+        /// Write JSON report to a file.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
     /// Run static AXP Coverage 1.0 analysis (independent of certification scoring).
     #[cfg(feature = "coverage")]
@@ -1073,6 +1117,54 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     eprintln!("LEDGER ERROR: {e}");
                 }
                 Ok(ExitCode::FAILURE)
+            }
+        }
+        Commands::CheckUx {
+            endpoint,
+            ui_tree,
+            ux_audit,
+            state,
+            ui_tree_uri,
+            ux_audit_uri,
+            rules,
+            token,
+            workspace,
+            resources,
+            no_resources,
+            timeout,
+            json,
+            output,
+        } => {
+            let res_spec =
+                probes::SessionResourceSpec::from_cli(&resources, no_resources, &workspace)?;
+            let opts = ux_check::UxCheckOptions {
+                endpoint,
+                ui_tree_path: ui_tree,
+                ux_audit_path: ux_audit,
+                state_path: state,
+                ui_tree_uri,
+                ux_audit_uri,
+                rules_path: rules,
+                token,
+                resources: res_spec,
+                timeout_secs: timeout,
+            };
+            let report = ux_check::run_ux_check(&opts)?;
+            let serialized = serde_json::to_string_pretty(&report)
+                .map_err(|e| format!("serialize UX check report: {e}"))?;
+            if let Some(out) = output {
+                fs::write(&out, format!("{serialized}\n"))
+                    .map_err(|e| format!("write {}: {e}", out.display()))?;
+            }
+            if json {
+                println!("{serialized}");
+            } else {
+                print!("{}", ux_check::render_ux_check_summary(&report));
+            }
+            if report.status == "pass" {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(1))
             }
         }
         #[cfg(feature = "coverage")]

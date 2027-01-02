@@ -23,6 +23,7 @@ pub mod supervisor;
 #[cfg(test)]
 mod tamper_tests;
 pub mod trust;
+pub mod ux_check;
 #[cfg(test)]
 mod work_order_tests;
 
