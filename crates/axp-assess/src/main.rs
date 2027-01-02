@@ -810,8 +810,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let serialized = serde_json::to_string_pretty(&ev)
                 .map_err(|e| format!("serialize scenario evidence: {e}"))?;
             if let Some(out) = output {
-                fs::write(&out, format!("{serialized}\n"))
-                    .map_err(|e| format!("write {}: {e}", out.display()))?;
+                write_file_atomic_no_symlink(&out, format!("{serialized}\n").as_bytes())?;
             } else {
                 println!("{serialized}");
             }
@@ -927,8 +926,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let serialized = serde_json::to_string_pretty(&cal)
                 .map_err(|e| format!("serialize calibration report: {e}"))?;
             if let Some(out) = output {
-                fs::write(&out, format!("{serialized}\n"))
-                    .map_err(|e| format!("write {}: {e}", out.display()))?;
+                write_file_atomic_no_symlink(&out, format!("{serialized}\n").as_bytes())?;
             } else {
                 println!("{serialized}");
             }
@@ -1153,8 +1151,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let serialized = serde_json::to_string_pretty(&report)
                 .map_err(|e| format!("serialize UX check report: {e}"))?;
             if let Some(out) = output {
-                fs::write(&out, format!("{serialized}\n"))
-                    .map_err(|e| format!("write {}: {e}", out.display()))?;
+                write_file_atomic_no_symlink(&out, format!("{serialized}\n").as_bytes())?;
             }
             if json {
                 println!("{serialized}");
@@ -1203,6 +1200,86 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             )
         }
     }
+}
+
+fn write_file_atomic_no_symlink(path: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                return Err(format!(
+                    "refusing to write through symlink {}",
+                    path.display()
+                ));
+            }
+            if ft.is_dir() {
+                return Err(format!(
+                    "refusing to overwrite directory {}",
+                    path.display()
+                ));
+            }
+            if !ft.is_file() {
+                return Err(format!(
+                    "refusing to overwrite non-regular file {}",
+                    path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("stat {}: {e}", path.display())),
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent_meta =
+        fs::metadata(parent).map_err(|e| format!("stat parent {}: {e}", parent.display()))?;
+    if !parent_meta.is_dir() {
+        return Err(format!(
+            "output parent {} is not a directory",
+            parent.display()
+        ));
+    }
+
+    let mut rand_bytes = [0u8; 8];
+    getrandom::fill(&mut rand_bytes).map_err(|e| format!("generate temp filename suffix: {e}"))?;
+    let suffix: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".to_string());
+    let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{suffix}", std::process::id()));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("create temp file {}: {e}", tmp_path.display()))?;
+    let write_res = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write temp file {}: {e}", tmp_path.display()));
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "rename {} -> {}: {e}",
+            tmp_path.display(),
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn run_test(
@@ -1782,5 +1859,40 @@ mod tests {
                 .any(|e| e.contains("unexpected non-rubric check id")),
             "expected unexpected check id rejection: {errs2:?}"
         );
+    }
+
+    #[test]
+    fn write_file_atomic_no_symlink_writes_replaces_and_refuses_symlinks_and_dirs() {
+        let dir = std::env::temp_dir().join(format!(
+            "axp-assess-atomic-write-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let regular = dir.join("out.json");
+        write_file_atomic_no_symlink(&regular, b"first\n").unwrap();
+        assert_eq!(fs::read_to_string(&regular).unwrap(), "first\n");
+
+        write_file_atomic_no_symlink(&regular, b"second\n").unwrap();
+        assert_eq!(fs::read_to_string(&regular).unwrap(), "second\n");
+
+        let sub_dir = dir.join("subdir");
+        fs::create_dir(&sub_dir).unwrap();
+        let dir_err = write_file_atomic_no_symlink(&sub_dir, b"nope\n").unwrap_err();
+        assert!(dir_err.contains("directory"), "{dir_err}");
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("target.json");
+            fs::write(&target, b"original").unwrap();
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let link_err = write_file_atomic_no_symlink(&link, b"overwritten").unwrap_err();
+            assert!(link_err.contains("symlink"), "{link_err}");
+            assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
