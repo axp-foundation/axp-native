@@ -4012,6 +4012,18 @@ pub fn compute_total_score_over_applicable(dim_results: &[(u64, bool)]) -> u64 {
         .unwrap_or(0)
 }
 
+fn finite_quantizable_box(xv: f64, yv: f64, wv: f64, hv: f64) -> Option<(f64, f64, f64, f64)> {
+    let quantizable = |v: f64| {
+        let s = v * 100.0;
+        v.is_finite() && s.is_finite() && s.abs() < 9.0e18
+    };
+    if quantizable(xv) && quantizable(yv) && quantizable(wv) && quantizable(hv) {
+        Some((xv, yv, wv, hv))
+    } else {
+        None
+    }
+}
+
 /// Inspect a live `state://*/ui*` JSON payload and return
 /// `(total_boxes, nonzero_boxes, all_identical_fixed)` so both all-zero boxes and
 /// fabricated identical fixed fallback boxes (e.g. every control at `[0,0,1280,800]`) fail `HI-4`.
@@ -4025,7 +4037,9 @@ pub(crate) fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize, bool) {
         ) {
             let xv = map.get("x").and_then(Value::as_f64).unwrap_or(0.0);
             let yv = map.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-            return Some((xv, yv, wv, hv));
+            if let Some(b) = finite_quantizable_box(xv, yv, wv, hv) {
+                return Some(b);
+            }
         }
         for key in ["bounds", "rect", "bbox"] {
             if let Some(val) = map.get(key) {
@@ -4037,8 +4051,9 @@ pub(crate) fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize, bool) {
                         arr[2].as_f64(),
                         arr[3].as_f64(),
                     )
+                    && let Some(b) = finite_quantizable_box(xv, yv, wv, hv)
                 {
-                    return Some((xv, yv, wv, hv));
+                    return Some(b);
                 }
                 if let Some(sub) = val.as_object()
                     && let (Some(wv), Some(hv)) = (
@@ -4048,7 +4063,9 @@ pub(crate) fn inspect_ui_tree_bounds(v: &Value) -> (usize, usize, bool) {
                 {
                     let xv = sub.get("x").and_then(Value::as_f64).unwrap_or(0.0);
                     let yv = sub.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-                    return Some((xv, yv, wv, hv));
+                    if let Some(b) = finite_quantizable_box(xv, yv, wv, hv) {
+                        return Some(b);
+                    }
                 }
             }
         }
@@ -5801,5 +5818,44 @@ pub(crate) mod tests {
         drop(hidden_art);
 
         let _ = fs::remove_file(&sa_path);
+    }
+
+    #[test]
+    fn inspect_ui_tree_bounds_skips_non_finite_and_overflowing_boxes() {
+        assert_eq!(finite_quantizable_box(f64::NAN, 0.0, 10.0, 10.0), None);
+        assert_eq!(finite_quantizable_box(0.0, f64::INFINITY, 10.0, 10.0), None);
+        assert_eq!(
+            finite_quantizable_box(0.0, 0.0, f64::NEG_INFINITY, 10.0),
+            None
+        );
+        assert_eq!(finite_quantizable_box(1e308, 0.0, 10.0, 10.0), None);
+        assert_eq!(finite_quantizable_box(1e20, 0.0, 10.0, 10.0), None);
+
+        // Values whose `* 100.0` overflows f64 or exceeds i64 range must not saturate to
+        // identical i64::MAX tuples and falsely trigger all_identical_fixed.
+        let tree = json!({
+            "controls": [
+                { "id": "a", "x": 1e308, "y": 0, "width": 100, "height": 50 },
+                { "id": "b", "bounds": [2e307, 0, 100, 50] },
+                { "id": "c", "rect": { "x": 5e307, "y": 0, "width": 100, "height": 50 } },
+                { "id": "d", "width": "NaN", "height": 50 }
+            ]
+        });
+        let (total, nonzero, all_identical_fixed) = inspect_ui_tree_bounds(&tree);
+        assert_eq!(total, 0);
+        assert_eq!(nonzero, 0);
+        assert!(!all_identical_fixed);
+
+        let saturating_i64 = json!({
+            "controls": [
+                { "id": "s1", "x": 1e20, "y": 0, "width": 100, "height": 50 },
+                { "id": "s2", "x": 2e20, "y": 0, "width": 100, "height": 50 },
+                { "id": "s3", "x": 5e20, "y": 0, "width": 100, "height": 50 }
+            ]
+        });
+        let (total, nonzero, all_identical_fixed) = inspect_ui_tree_bounds(&saturating_i64);
+        assert_eq!(total, 0);
+        assert_eq!(nonzero, 0);
+        assert!(!all_identical_fixed);
     }
 }
